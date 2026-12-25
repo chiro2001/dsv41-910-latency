@@ -1,0 +1,21 @@
+Cubes=2 AIVs=4 values=112 mismatches=0
+check XW differences=0/2880 XX differences=0/120
+check post         differences=0/122880 peak=0 first=16408/16408
+check post_fp32    differences=0/122880 peak=0 first=2.375/2.375
+check collapse     differences=0/30720 peak=0 first=16268/16268
+check new_pre      differences=0/24 peak=0 first=0.315255851/0.315255851
+check new_post     differences=0/24 peak=0 first=0.637479067/0.637479067
+check new_comb     differences=0/96 peak=0 first=0.136517122/0.136517122
+check rstd         differences=0/6 peak=0 first=1.57973707/1.57973707
+check y            differences=0/30720 peak=0 first=16347/16347
+mixed reference T=6 logical_tiles=20 simulated_groups=2 differences=0
+check XW differences=0/2400 XX differences=0/100
+check post         differences=0/102400 peak=0 first=48777/48777
+check post_fp32    differences=0/102400 peak=0 first=-0.267578125/-0.267578125
+check collapse     differences=0/25600 peak=0 first=16163/16163
+check new_pre      differences=0/20 peak=0 first=0.690117776/0.690117776
+check new_post     differences=0/20 peak=0 first=1.39362514/1.39362514
+check new_comb     differences=0/80 peak=0 first=0.201961547/0.201961547
+check rstd         differences=0/5 peak=0 first=1.06877148/1.06877148
+check y            differences=0/25600 peak=0 first=16171/16171
+mixed reference T=5 logical_tiles=20 simulated_groups=2 differences=0

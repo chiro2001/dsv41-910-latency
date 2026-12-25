@@ -1,0 +1,137 @@
+== packed ==
+projection=7 XW=(0.0124293538,-0.133441776) XX=1057.646 bad=(0,0) peak=(0,0)
+projection=0 XW=(0.0124293538,-0.133441776) XX=1057.646 bad=(0,5) peak=(0,0.000244140625)
+projection=1 XW=(0.0124293538,-0.133441776) XX=1057.646 bad=(0,0) peak=(0,0)
+projection=2 XW=(0.0124293538,-0.133441776) XX=1057.646 bad=(0,5) peak=(0,0.000244140625)
+projection=3 XW=(0.0124293538,-0.133441776) XX=1057.646 bad=(0,0) peak=(0,0)
+projection=4 XW=(0.0124293538,-0.133441776) XX=1057.646 bad=(0,0) peak=(0,0)
+projection=5 XW=(0.0124293538,-0.133441776) XX=1057.646 bad=(0,0) peak=(0,0)
+projection=6 XW=(0.0124293538,-0.133441776) XX=1057.646 bad=(0,0) peak=(0,0)
+== p89267 ==
+check post         differences=0/122880 peak=0 first=16030/16030
+check post_fp32    differences=0/122880 peak=0 first=0.30859375/0.30859375
+check XW differences=0/2880 XX differences=0/120
+check collapse     differences=0/30720 peak=0 first=16275/16275
+check new_pre      differences=0/24 peak=0 first=0.574774265/0.574774265
+check new_post     differences=0/24 peak=0 first=0.572938025/0.572938025
+check new_comb     differences=0/96 peak=0 first=0.282827646/0.282827646
+norm=0 reference=normal
+check rstd         differences=3/6 peak=1.1920929e-07 first=1.1731925/1.17319262
+check y            differences=0/30720 peak=0 first=16296/16296
+norm=1 reference=normal
+check rstd         differences=0/6 peak=0 first=1.1731925/1.1731925
+check y            differences=0/30720 peak=0 first=16296/16296
+norm=2 reference=normal
+check rstd         differences=4/6 peak=1.1920929e-07 first=1.1731925/1.17319262
+check y            differences=0/30720 peak=0 first=16296/16296
+norm=3 reference=normal
+check rstd         differences=3/6 peak=1.1920929e-07 first=1.1731925/1.17319262
+check y            differences=0/30720 peak=0 first=16296/16296
+norm=0 reference=whole_fp32_inputs
+check rstd         differences=0/6 peak=0 first=1.17319262/1.17319262
+check y            differences=0/30720 peak=0 first=16296/16296
+norm=1 reference=whole_fp32_inputs
+check rstd         differences=3/6 peak=1.1920929e-07 first=1.17319262/1.1731925
+check y            differences=0/30720 peak=0 first=16296/16296
+norm=2 reference=whole_fp32_inputs
+check rstd         differences=1/6 peak=1.1920929e-07 first=1.17319262/1.17319262
+check y            differences=0/30720 peak=0 first=16296/16296
+norm=3 reference=whole_fp32_inputs
+check rstd         differences=0/6 peak=0 first=1.17319262/1.17319262
+check y            differences=0/30720 peak=0 first=16296/16296
+== packed145 ==
+check post         differences=0/122880 peak=0 first=16408/16408
+check post_fp32    differences=0/122880 peak=0 first=2.375/2.375
+check XW differences=0/2880 XX differences=0/120
+check collapse     differences=0/30720 peak=0 first=16268/16268
+check new_pre      differences=0/24 peak=0 first=0.315255851/0.315255851
+check new_post     differences=0/24 peak=0 first=0.637479067/0.637479067
+check new_comb     differences=0/96 peak=0 first=0.136517122/0.136517122
+norm=0 reference=normal
+check rstd         differences=2/6 peak=1.1920929e-07 first=1.57973707/1.57973695
+check y            differences=7/30720 peak=1 first=16347/16347
+norm=1 reference=normal
+check rstd         differences=0/6 peak=0 first=1.57973707/1.57973707
+check y            differences=0/30720 peak=0 first=16347/16347
+norm=2 reference=normal
+check rstd         differences=2/6 peak=1.1920929e-07 first=1.57973707/1.57973695
+check y            differences=7/30720 peak=1 first=16347/16347
+norm=3 reference=normal
+check rstd         differences=2/6 peak=1.1920929e-07 first=1.57973707/1.57973695
+check y            differences=7/30720 peak=1 first=16347/16347
+norm=0 reference=whole_fp32_inputs
+check rstd         differences=0/6 peak=0 first=1.57973695/1.57973695
+check y            differences=0/30720 peak=0 first=16347/16347
+norm=1 reference=whole_fp32_inputs
+check rstd         differences=2/6 peak=1.1920929e-07 first=1.57973695/1.57973707
+check y            differences=7/30720 peak=1 first=16347/16347
+norm=2 reference=whole_fp32_inputs
+check rstd         differences=0/6 peak=0 first=1.57973695/1.57973695
+check y            differences=0/30720 peak=0 first=16347/16347
+norm=3 reference=whole_fp32_inputs
+check rstd         differences=0/6 peak=0 first=1.57973695/1.57973695
+check y            differences=0/30720 peak=0 first=16347/16347
+== preloaded1214 ==
+check post         differences=0/122880 peak=0 first=16233/16233
+check post_fp32    differences=0/122880 peak=0 first=0.91015625/0.91015625
+check XW differences=0/2880 XX differences=0/120
+check collapse     differences=0/30720 peak=0 first=16252/16252
+check new_pre      differences=0/24 peak=0 first=0.320213765/0.320213765
+check new_post     differences=0/24 peak=0 first=0.596009493/0.596009493
+check new_comb     differences=0/96 peak=0 first=0.149438724/0.149438724
+norm=0 reference=normal
+check rstd         differences=2/6 peak=1.1920929e-07 first=1.48037601/1.48037612
+check y            differences=0/30720 peak=0 first=16316/16316
+norm=1 reference=normal
+check rstd         differences=0/6 peak=0 first=1.48037601/1.48037601
+check y            differences=0/30720 peak=0 first=16316/16316
+norm=2 reference=normal
+check rstd         differences=3/6 peak=1.1920929e-07 first=1.48037601/1.48037612
+check y            differences=0/30720 peak=0 first=16316/16316
+norm=3 reference=normal
+check rstd         differences=2/6 peak=1.1920929e-07 first=1.48037601/1.48037612
+check y            differences=0/30720 peak=0 first=16316/16316
+norm=0 reference=whole_fp32_inputs
+check rstd         differences=0/6 peak=0 first=1.48037612/1.48037612
+check y            differences=0/30720 peak=0 first=16316/16316
+norm=1 reference=whole_fp32_inputs
+check rstd         differences=2/6 peak=1.1920929e-07 first=1.48037612/1.48037601
+check y            differences=0/30720 peak=0 first=16316/16316
+norm=2 reference=whole_fp32_inputs
+check rstd         differences=1/6 peak=1.1920929e-07 first=1.48037612/1.48037612
+check y            differences=0/30720 peak=0 first=16316/16316
+norm=3 reference=whole_fp32_inputs
+check rstd         differences=0/6 peak=0 first=1.48037612/1.48037612
+check y            differences=0/30720 peak=0 first=16316/16316
+== t5preloaded5120 ==
+check post         differences=0/102400 peak=0 first=48964/48964
+check post_fp32    differences=0/102400 peak=0 first=-0.765625/-0.765625
+check XW differences=0/2400 XX differences=0/100
+check collapse     differences=0/25600 peak=0 first=16267/16267
+check new_pre      differences=0/20 peak=0 first=0.362539053/0.362539053
+check new_post     differences=0/20 peak=0 first=1.2435329/1.2435329
+check new_comb     differences=0/80 peak=0 first=0.0717214048/0.0717214048
+norm=0 reference=normal
+check rstd         differences=2/5 peak=1.1920929e-07 first=1.41684687/1.41684675
+check y            differences=0/25600 peak=0 first=16326/16326
+norm=1 reference=normal
+check rstd         differences=0/5 peak=0 first=1.41684687/1.41684687
+check y            differences=0/25600 peak=0 first=16326/16326
+norm=2 reference=normal
+check rstd         differences=3/5 peak=2.38418579e-07 first=1.41684687/1.41684675
+check y            differences=0/25600 peak=0 first=16326/16326
+norm=3 reference=normal
+check rstd         differences=2/5 peak=1.1920929e-07 first=1.41684687/1.41684675
+check y            differences=0/25600 peak=0 first=16326/16326
+norm=0 reference=whole_fp32_inputs
+check rstd         differences=0/5 peak=0 first=1.41684675/1.41684675
+check y            differences=0/25600 peak=0 first=16326/16326
+norm=1 reference=whole_fp32_inputs
+check rstd         differences=2/5 peak=1.1920929e-07 first=1.41684675/1.41684687
+check y            differences=0/25600 peak=0 first=16326/16326
+norm=2 reference=whole_fp32_inputs
+check rstd         differences=1/5 peak=2.38418579e-07 first=1.41684675/1.41684675
+check y            differences=0/25600 peak=0 first=16326/16326
+norm=3 reference=whole_fp32_inputs
+check rstd         differences=0/5 peak=0 first=1.41684675/1.41684675
+check y            differences=0/25600 peak=0 first=16326/16326

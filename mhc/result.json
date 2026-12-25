@@ -1,0 +1,317 @@
+{
+  "device": "Ascend910_9382",
+  "scope": "dummy weights, 16 routed experts, synthetic acceptance, TP1, V2 FULL_DECODE_ONLY",
+  "engine": {
+    "config": {
+      "model": "models/e16",
+      "tp": 1,
+      "ep": false,
+      "draft": "graph",
+      "method": "greedy",
+      "seed": 77,
+      "sweep_seed": false,
+      "accept": 4.661,
+      "temp": 1.0,
+      "prompt": 128,
+      "out": 256,
+      "repeat": 1,
+      "warmup": 64,
+      "context": 8192,
+      "bat": 512,
+      "kv": 1024,
+      "compile": {
+        "mode": 0
+      },
+      "extra": {},
+      "sync": false,
+      "eager": false,
+      "cpu_engram": false,
+      "params": {},
+      "profdir": null,
+      "no_diag": false,
+      "prompts": null
+    },
+    "native": {
+      "step_ms": {
+        "n": 49,
+        "mean": 39.145817959183674,
+        "med": 39.08925,
+        "p95": 39.89126,
+        "p99": 39.98967,
+        "lo": 38.51124,
+        "hi": 39.98967
+      },
+      "e2e_tps": 112.12986200857083,
+      "normalized_tps": 119.06763590583044,
+      "peak_gib": 26.52097749710083,
+      "stats": {
+        "vllm:spec_decode_num_drafts": 55,
+        "vllm:spec_decode_num_draft_tokens": 275,
+        "vllm:spec_decode_num_accepted_tokens": 200,
+        "vllm:spec_decode_num_verified_tokens": 275,
+        "vllm:spec_decode_num_verified_tokens_per_pos": 55
+      }
+    },
+    "mixed": {
+      "step_ms": {
+        "n": 49,
+        "mean": 36.754708163265306,
+        "med": 36.86961,
+        "p95": 37.46171,
+        "p99": 37.59354,
+        "lo": 35.59105,
+        "hi": 37.59354
+      },
+      "e2e_tps": 118.8947637538657,
+      "normalized_tps": 126.81368545481915,
+      "peak_gib": 26.52097749710083,
+      "stats": {
+        "vllm:spec_decode_num_drafts": 55,
+        "vllm:spec_decode_num_draft_tokens": 275,
+        "vllm:spec_decode_num_accepted_tokens": 200,
+        "vllm:spec_decode_num_verified_tokens": 275,
+        "vllm:spec_decode_num_verified_tokens_per_pos": 55
+      }
+    },
+    "mean_ms_saved": 2.391109795918368,
+    "mean_pct_saved": 6.108212628004139,
+    "common_prefix_tokens": 26,
+    "same_token_count": 39
+  },
+  "micro": {
+    "checks_passed": 56,
+    "median_us": {
+      "6": {
+        "post": 5.467,
+        "pre3": 32.804,
+        "norm": 2.662,
+        "native": 45.364,
+        "postcollapse": 7.056,
+        "tail": 9.222,
+        "split": 31.014,
+        "fused": 19.123
+      },
+      "5": {
+        "post": 5.23,
+        "pre3": 31.823,
+        "norm": 2.56,
+        "native": 43.98,
+        "postcollapse": 6.707,
+        "tail": 8.861,
+        "split": 28.689,
+        "fused": 18.779
+      }
+    }
+  },
+  "changed_input_cases": 10,
+  "worst": [
+    {
+      "tokens": 6,
+      "steps": 80,
+      "kind": "worst",
+      "single_boundary_vs_native": {
+        "r": {
+          "maxabs": 0.0,
+          "relative_l2": 0.0,
+          "cosine": 1.0,
+          "exact": 1.0
+        },
+        "y": {
+          "maxabs": 0.015625,
+          "relative_l2": 0.00018441666,
+          "cosine": 0.99999998,
+          "exact": 0.99973959
+        },
+        "post": {
+          "maxabs": 1.1920929e-07,
+          "relative_l2": 5.8621946e-08,
+          "cosine": 1.0,
+          "exact": 0.79166669
+        },
+        "comb": {
+          "maxabs": 1.1920929e-07,
+          "relative_l2": 6.2767721e-08,
+          "cosine": 1.0,
+          "exact": 0.46875
+        },
+        "pre": {
+          "maxabs": 4.4703484e-08,
+          "relative_l2": 5.2279817e-08,
+          "cosine": 1.0,
+          "exact": 0.79166669
+        }
+      },
+      "chained_vs_native": {
+        "r": {
+          "maxabs": 0.125,
+          "relative_l2": 0.0015297602,
+          "cosine": 0.99999883,
+          "exact": 0.88574219
+        },
+        "y": {
+          "maxabs": 0.046875,
+          "relative_l2": 0.0018571826,
+          "cosine": 0.99999828,
+          "exact": 0.86324871
+        },
+        "post": {
+          "maxabs": 0.00043058395,
+          "relative_l2": 0.00022289091,
+          "cosine": 0.99999998,
+          "exact": 0.0
+        },
+        "comb": {
+          "maxabs": 0.00023108721,
+          "relative_l2": 0.00012034985,
+          "cosine": 0.99999999,
+          "exact": 0.0
+        },
+        "pre": {
+          "maxabs": 0.0002130121,
+          "relative_l2": 0.00025733547,
+          "cosine": 0.99999997,
+          "exact": 0.0
+        }
+      },
+      "chained_vs_cpu": {
+        "r": {
+          "maxabs": 0.125,
+          "relative_l2": 0.0022746342,
+          "cosine": 0.99999741,
+          "exact": 0.78704429
+        },
+        "y": {
+          "maxabs": 0.046875,
+          "relative_l2": 0.002733654,
+          "cosine": 0.99999626,
+          "exact": 0.74694008
+        },
+        "post": {
+          "maxabs": 0.00053718686,
+          "relative_l2": 0.00039216059,
+          "cosine": 0.99999993,
+          "exact": 0.0
+        },
+        "comb": {
+          "maxabs": 0.00020992756,
+          "relative_l2": 0.00014121271,
+          "cosine": 0.99999999,
+          "exact": 0.0
+        },
+        "pre": {
+          "maxabs": 0.00027269125,
+          "relative_l2": 0.00038646031,
+          "cosine": 0.99999993,
+          "exact": 0.0
+        }
+      }
+    },
+    {
+      "tokens": 5,
+      "steps": 6,
+      "kind": "worst",
+      "single_boundary_vs_native": {
+        "r": {
+          "maxabs": 0.0,
+          "relative_l2": 0.0,
+          "cosine": 1.0,
+          "exact": 1.0
+        },
+        "y": {
+          "maxabs": 0.0,
+          "relative_l2": 0.0,
+          "cosine": 1.0,
+          "exact": 1.0
+        },
+        "post": {
+          "maxabs": 5.9604645e-08,
+          "relative_l2": 3.6639354e-08,
+          "cosine": 1.0,
+          "exact": 0.89999998
+        },
+        "comb": {
+          "maxabs": 1.1920929e-07,
+          "relative_l2": 5.4849247e-08,
+          "cosine": 1.0,
+          "exact": 0.52499998
+        },
+        "pre": {
+          "maxabs": 4.4703484e-08,
+          "relative_l2": 4.2904896e-08,
+          "cosine": 1.0,
+          "exact": 0.85000002
+        }
+      },
+      "chained_vs_native": {
+        "r": {
+          "maxabs": 0.00390625,
+          "relative_l2": 8.0075616e-06,
+          "cosine": 1.0,
+          "exact": 0.99997067
+        },
+        "y": {
+          "maxabs": 0.0078125,
+          "relative_l2": 5.4577341e-05,
+          "cosine": 1.0,
+          "exact": 0.99992186
+        },
+        "post": {
+          "maxabs": 1.4305115e-06,
+          "relative_l2": 9.2146004e-07,
+          "cosine": 1.0,
+          "exact": 0.55000001
+        },
+        "comb": {
+          "maxabs": 8.3446503e-07,
+          "relative_l2": 4.0456533e-07,
+          "cosine": 1.0,
+          "exact": 0.375
+        },
+        "pre": {
+          "maxabs": 1.1324883e-06,
+          "relative_l2": 1.3252156e-06,
+          "cosine": 1.0,
+          "exact": 0.60000002
+        }
+      },
+      "chained_vs_cpu": {
+        "r": {
+          "maxabs": 0.03125,
+          "relative_l2": 0.00049978235,
+          "cosine": 0.99999988,
+          "exact": 0.97579104
+        },
+        "y": {
+          "maxabs": 0.03125,
+          "relative_l2": 0.00086430159,
+          "cosine": 0.99999963,
+          "exact": 0.96652341
+        },
+        "post": {
+          "maxabs": 7.8976154e-05,
+          "relative_l2": 6.2233129e-05,
+          "cosine": 1.0,
+          "exact": 0.0
+        },
+        "comb": {
+          "maxabs": 3.7133694e-05,
+          "relative_l2": 3.189276e-05,
+          "cosine": 1.0,
+          "exact": 0.0
+        },
+        "pre": {
+          "maxabs": 4.529953e-05,
+          "relative_l2": 8.492943e-05,
+          "cosine": 1.0,
+          "exact": 0.0
+        }
+      }
+    }
+  ],
+  "sha256": {
+    "build/libmhc910_kernel.so": "25866248e82d24df21b532b49a7ea0c3c445407e8c85e8ee97b2e3e1e7fa80ae",
+    "build/mhc910.so": "2333d36bd00de88876fc5db4b34d5168507bbf87f7c0099353180c3fa09598f1",
+    "csrc/binding.cpp": "0f3e3593a425042444847da53a584a47d7294bdf16658286cabf42c25c5fd6a0",
+    "csrc/mhc910.asc": "b95d5f1901465611847441e3a61a7442ab04bda669d69d47555dcdbfc8cc1024"
+  }
+}

@@ -1,0 +1,12 @@
+initial GiB 7.667028903961182
+banks 8 GiB 11.300391674041748
+banks 16 GiB 18.56736135482788
+banks 24 GiB 25.83448886871338
+banks 32 GiB 33.10180616378784
+banks 40 GiB 40.368823528289795
+checked 0 dynamic4 mean distinct 24.85 14.666666666666666
+checked 0 trace4 mean distinct 35.2 7
+checked 0 trace40 mean distinct 35.2 7
+checked 95 dynamic4 mean distinct 24.825 13.666666666666666
+checked 95 trace4 mean distinct 33.9 7.333333333333333
+checked 95 trace40 mean distinct 33.9 7.333333333333333

@@ -1,0 +1,107 @@
+fasttp
+checked 0 tp
+checked 95 tp
+fastep
+checked 0 r0
+checked 0 r25
+checked 0 r50
+checked 95 r0
+checked 95 r25
+checked 95 r50
+livelink
+checked 0 tp
+checked 63 tp
+linkopt
+checked 0 tp
+checked 95 tp
+jump
+checked 0 tp
+checked 79 tp
+best1
+route target 0 mean_distinct 24.85 changed_by_layer [0, 1440] layers_changed 0
+route draft 0 mean_distinct 14.667 changed_by_layer [0, 45] layers_changed 0
+checked 0 tp
+route target 127 mean_distinct 20.15 changed_by_layer [1083, 1440] layers_changed 40
+route draft 127 mean_distinct 14 changed_by_layer [45, 45] layers_changed 3
+checked 127 tp
+best2
+route target 0 mean_distinct 24.875 changed_by_layer [0, 1440] layers_changed 0
+route draft 0 mean_distinct 14.333 changed_by_layer [0, 45] layers_changed 0
+checked 0 tp
+route target 127 mean_distinct 19.775 changed_by_layer [949, 1440] layers_changed 40
+route draft 127 mean_distinct 14.667 changed_by_layer [44, 45] layers_changed 3
+checked 127 tp
+tilelive
+route target 0 mean_distinct 24.875 changed_by_layer [0, 1440] layers_changed 0
+route draft 0 mean_distinct 14.333 changed_by_layer [0, 45] layers_changed 0
+checked 0 tp
+route target 127 mean_distinct 19.775 changed_by_layer [949, 1440] layers_changed 40
+route draft 127 mean_distinct 14.667 changed_by_layer [44, 45] layers_changed 3
+checked 127 tp
+pairlive
+route target 0 mean_distinct 24.625 changed_by_layer [0, 1440] layers_changed 0
+route target 0 mean_distinct 24.625 changed_by_layer [0, 1440] layers_changed 0
+route draft 0 mean_distinct 14 changed_by_layer [0, 45] layers_changed 0
+route draft 0 mean_distinct 14 changed_by_layer [0, 45] layers_changed 0
+two ranks agree 1 0
+two ranks agree 0 0
+checked 0 tp
+checked 0 tp
+route target 95 mean_distinct 19.175 changed_by_layer [1041, 1440] layers_changed 40
+route draft 95 mean_distinct 14 changed_by_layer [45, 45] layers_changed 3
+route target 95 mean_distinct 19.175 changed_by_layer [1041, 1440] layers_changed 40
+route draft 95 mean_distinct 14 changed_by_layer [45, 45] layers_changed 3
+two ranks agree 1 95
+two ranks agree 0 95
+checked 95 tp
+checked 95 tp
+pairproof
+route target 0 mean_distinct 19.5 changed_by_layer [0, 1440] layers_changed 0
+route draft 0 mean_distinct 14.667 changed_by_layer [0, 45] layers_changed 0
+route target 0 mean_distinct 19.5 changed_by_layer [0, 1440] layers_changed 0
+route draft 0 mean_distinct 14.667 changed_by_layer [0, 45] layers_changed 0
+two ranks agree 0 0
+two ranks agree 1 0
+checked 0 tp
+checked 0 tp
+route target 95 mean_distinct 20.325 changed_by_layer [910, 1440] layers_changed 40
+route draft 95 mean_distinct 13.667 changed_by_layer [45, 45] layers_changed 3
+route target 95 mean_distinct 20.325 changed_by_layer [910, 1440] layers_changed 40
+route draft 95 mean_distinct 13.667 changed_by_layer [45, 45] layers_changed 3
+two ranks agree two ranks agree0  195
+checked 95 tp
+checked 95 tp
+pairtile
+route target 0 mean_distinct 24.625 changed_by_layer [0, 1440] layers_changed 0
+route draft 0 mean_distinct 14 changed_by_layer [0, 45] layers_changed 0
+route target 0 mean_distinct 24.625 changed_by_layer [0, 1440] layers_changed 0
+route draft 0 mean_distinct 14 changed_by_layer [0, 45] layers_changed 0
+two ranks agree 0 0
+two ranks agree 1 0
+checked 0 tp
+checked 0 tp
+route target 95 mean_distinct 19.175 changed_by_layer [1041, 1440] layers_changed 40
+route draft 95 mean_distinct 14 changed_by_layer [45, 45] layers_changed 3
+route target 95 mean_distinct 19.175 changed_by_layer [1041, 1440] layers_changed 40
+route draft 95 mean_distinct 14 changed_by_layer [45, 45] layers_changed 3
+two ranks agree 0 95
+two ranks agree 1 95
+checked 95 tp
+checked 95 tp
+pairtile2
+route target 0 mean_distinct 19.5 changed_by_layer [0, 1440] layers_changed 0
+route draft 0 mean_distinct 14.667 changed_by_layer [0, 45] layers_changed 0
+route target 0 mean_distinct 19.5 changed_by_layer [0, 1440] layers_changed 0
+route draft 0 mean_distinct 14.667 changed_by_layer [0, 45] layers_changed 0
+two ranks agree 1 0
+two ranks agree 0 0
+checked 0 tp
+checked 0 tp
+route target 95 mean_distinct 20.325 changed_by_layer [910, 1440] layers_changed 40
+route draft 95 mean_distinct 13.667 changed_by_layer [45, 45] layers_changed 3
+route target 95 mean_distinct 20.325 changed_by_layer [910, 1440] layers_changed 40
+route draft 95 mean_distinct 13.667 changed_by_layer [45, 45] layers_changed 3
+two ranks agree 1 95
+two ranks agree 0 95
+checked 95 tp
+checked 95 tp

@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.18)
+project(mhc_tp2_cpu LANGUAGES CXX)
+find_package(tikicpulib REQUIRED CONFIG PATHS "$ENV{ASCEND_HOME_PATH}/tools/tikicpulib/lib64/cmake" NO_DEFAULT_PATH)
+add_executable(sumcheck sumcheck.cpp)
+target_include_directories(sumcheck PRIVATE "../build" "../../exact/fast" "../../exact" "$ENV{HC}" "$ENV{HC}/../../hc_post/op_kernel")
+target_compile_options(sumcheck PRIVATE -Wno-attributes -O0)
+target_link_libraries(sumcheck PRIVATE tikicpulib::Ascend910_9382)

@@ -1,0 +1,4 @@
+results/matched1.jsonl graph transitions {(None, 512): 2, (512, 1025): 2, (1025, 0): 2, (None, 0): 2}
+  cap 8192 range 1028 3321 n 697 mean ms 26.889 p50 ms 26.898
+  cap 512 range 149 511 n 156 mean ms 26.081 p50 ms 26.101
+  cap 1025 range 515 1024 n 219 mean ms 26.68 p50 ms 26.683

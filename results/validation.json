@@ -1,0 +1,282 @@
+[
+  {
+    "before": "matched0",
+    "after": "matched1",
+    "warmup_checks": [
+      6,
+      6
+    ],
+    "matches": [
+      {
+        "prompt": 128,
+        "run": -1,
+        "n": 80,
+        "seed": 77
+      },
+      {
+        "prompt": 128,
+        "run": 0,
+        "n": 1280,
+        "seed": 77
+      },
+      {
+        "prompt": 2048,
+        "run": 1,
+        "n": 1280,
+        "seed": 78
+      },
+      {
+        "prompt": 128,
+        "run": 2,
+        "n": 1280,
+        "seed": 79
+      },
+      {
+        "prompt": 2048,
+        "run": 3,
+        "n": 1280,
+        "seed": 80
+      }
+    ],
+    "times": [
+      {
+        "prompt": 128,
+        "before_ms": 40.10305759328358,
+        "after_ms": 26.56758171641791,
+        "decrease": 0.337517303895865,
+        "speedup": 1.5094733883325626
+      },
+      {
+        "prompt": 2048,
+        "before_ms": 40.21039647388059,
+        "after_ms": 26.88995800373134,
+        "decrease": 0.33126851854847517,
+        "speedup": 1.4953685114830177
+      }
+    ]
+  },
+  {
+    "before": "p1bank0",
+    "after": "p1bank3",
+    "warmup_checks": [
+      3,
+      3
+    ],
+    "matches": [
+      {
+        "prompt": 128,
+        "run": -1,
+        "n": 80,
+        "seed": 77
+      },
+      {
+        "prompt": 128,
+        "run": 0,
+        "n": 384,
+        "seed": 77
+      },
+      {
+        "prompt": 2048,
+        "run": 1,
+        "n": 384,
+        "seed": 77
+      },
+      {
+        "prompt": 128,
+        "run": 2,
+        "n": 384,
+        "seed": 77
+      },
+      {
+        "prompt": 2048,
+        "run": 3,
+        "n": 384,
+        "seed": 77
+      }
+    ],
+    "times": [
+      {
+        "prompt": 128,
+        "before_ms": 51.327133636363634,
+        "after_ms": 44.067690324675326,
+        "decrease": 0.14143480840210454,
+        "speedup": 1.164733918619362
+      },
+      {
+        "prompt": 2048,
+        "before_ms": 51.677721558441554,
+        "after_ms": 45.208842597402594,
+        "decrease": 0.1251773252759103,
+        "speedup": 1.1430887983274896
+      }
+    ]
+  },
+  {
+    "before": "tpbase1",
+    "after": "tpar2",
+    "warmup_checks": [
+      6,
+      6
+    ],
+    "matches": [
+      {
+        "prompt": 128,
+        "run": -1,
+        "n": 80,
+        "seed": 77
+      },
+      {
+        "prompt": 128,
+        "run": 0,
+        "n": 384,
+        "seed": 77
+      },
+      {
+        "prompt": 2048,
+        "run": 1,
+        "n": 384,
+        "seed": 77
+      },
+      {
+        "prompt": 128,
+        "run": 2,
+        "n": 384,
+        "seed": 77
+      },
+      {
+        "prompt": 2048,
+        "run": 3,
+        "n": 384,
+        "seed": 77
+      }
+    ],
+    "times": [
+      {
+        "prompt": 128,
+        "before_ms": 32.19411071428571,
+        "after_ms": 23.591974415584414,
+        "decrease": 0.2671959593803662,
+        "speedup": 1.3646212965125502
+      },
+      {
+        "prompt": 2048,
+        "before_ms": 32.544502207792206,
+        "after_ms": 23.827715974025974,
+        "decrease": 0.267842051419645,
+        "speedup": 1.365825505191861
+      }
+    ]
+  },
+  {
+    "before": "tppace1",
+    "after": "finalA",
+    "warmup_checks": [
+      6,
+      6
+    ],
+    "matches": [
+      {
+        "prompt": 128,
+        "run": -1,
+        "n": 80,
+        "seed": 77
+      },
+      {
+        "prompt": 128,
+        "run": 0,
+        "n": 384,
+        "seed": 77
+      },
+      {
+        "prompt": 2048,
+        "run": 1,
+        "n": 384,
+        "seed": 77
+      },
+      {
+        "prompt": 128,
+        "run": 2,
+        "n": 384,
+        "seed": 77
+      },
+      {
+        "prompt": 2048,
+        "run": 3,
+        "n": 384,
+        "seed": 77
+      }
+    ],
+    "times": [
+      {
+        "prompt": 128,
+        "before_ms": 27.648433376623377,
+        "after_ms": 26.06229422077922,
+        "decrease": 0.057368138521194934,
+        "speedup": 1.0608595368622438
+      },
+      {
+        "prompt": 2048,
+        "before_ms": 27.932481363636363,
+        "after_ms": 26.9881737012987,
+        "decrease": 0.03380679467907932,
+        "speedup": 1.0349896837329242
+      }
+    ]
+  },
+  {
+    "before": "finalA",
+    "after": "finalB",
+    "warmup_checks": [
+      6,
+      6
+    ],
+    "matches": [
+      {
+        "prompt": 128,
+        "run": -1,
+        "n": 80,
+        "seed": 77
+      },
+      {
+        "prompt": 128,
+        "run": 0,
+        "n": 384,
+        "seed": 77
+      },
+      {
+        "prompt": 2048,
+        "run": 1,
+        "n": 384,
+        "seed": 77
+      },
+      {
+        "prompt": 128,
+        "run": 2,
+        "n": 384,
+        "seed": 77
+      },
+      {
+        "prompt": 2048,
+        "run": 3,
+        "n": 384,
+        "seed": 77
+      }
+    ],
+    "times": [
+      {
+        "prompt": 128,
+        "before_ms": 26.06229422077922,
+        "after_ms": 27.567521038961036,
+        "decrease": -0.05775496222361398,
+        "speedup": 0.9453985428702679
+      },
+      {
+        "prompt": 2048,
+        "before_ms": 26.9881737012987,
+        "after_ms": 28.539179025974025,
+        "decrease": -0.0574698140689931,
+        "speedup": 0.9456534708561963
+      }
+    ]
+  }
+]

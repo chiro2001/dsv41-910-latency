@@ -1,0 +1,65 @@
+verified routing 32
+verified sweep1 99
+verified mixcheck 20
+verified chain2 8
+verified rank 120
+128 ideal 128,256_ot8 128,256_ot8 4.3663
+128 r0 128,256_st8 128,256_ot8 5.6766
+128 r100 128,256_ot8 128,256_ot8 4.5047
+128 r25 128,256_st8 128,256_ot8 5.0611
+128 r50 128,256_ot8 128,256_ot8 4.6381
+2048 ideal 128,256_ot8 128,256_ot8 4.3701
+2048 r0 128,256_st8 128,256_ot8 5.715
+2048 r100 128,256_ot8 128,256_ot8 4.5158
+2048 r25 128,256_st8 128,256_ot8 5.0813
+2048 r50 128,256_ot8 128,256_ot8 4.6604
+verified inside 72
+128 r0 128,256_st8 128,256_ot8 5.609
+128 r25 128,256_st8 128,256_ot8 4.9957
+128 r50 128,256_ot8 128,256_ot8 4.5597
+2048 r0 128,256_st8 128,256_ot8 5.6258
+2048 r25 128,256_st8 128,256_ot8 5.0231
+2048 r50 128,256_ot8 128,256_ot8 4.5784
+verified half 32
+128 pair 256,512_ot8 256,512_ot8 5.0223
+128 pairfixed 256,512_ot8 256,512_ot8 4.7426
+2048 pair 256,512_ot8 256,512_ot8 5.0577
+2048 pairfixed 256,512_ot8 256,512_ot8 4.7721
+stack8 0 r0 16.4938 17.122 delta 0.0 wins 0
+stack8 1 r0 15.8374 16.492 delta 0.6564 wins 96
+stack8 1 r25 15.1837 15.683 delta 1.3101 wins 96
+stack8 1 r50 14.8092 15.005 delta 1.6847 wins 96
+stack1 0 r0 22.1346 22.78 delta 0.0 wins 0
+stack1 1 r0 21.5853 22.246 delta 0.5493 wins 96
+stack1 1 r25 20.9353 21.453 delta 1.1993 wins 96
+stack1 1 r50 20.5679 20.743 delta 1.5667 wins 96
+stackpair 0 pairfixed 16.0182 16.515 delta 0.0 wins 0
+stackpair 1 pairfixed 15.4535 15.962 delta 0.5648 wins 96
+stackpair 1 pair 15.7044 16.134 delta 0.3138 wins 86
+layout8 0 r0 16.4737 17.126 delta 0.0 wins 0
+layout8 1 r0 15.825 16.515 delta 0.6487 wins 96
+layout8 4 r0 14.8682 15.547 delta 1.6056 wins 96
+layout8 5 r0 15.6218 16.43 delta 0.8519 wins 96
+layout8 1 r25 15.1729 15.685 delta 1.3008 wins 96
+layout8 4 r25 14.2125 14.707 delta 2.2613 wins 96
+layout8 5 r25 14.7819 15.393 delta 1.6918 wins 96
+layout8 1 r50 14.8035 14.979 delta 1.6702 wins 96
+layout8 4 r50 13.8481 14.068 delta 2.6256 wins 96
+layout8 5 r50 14.2918 14.539 delta 2.1819 wins 96
+layoutpair 0 pairfixed 15.9144 16.417 delta 0.0 wins 0
+layoutpair 1 pairfixed 15.0769 15.571 delta 0.8375 wins 96
+layoutpair 4 pairfixed 14.1988 14.702 delta 1.7156 wins 96
+layoutpair 5 pairfixed 14.5346 15.202 delta 1.3798 wins 96
+layoutpair 1 pair 15.3305 15.721 delta 0.5839 wins 95
+layoutpair 4 pair 14.4572 14.89 delta 1.4572 wins 96
+layoutpair 5 pair 14.8681 15.385 delta 1.0463 wins 95
+confirm 0 r0 16.5427 17.175 delta 0.0 wins 0
+confirm 1 r0 15.7636 16.397 delta 0.7791 wins 128
+confirm 4 r0 14.9471 15.622 delta 1.5956 wins 128
+confirm 5 r0 15.5129 16.341 delta 1.0298 wins 128
+confirm 6 r0 15.5972 16.284 delta 0.9455 wins 128
+confirm 7 r0 16.2073 17.044 delta 0.3354 wins 128
+confirm 1 r25 15.1232 15.608 delta 1.4195 wins 128
+confirm 4 r25 14.3146 14.769 delta 2.2281 wins 128
+confirm 1 r50 14.7517 14.981 delta 1.7911 wins 128
+confirm 4 r50 13.9558 14.172 delta 2.587 wins 128

@@ -1,0 +1,67 @@
+mixcheck
+checked 6 split2
+checked 6 loop2
+checked 6 ahead2
+checked 6 qsplit
+checked 6 qserial
+checked 6 qoverlap
+checked 6 qearly
+native diff q,scale,ab 0 0 0
+checked 6 qbf16
+checked 6 split2
+checked 6 loop2
+checked 6 ahead2
+checked 6 qsplit
+checked 6 qserial
+checked 6 qoverlap
+checked 6 qearly
+native diff q,scale,ab 0 0 0
+checked 6 qbf16
+checked 5 split2
+checked 5 loop2
+checked 5 ahead2
+checked 5 qsplit
+checked 5 qserial
+checked 5 qoverlap
+checked 5 qearly
+native diff q,scale,ab 0 0 0
+checked 5 qbf16
+checked 5 split2
+checked 5 loop2
+checked 5 ahead2
+checked 5 qsplit
+checked 5 qserial
+checked 5 qoverlap
+checked 5 qearly
+native diff q,scale,ab 0 0 0
+checked 5 qbf16
+chain2
+checks 8 6 0 {}
+checks 8 6 1 {}
+checks 1 6 0 {}
+checks 1 6 1 {}
+checks 8 5 0 {}
+checks 8 5 1 {}
+checks 1 5 0 {}
+checks 1 5 1 {}
+layout8
+mismatch 2 0 1 0 172
+mismatch 3 0 0 0 6
+validated 0
+mismatch 3 95 0 0 6
+validated 95
+layoutpair
+mismatch 2 0 1 0 172
+mismatch 3 0 0 0 6
+validated 0
+mismatch 3 95 0 0 6
+validated 95
+confirm
+validated 0
+validated 127
+stack8
+validated 0
+validated 95
+stack1
+validated 0
+validated 95

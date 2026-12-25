@@ -1,0 +1,24 @@
+T=6 mode=native us=  46.67
+T=6 mode=   old us= 19.892
+T=6 mode=     1 us= 21.184 eager={'post': 240, 'comb': 960, 'pre': 240, 'rstd': 10} production={'post': 216, 'comb': 864, 'pre': 216}
+T=6 mode=     9 us= 21.211 eager={'post': 240, 'comb': 960, 'pre': 240} production={'post': 216, 'comb': 864, 'pre': 216}
+T=6 mode=     4 us=  21.11 eager={'rstd': 10} production=OK
+T=6 mode=    12 us= 20.921 eager=OK production=OK
+T=6 mode=    68 us= 20.173 eager={'rstd': 10} production=OK
+T=6 mode=    76 us= 20.177 eager=OK production=OK
+T=6 mode=   132 us= 19.888 eager={'rstd': 10} production=OK
+T=6 mode=   140 us=  19.87 eager=OK production=OK
+T=6 mode=   196 us= 19.859 eager={'rstd': 10} production=OK
+T=6 mode=   204 us= 19.857 eager=OK production=OK
+T=5 mode=native us= 45.198
+T=5 mode=   old us= 19.166
+T=5 mode=     1 us= 20.484 eager={'post': 200, 'comb': 800, 'pre': 200, 'rstd': 11} production={'post': 180, 'comb': 720, 'pre': 180}
+T=5 mode=     9 us= 20.507 eager={'post': 200, 'comb': 800, 'pre': 200} production={'post': 180, 'comb': 720, 'pre': 180}
+T=5 mode=     4 us= 20.415 eager={'rstd': 11} production=OK
+T=5 mode=    12 us= 20.412 eager=OK production=OK
+T=5 mode=    68 us= 20.408 eager={'rstd': 11} production=OK
+T=5 mode=    76 us=  20.23 eager=OK production=OK
+T=5 mode=   132 us= 19.209 eager={'rstd': 11} production=OK
+T=5 mode=   140 us= 19.201 eager=OK production=OK
+T=5 mode=   196 us= 19.219 eager={'rstd': 11} production=OK
+T=5 mode=   204 us= 19.214 eager=OK production=OK

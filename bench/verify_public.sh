@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PYTHONDONTWRITEBYTECODE=1
+python3 -c 'import sys,numpy; assert __debug__, "enable Python assertions"'
+python3 bench/verify_suite.py matched0/matched1 p1bank0/p1bank3 tpbase1/tpar2 tppace1/finalA finalA/finalB
+python3 bench/critical.py results/finalA.kernels.csv
+python3 bench/footprint.py results/audit384.jsonl
+python3 moe/a3_report.py >/dev/null
+python3 probes/w4a8/report.py
+python3 probes/w4a8/verify.py
+python3 probes/w4a8/rank_summary.py
+(cd probes/w4a8 && python3 verifyfast.py)
+echo "PASS - archived CPU checks"

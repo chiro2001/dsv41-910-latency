@@ -1,0 +1,4 @@
+t 6 n 1720320 scale_first,weight_first,token_first [0, 8, 14]
+t 5 n 1433600 scale_first,weight_first,token_first [0, 4, 9]
+scale [('div', 20), ('mul', 0), ('inv', 148)]
+scale [('div', 4), ('mul', 0), ('inv', 118)]

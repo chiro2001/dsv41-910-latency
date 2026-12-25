@@ -1,0 +1,20 @@
+Tensor SIM Ascend910_9363 (6, 128, 5120)
+ModuleNotFoundError: No module named 'plotly'
+finite 30720 max_abs 4.76837158203125e-07
+PASS
+ptoas 0.79
+PTO IR OK
+system-a2
+807c8ce6d7e930760b892abe0af206fae2ce34f92200b7741f5dc52b59d10112  machine.txt
+PTO IR OK
+system-a3
+807c8ce6d7e930760b892abe0af206fae2ce34f92200b7741f5dc52b59d10112  machine.txt
+ptoas 0.86
+PTO IR OK
+overlay-a2
+807c8ce6d7e930760b892abe0af206fae2ce34f92200b7741f5dc52b59d10112  machine.txt
+PTO IR OK
+overlay-a3
+807c8ce6d7e930760b892abe0af206fae2ce34f92200b7741f5dc52b59d10112  machine.txt
+a2 identical disassembly
+a3 identical disassembly

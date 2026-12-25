@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.18)
+project(mhc_quant_cpu LANGUAGES CXX)
+find_package(tikicpulib REQUIRED CONFIG PATHS "$ENV{ASCEND_HOME_PATH}/tools/tikicpulib/lib64/cmake" NO_DEFAULT_PATH)
+add_executable(check check.cpp)
+target_include_directories(check PRIVATE ".." "../../exact/build")
+target_compile_options(check PRIVATE -Wno-attributes -O0)
+target_link_libraries(check PRIVATE tikicpulib::Ascend910_9382)

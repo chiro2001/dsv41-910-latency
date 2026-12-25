@@ -1,0 +1,782 @@
+{
+  "started": [
+    0,
+    1
+  ],
+  "complete": [
+    0,
+    1
+  ],
+  "inplace_calls": [
+    "5 direct_out False",
+    "6 direct_out False"
+  ],
+  "cases": [
+    {
+      "t": 6,
+      "rank_checks": [
+        {
+          "ag_eager": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "sum": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "ag_mhc": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "ag_replay": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "sum": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "ar_mhc": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "local_mm": {
+            "changed": {
+              "value": 0
+            },
+            "peak": {}
+          },
+          "wo_ag": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "wo_ag_out": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "wo_copy": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "wo_direct": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "wo_native": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          }
+        },
+        {
+          "ag_eager": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "sum": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "ag_mhc": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "ag_replay": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "sum": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "ar_mhc": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "local_mm": {
+            "changed": {
+              "value": 0
+            },
+            "peak": {}
+          },
+          "wo_ag": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "wo_ag_out": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "wo_copy": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "wo_direct": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "wo_native": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          }
+        }
+      ],
+      "bitwise": {
+        "ag_eager": true,
+        "ag_mhc": true,
+        "ag_replay": true,
+        "ar_mhc": true,
+        "local_mm": true,
+        "wo_ag": true,
+        "wo_ag_out": true,
+        "wo_copy": true,
+        "wo_direct": true,
+        "wo_native": true
+      },
+      "critical_us": {
+        "ag_mhc": [
+          38.4329,
+          38.5493,
+          38.4441,
+          38.2925,
+          38.513,
+          38.3871,
+          38.5135,
+          38.4432,
+          38.2975,
+          38.6012
+        ],
+        "ag_only": [
+          36.2555,
+          36.4224,
+          36.4041,
+          36.2641,
+          36.3427,
+          36.3739,
+          36.3405,
+          36.5148,
+          36.3595,
+          36.5499
+        ],
+        "ar_copy": [
+          36.6099,
+          36.2096,
+          36.4305,
+          36.3486,
+          36.405,
+          36.45,
+          36.1863,
+          36.3669,
+          36.1668,
+          36.2295
+        ],
+        "ar_mhc": [
+          38.2855,
+          38.3921,
+          38.5817,
+          38.7868,
+          38.4892,
+          38.3121,
+          38.6386,
+          38.216,
+          38.5365,
+          38.3611
+        ],
+        "ar_only_zero": [
+          36.216,
+          36.5661,
+          36.2851,
+          36.2835,
+          36.313,
+          36.3302,
+          36.1982,
+          36.1454,
+          36.4466,
+          36.1341
+        ],
+        "wo_ag": [
+          45.1827,
+          45.1866,
+          45.128,
+          45.12,
+          45.1434,
+          45.1651,
+          45.1385,
+          45.1405,
+          45.1672,
+          45.135
+        ],
+        "wo_ag_out": [
+          45.2509,
+          45.2778,
+          45.2825,
+          45.2325,
+          45.3056,
+          45.2877,
+          45.2547,
+          45.2456,
+          45.28,
+          45.2823
+        ],
+        "wo_copy": [
+          46.9024,
+          46.8835,
+          46.8176,
+          46.9226,
+          46.9049,
+          46.8509,
+          46.9571,
+          46.9001,
+          46.8719,
+          46.8716
+        ],
+        "wo_direct": [
+          45.1375,
+          45.1035,
+          45.1124,
+          45.0633,
+          45.1178,
+          45.0974,
+          45.0951,
+          45.077,
+          45.0969,
+          45.099
+        ],
+        "wo_native": [
+          46.6075,
+          46.5739,
+          46.6324,
+          46.6235,
+          46.6433,
+          46.6031,
+          46.6421,
+          46.5816,
+          46.6303,
+          46.6527
+        ]
+      },
+      "median_us": {
+        "ag_mhc": 38.4436,
+        "ag_only": 36.3667,
+        "ar_copy": 36.3577,
+        "ar_mhc": 38.4406,
+        "ar_only_zero": 36.2843,
+        "wo_ag": 45.142,
+        "wo_ag_out": 45.2789,
+        "wo_copy": 46.8918,
+        "wo_direct": 45.0982,
+        "wo_native": 46.6269
+      },
+      "comparison": {
+        "ar_mhc__ag_mhc": {
+          "median_saved_us": -0.0494,
+          "wins": 4,
+          "rounds": 10
+        },
+        "wo_native__wo_copy": {
+          "median_saved_us": -0.2782,
+          "wins": 0,
+          "rounds": 10
+        },
+        "wo_native__wo_direct": {
+          "median_saved_us": 1.5227,
+          "wins": 10,
+          "rounds": 10
+        },
+        "wo_native__wo_ag": {
+          "median_saved_us": 1.4815,
+          "wins": 10,
+          "rounds": 10
+        },
+        "wo_native__wo_ag_out": {
+          "median_saved_us": 1.3501,
+          "wins": 10,
+          "rounds": 10
+        },
+        "wo_direct__wo_ag_out": {
+          "median_saved_us": -0.1722,
+          "wins": 0,
+          "rounds": 10
+        }
+      }
+    },
+    {
+      "t": 5,
+      "rank_checks": [
+        {
+          "ag_eager": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "sum": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "ag_mhc": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "ag_replay": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "sum": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "ar_mhc": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "local_mm": {
+            "changed": {
+              "value": 0
+            },
+            "peak": {}
+          },
+          "wo_ag": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "wo_ag_out": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "wo_copy": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "wo_direct": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "wo_native": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          }
+        },
+        {
+          "ag_eager": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "sum": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "ag_mhc": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "ag_replay": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "sum": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "ar_mhc": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "local_mm": {
+            "changed": {
+              "value": 0
+            },
+            "peak": {}
+          },
+          "wo_ag": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "wo_ag_out": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "wo_copy": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "wo_direct": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          },
+          "wo_native": {
+            "changed": {
+              "comb": 0,
+              "post": 0,
+              "pre": 0,
+              "r": 0,
+              "y": 0
+            },
+            "peak": {}
+          }
+        }
+      ],
+      "bitwise": {
+        "ag_eager": true,
+        "ag_mhc": true,
+        "ag_replay": true,
+        "ar_mhc": true,
+        "local_mm": true,
+        "wo_ag": true,
+        "wo_ag_out": true,
+        "wo_copy": true,
+        "wo_direct": true,
+        "wo_native": true
+      },
+      "critical_us": {
+        "ag_mhc": [
+          38.2197,
+          38.2793,
+          38.2224,
+          38.2475,
+          38.2361,
+          38.372,
+          38.4436,
+          38.3496,
+          38.5129,
+          37.9545
+        ],
+        "ag_only": [
+          36.4759,
+          36.5571,
+          36.5548,
+          36.5638,
+          36.4829,
+          36.5841,
+          36.4794,
+          36.4763,
+          36.3284,
+          36.3697
+        ],
+        "ar_copy": [
+          36.3548,
+          36.2421,
+          36.4425,
+          36.2963,
+          36.3291,
+          36.6116,
+          36.3426,
+          36.4541,
+          36.5828,
+          36.7043
+        ],
+        "ar_mhc": [
+          38.3949,
+          38.3401,
+          38.5727,
+          38.548,
+          38.7248,
+          38.3788,
+          38.6039,
+          38.0266,
+          38.5995,
+          38.6409
+        ],
+        "ar_only_zero": [
+          36.684,
+          36.5891,
+          36.362,
+          36.2645,
+          36.3165,
+          36.4563,
+          36.6691,
+          36.3839,
+          36.4961,
+          36.2186
+        ],
+        "wo_ag": [
+          44.6776,
+          44.6844,
+          44.6451,
+          44.6996,
+          44.6429,
+          44.6806,
+          44.6271,
+          44.6669,
+          44.6359,
+          44.6776
+        ],
+        "wo_ag_out": [
+          44.3803,
+          44.3437,
+          44.3474,
+          44.3809,
+          44.3531,
+          44.3676,
+          44.3543,
+          44.3891,
+          44.35,
+          44.3713
+        ],
+        "wo_copy": [
+          45.3907,
+          45.4087,
+          45.3828,
+          45.4291,
+          45.3951,
+          45.3788,
+          45.4071,
+          45.386,
+          45.3565,
+          45.3579
+        ],
+        "wo_direct": [
+          44.4929,
+          44.4171,
+          44.4919,
+          44.486,
+          44.5059,
+          44.4569,
+          44.4221,
+          44.4845,
+          44.4835,
+          44.4485
+        ],
+        "wo_native": [
+          45.881,
+          45.904,
+          45.9419,
+          45.8686,
+          45.9049,
+          45.9388,
+          45.9556,
+          45.9546,
+          45.8936,
+          45.9319
+        ]
+      },
+      "median_us": {
+        "ag_mhc": 38.2634,
+        "ag_only": 36.4811,
+        "ar_copy": 36.3987,
+        "ar_mhc": 38.5603,
+        "ar_only_zero": 36.4201,
+        "wo_ag": 44.6722,
+        "wo_ag_out": 44.361,
+        "wo_copy": 45.3884,
+        "wo_direct": 44.484,
+        "wo_native": 45.9184
+      },
+      "comparison": {
+        "ar_mhc__ag_mhc": {
+          "median_saved_us": 0.1677,
+          "wins": 9,
+          "rounds": 10
+        },
+        "wo_native__wo_copy": {
+          "median_saved_us": 0.5428,
+          "wins": 10,
+          "rounds": 10
+        },
+        "wo_native__wo_direct": {
+          "median_saved_us": 1.46,
+          "wins": 10,
+          "rounds": 10
+        },
+        "wo_native__wo_ag": {
+          "median_saved_us": 1.258,
+          "wins": 10,
+          "rounds": 10
+        },
+        "wo_native__wo_ag_out": {
+          "median_saved_us": 1.5605,
+          "wins": 10,
+          "rounds": 10
+        },
+        "wo_direct__wo_ag_out": {
+          "median_saved_us": 0.1002,
+          "wins": 10,
+          "rounds": 10
+        }
+      }
+    }
+  ]
+}

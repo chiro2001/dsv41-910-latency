@@ -1,0 +1,41 @@
+Wo_A 6 9.7 [0, 1228800, 0.0, 0.0]
+Wo_A 5 9.7038 [0, 1024000, 0.0, 0.0]
+gate 6 [31.3868, 23.9015] 368640
+gate 5 [28.0169, 20.9845] 102400
+target [320, 640, 2, 4] 3.2275254166666665
+draft [128, 512, 2, 4] 0.085009375
+best1 best2 n 256 mean p50 p95 saved saved% wins_vs_base
+base 14.9518 14.9026 15.8357 0.0 0.0 0
+both 12.606 12.5843 13.5731 2.3458 15.6892 256
+direct 11.6439 11.7584 12.6624 3.3079 22.1238 256
+tail 11.8036 11.9072 12.7982 3.1482 21.0556 256
+join 11.3376 11.4399 12.287 3.6142 24.1724 256
+jpace 11.3194 11.4325 12.3147 3.6324 24.2939 256
+cache_jpace 11.1583 11.2624 12.1368 3.7935 25.3715 256
+winner by mean cache_jpace
+pairproof pairlive n 192 mean p50 p95 saved saved% wins_vs_base
+base 16.1754 16.0992 17.1288 0.0 0.0 0
+both 13.9199 13.8015 14.7996 2.2555 13.944 191
+direct 13.2355 13.1457 14.212 2.9399 18.1754 192
+cache_direct 12.8911 12.7711 13.8753 3.2843 20.3045 192
+cache_interleave 12.8642 12.7648 13.7592 3.3112 20.4706 192
+winner by mean cache_interleave
+tilelive n 128 mean p50 p95 saved saved% wins_vs_base
+base 14.4365 14.4158 15.2609 0.0 0.0 0
+cache_direct 11.3421 11.2047 12.1153 3.0945 21.4349 128
+cache_interleave 11.3346 11.2119 12.1051 3.1019 21.4866 128
+cache_jpace 11.1502 11.0117 11.9226 3.2863 22.7639 128
+cache_jpace@128x640 11.2791 11.2049 12.1469 3.1574 21.8709 128
+cache_jpace@128x512 11.2286 11.1359 12.1168 3.208 22.2211 128
+cache_jpace@320x512 11.0708 10.9366 11.8604 3.3657 23.3137 128
+cache_jpace@320x1024 11.1119 10.9723 11.8806 3.3246 23.029 128
+winner by mean cache_jpace@320x512
+pairtile pairtile2 n 192 mean p50 p95 saved saved% wins_vs_base
+base 16.3318 16.2461 17.3406 0.0 0.0 0
+cache_direct 13.075 12.9323 14.0103 3.2569 19.9417 192
+cache_interleave 12.9489 12.8387 13.8862 3.383 20.7139 192
+cache_direct@320x512 12.8422 12.7446 13.7974 3.4897 21.3672 192
+cache_interleave@320x512 12.8849 12.8047 13.7754 3.447 21.1058 192
+winner by mean cache_direct@320x512
+epkernels.csv 6 cycles, us {'prep': 191.64, 'front': 2792.78, 'smla': 1372.9, 'wo': 3123.19, 'mhc': 948.55, 'route': 836.05, 'experts': 4612.06, 'other': 209.29, 'total': 14086.47, 'tasks': 936, 'wo_a_raw': 2227.8, 'moe_up_raw': 2413.8, 'moe_down_raw': 1634.6}
+bestkernels.csv 6 cycles, us {'prep': 27.24, 'front_join': 2819.34, 'smla': 1254.58, 'wo': 1356.17, 'gate_mhc_topk': 1348.06, 'experts': 4265.43, 'other': 127.23, 'total': 11198.04, 'tasks': 893, 'wo_a_raw': 499.34, 'moe_up_raw': 2036.96, 'moe_down_raw': 981.45}

@@ -1,0 +1,2 @@
+T=6 sum_changed=0/30720 post_changed=0/122880
+T=5 sum_changed=0/25600 post_changed=0/102400
