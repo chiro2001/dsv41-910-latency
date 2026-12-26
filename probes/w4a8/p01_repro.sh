@@ -107,6 +107,37 @@ case "${1:-confirm}" in
         python3 extract_timeline.py "$out/slimtrace" | tr -d '\r' > "$out/slimkernels.csv"
         python3 verify_projection.py "$out" converted
         ;;
+    td)
+        bash slotbuild.sh
+        bash narrow_build.sh
+        bash s4build.sh
+        bash w2build.sh
+        bash flatbuild.sh
+        bash qb8build.sh
+        bash splitbuild.sh
+        bash resbuild.sh
+        bash tdbuild.sh
+        bash tdmixbuild.sh
+        python3 token_down.py > "$out/token_down.log" 2>&1
+        python3 tdmix.py > "$out/tdmix.log" 2>&1
+        grep '^{' "$out/token_down.log" > "$out/tdscreen.jsonl"
+        grep '^{' "$out/tdmix.log" > "$out/tdmixed.jsonl"
+        grep '^down checked' "$out/token_down.log" > "$out/tdchecks.txt"
+        grep '^mixed checked' "$out/tdmix.log" >> "$out/tdchecks.txt"
+        b=s4_13x2+flat0x0+early+qb9+gs0+res12
+        keys=("$b" "$b+td0" "$b+td3" "$b+tm5" "$b+td16" "$b+td19" "$b+tm25")
+        for seed in 831 2479; do
+            order=()
+            indices=(5 2 6 1 3 4 0)
+            if [[ $seed == 2479 ]]; then indices=(0 4 3 1 6 2 5);fi
+            for i in "${indices[@]}"; do order+=("${keys[i]}");done
+            for i in 6 5 4 3 2 1 0; do order+=("${order[i]}+b");done
+            measure td "tdrank$seed" --seed "$seed" --s4-width 144 --w2-width 640 --modes direct narrow192x2 "${order[@]}" \
+                --check-outputs "${keys[@]}" --profile "$out/tdtrace$seed"
+            python3 extract_timeline.py "$out/tdtrace$seed" | tr -d '\r' > "$out/tdkernels$seed.csv"
+        done
+        python3 verify_down.py "$out"
+        ;;
     res)
         bash slotbuild.sh
         bash narrow_build.sh
@@ -252,5 +283,5 @@ case "${1:-confirm}" in
         done
         python3 verify_ep.py "$out"
         ;;
-    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res or slots' >&2; exit 2 ;;
+    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td or slots' >&2; exit 2 ;;
 esac

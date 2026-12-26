@@ -12,7 +12,7 @@ QB='s4_13x2+flat0x0+early+qb9'
 SEEDS=(831,2479)
 
 
-def compare(root,tag,keys,lines,*,seeds=SEEDS,trace=None,count=96):
+def compare(root,tag,keys,lines,*,seeds=SEEDS,trace=None,count=96,packed=(),profiled=None):
     data=[]
     order=[]
     for i,seed in enumerate(seeds):
@@ -23,18 +23,28 @@ def compare(root,tag,keys,lines,*,seeds=SEEDS,trace=None,count=96):
         assert f'all outputs {count} 43 {count*255*5120} '+' '.join(keys) in block
         d=samples(root,name,count,seed)
         assert set(d)==set(keys)|{k+'+b' for k in keys}|{'direct','narrow192x2'}
-        order.append([k for k in d if k in keys])
-        assert list(d)[2:]==order[-1]+[k+'+b' for k in reversed(order[-1])]
+        if packed:assert 'staged W2 640 40 25165824000' in block
+        listed=[]
+        expected=['direct','narrow192x2']
+        for w2 in (False,True):
+            group=[k for k in d if k in keys and (k in packed)==w2]
+            listed.append(group)
+            expected+=group+[k+'+b' for k in reversed(group)]
+        order.append(listed)
+        assert list(d)==expected
         for row in read(root,name):
             k=row['mode']
-            layout='s4' if k.startswith('s4_') else 'nz'
+            layout='s4d' if k.removesuffix('+b') in packed else ('s4' if k.startswith('s4_') else 'nz')
             assert row['layout']==layout and f'checked {layout} {k} [0, {count//2}, {count-1}]' in block
         data.append(d)
         if trace:
             with (root/f'{tag}kernels{seed}.csv').open() as fp:
                 rows=list(csv.DictReader(fp))
-            trace(rows,seed,list(d)[-1])
-    assert order[0]==order[1][::-1]
+            # The JSON records are grouped by layout. The profiler follows --modes.
+            mode=profiled[i] if profiled else list(d)[-1]
+            assert mode in d
+            trace(rows,seed,mode)
+    assert all(a==b[::-1] for a,b in zip(order[0],order[1],strict=True))
     print('43 layers ms, seed means, mean, pooled P95, max capture gap, wins, saving ms, saving %')
     for k in [*keys,'direct','narrow192x2']:
         a=np.array([[d[k],d[k+'+b']] if k in keys else [d[k]] for d in data])

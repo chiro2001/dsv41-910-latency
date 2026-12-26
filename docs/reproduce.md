@@ -74,6 +74,19 @@ bash probes/w4a8/p01_repro.sh balanced "$PTO_OVERLAY"  # 192 列下，三种 QKV
 
 混合构建从本地生成的 EmitC 文件中提取计算体，依赖 PTOAS 的输出格式及 CANN 头文件。只在上述版本上验证过。使用固定 T6/T5、短上下文和 TP8 尺寸，不能用含远程槽位的 EP 输入。结果归档见[投影](tp8-projection.md)和[混合编译](pto-mix.md)。
 
+### TP8 按 token 分核与低时延回放
+
+在第 1 节准备好公共库。以下四组实验可以单独复跑，每条命令均从编译对应探针开始。使用 CANN 的 PTO-ISA 头文件与仓库中的 S4 扩展，无需加载 PTOAS。Q_B 一组还会使用 vLLM-Ascend 0.35.0rc1 的预处理入口做单层检查。
+
+```bash
+bash probes/w4a8/p01_repro.sh qb   # 查询投影、部分旋转与异步下发
+bash probes/w4a8/p01_repro.sh gs   # 拆分 INT4 激活，改变分配的向量核数
+bash probes/w4a8/p01_repro.sh res  # 上投影让 6 个专家复用同一个输入
+bash probes/w4a8/p01_repro.sh td   # 下投影分核、重排、局部同步合并
+```
+
+`qb`、`gs`、`res` 的主机权重暂存占用约 44.54 GiB，`td` 的 W2 双布局额外占 23.44 GiB。请另留框架、图、输出快照和临时张量的内存。每个布局切换和预热都在计时区间外完成。默认每个候选单独捕获两份图，报告包含种子、所有单次回放与独立采集的核时间线。每次执行会打印独立的 `repro.*` 结果目录。
+
 ## 3. TP2 裁剪引擎对照
 
 在仓库根目录按 [x0ken0 的 1214 量化版本](https://www.modelscope.cn/models/x0ken0/DeepSeek-V4.1-Flash-1214-w4a8-Ascend) 的原始条款取得配置与分词器。仅将 [清单](../env/1214.sha256) 内的六个文件放入 `conf/1214/`。参考版本标识为 `ddde0ef06c9ecca0bbf94557c0a5fc83894121fe`。不需要下载权重。确认可用逻辑设备 0 和 1。使用新的输出名，防止已有结果被覆盖。

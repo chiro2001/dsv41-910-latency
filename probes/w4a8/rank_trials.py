@@ -18,6 +18,7 @@ def measure(args,stages,stream,inputs,banks,packed):
     flat={}
     qb={}
     inverse={}
+    packed_w2=set()
     tail={}
     for name in args.modes:
         if name.startswith('s4_'):
@@ -40,6 +41,17 @@ def measure(args,stages,stream,inputs,banks,packed):
                         op=Tile(stream,tile,order)
                         assert not op.width
                         slots[name].w2=op
+                elif flag.startswith(('td','tm')):
+                    assert name in flat and name not in downs and flat[name].token_down is None
+                    if flag.startswith('tm'):
+                        from tdmix import Mixed
+                        op=downs[name]=Mixed(stream,int(flag[2:]))
+                    else:
+                        from token_down import Down
+                        op=flat[name].token_down=Down(stream,int(flag[2:]))
+                    if op.width:
+                        assert op.width==args.w2_width
+                        packed_w2.add(name)
                 elif flag.startswith('inv'):
                     from wo_inverse import Inverse
                     inverse[name]=Inverse(stream,int(flag[3:]))
@@ -144,8 +156,14 @@ def measure(args,stages,stream,inputs,banks,packed):
     if args.s4_width:
         special=[k for k in args.modes if k.startswith('s4_') and slots[k].width]
         assert special
-        layouts={'nz':[k for k in args.modes if k not in special],'s4':special}
+        layouts={'nz':[k for k in args.modes if k not in special],'s4':[k for k in special if k not in packed_w2]}
+        if packed_w2:
+            assert args.w2_width
+            layouts['s4d']=[k for k in special if k in packed_w2]
+        if not layouts["s4"]:del layouts["s4"]
+        assert all(layouts.values())
     def layout_for(name):
+        if name in packed_w2:return 's4d'
         return 's4' if name in layouts.get('s4',[]) else 'nz'
     if packed:layouts['packed']=['direct','jpace']
     assert args.modes[0]=='direct'

@@ -23,7 +23,7 @@ from attention.attention910 import PAGE
 
 
 class Banks:
-    def __init__(self,stages,stream,s4_width=0):
+    def __init__(self,stages,stream,s4_width=0,w2_width=0):
         self.stream=stream
         self.which='nz'
         self.host=[]
@@ -49,6 +49,24 @@ class Banks:
                 del compact
             assert len(self.host)==40
             print('S4 staged',s4_width,len(self.host),sum(t.numel() for h in self.host for t in h.values()),flush=True)
+            if w2_width:
+                # Sharing host objects between layouts also avoids copying
+                # unchanged banks on transitions from s4 to s4d and back.
+                for h in self.host:h['s4d']=h['s4']
+                for _,down in stages[0].routed:
+                    w=down[0]
+                    assert w.is_contiguous() and not w.storage_offset() and w.nbytes==w.untyped_storage().nbytes()
+                    compact=p0.pack(w,w2_width)
+                    assert compact.nbytes==w.nbytes
+                    stream.synchronize()
+                    h1=torch.empty(w.nbytes,dtype=torch.uint8,device='cpu')
+                    h2=torch.empty_like(h1)
+                    self.copy(h1,w,2)
+                    self.copy(h2,compact,2)
+                    self.host.append({'nz':h1,'s4':h1,'s4d':h2})
+                    self.device.append(w)
+                    del compact
+                print('staged W2',w2_width,len(self.host)-40,sum(h['nz'].numel()*2 for h in self.host[40:]),flush=True)
             return
         for stage in stages:
             for up,down in stage.routed:
@@ -74,7 +92,8 @@ class Banks:
         if self.which==kind:return
         self.stream.synchronize()
         start=time.perf_counter()
-        for w,h in zip(self.device,self.host):self.copy(w,h[kind],1)
+        for w,h in zip(self.device,self.host):
+            if h[self.which] is not h[kind]:self.copy(w,h[kind],1)
         self.which=kind
         print('switch',kind,round(time.perf_counter()-start,2),'seconds',flush=True)
 
@@ -273,7 +292,7 @@ def main(args):
 def run(args,stages,stream,inputs):
     if args.s4_width:
         packed=None
-        banks=Banks(stages,stream,args.s4_width)
+        banks=Banks(stages,stream,args.s4_width,args.w2_width)
     elif args.packed:
         packed=Packed(stream)
         banks=Banks(stages,stream)
@@ -291,10 +310,12 @@ if __name__=='__main__':
     ap.add_argument('--modes',nargs='+',default=['direct','jpace'])
     ap.add_argument('--profile')
     ap.add_argument('--s4-width',type=int,choices=(0,96,144,192,288),default=0)
+    ap.add_argument('--w2-width',type=int,choices=(0,320,640),default=0)
     ap.add_argument('--convert',action='store_true',help='check original NZ outputs before mirroring W1')
     ap.add_argument('--check-outputs',nargs='+',default=[])
     ap.add_argument('--ep',type=int,choices=(1,4,8),default=1)
     args=ap.parse_args()
+    if args.w2_width:assert args.s4_width==144
     if args.s4_width or any(k.startswith('s4_') for k in args.modes):
         assert not args.convert and not args.packed and args.ep==1
         assert 'narrow192x2' in args.modes and args.check_outputs
