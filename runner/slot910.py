@@ -26,6 +26,9 @@ def _slot_pair(src,pos,cu,xy,flat,size,block:tl.constexpr,
     tl.store(flat+j,tl.where(good,v,-1),mask=j<size)
 
 
+_lx_seen=set()
+
+
 def install():
     from vllm_ascend.attention.dsa_v41 import AscendDSAV41MetadataBuilder as Builder
     orig=Builder._build_cache_slots
@@ -55,6 +58,7 @@ def install():
             orig(self,common,req,**kw)
             xy0=xy.clone()
             flat0=flat.clone()
+        _lx_seen.add(n)
         _slot_pair[(1,)](a,pos if pos is not None else a,common.query_start_loc,xy,flat,n,
                          req.storage_block_size,a.stride(0),xy.stride(0),pos.stride(0) if pos is not None else 0,
                          req.num_actual_tokens,req.num_actual_reqs,is_c2,pos is not None)

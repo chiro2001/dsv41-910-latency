@@ -29,6 +29,9 @@ def pack(a):
     return True
 
 
+_lx_seen=set()
+
+
 def install():
     from vllm_ascend.worker.v2.model_runner import NPUModelRunner
     from vllm_ascend.attention import dsa_v41 as a
@@ -60,6 +63,7 @@ def install():
         if (pair is None or hidden_states.size(0) not in (5,6) or hidden_states.dtype!=torch.bfloat16 or
             start_swa_cache_write is not None or swa_metadata.global_metadata is not None):
             return old(self,attn,hidden_states,cos,sin,swa_metadata,start_swa_cache_write=start_swa_cache_write)
+        _lx_seen.add(hidden_states.shape[0])
         main=torch.npu.current_stream()
         stream=a.dsv4_dsa_overlap_stream()
         prepared=getattr(hidden_states,'_lx_mhc_quant',None)

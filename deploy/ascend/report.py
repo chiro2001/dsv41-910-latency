@@ -1,0 +1,178 @@
+"""Validate TP8 traces and recompute decode statistics with the Python stdlib."""
+import json
+import math
+from statistics import mean, median
+
+from board import classify
+from weights import require
+
+DRAFTS = 'vllm:spec_decode_num_drafts'
+PROPOSED = 'vllm:spec_decode_num_draft_tokens'
+ACCEPTED = 'vllm:spec_decode_num_accepted_tokens'
+
+
+def save(path, data):
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(data, indent=2, allow_nan=False) + '\n')
+    tmp.replace(path)
+
+
+def ranks(items):
+    require(sorted(x['rank'] for x in items) == list(range(8)), 'Missing or duplicate TP8 rank')
+    return sorted(items, key=lambda x: x['rank'])
+
+
+def check_inspection(inspection, profile, soc):
+    for item in ranks(inspection):
+        rank = item['rank']
+        require(classify(item['chip']) == soc, f'Unexpected chip on rank {rank}')
+        require('dspark' in item['speculator'].lower(), f'DSpark missing on rank {rank}')
+        for role, experts in (('target', 384), ('draft', 128)):
+            expected = experts // 8 if profile.endswith('-ep') else experts
+            weights = item[role]['weights']
+            width = 2304 if profile.endswith('-ep') else 288
+            for k, dims in (('w13_weight', [expected, 5120, width // 4]),
+                            ('w2_weight', [expected, width, 640])):
+                _, shape, dtype = weights.get(k, (None, [], None))
+                require(dtype == 'torch.int32' and shape == dims,
+                        f'Unexpected packed W4 {role} {k} rank {rank}: {shape} {dtype}, '
+                        f'expected {dims} int32')
+
+
+def check_hooks(item, profile):
+    for name in ('mhc', 'qkv910', 'kv910', 'slot910'):
+        seen = item['hooks'][name]
+        if profile.startswith('fast'):
+            expected = (6,) if name in ('qkv910', 'mhc') else (5, 6)
+            require(any(t in seen for t in expected), f'{name} inactive on rank {item["rank"]}, seen {seen}')
+        else:
+            require(not seen, f'{name} unexpectedly active on native')
+
+
+def measure(record, profile, draft):
+    """Return aligned intervals per rank. Final asynchronous flush may skip draft."""
+    require(0 < record['decode_s'] <= record['elapsed_s'] and record['ttft_ms'] >= 0,
+            'Invalid request timestamps')
+    c = record['counters']
+    require(c.get(DRAFTS, 0) > 0 and c.get(PROPOSED) == 5 * c[DRAFTS] and
+            0 <= c.get(ACCEPTED, -1) <= c[PROPOSED], 'Missing or invalid DSpark K=5 counters')
+    spans = []
+    ref = None
+    for item in ranks(record['details']):
+        check_hooks(item, profile)
+        rows = item['rows']
+        shape = [(r['t'], r['k'], r['new']) for r in rows]
+        if ref is None:
+            ref = shape
+        require(shape == ref, f'Ranks disagree on scheduled tokens at rank {item["rank"]}')
+        intervals = [i for i in range(len(rows) - 1) if shape[i] == shape[i+1] == (6, 5, 0)]
+        require(len(intervals) > 6, 'Too few consecutive T=6 K=5 steps. Increase --tokens.')
+        for i in intervals:
+            r = rows[i]
+            require(r.get('target_graph') == 6 and
+                    r.get('draft_graph') == (5 if draft == 'graph' else None),
+                    f'Unexpected graph replay rank {item["rank"]} step {i}: {r}')
+        ms = [(rows[i+1]['ns'] - rows[i]['ns']) / 1e6 for i in intervals[3:-3]]
+        require(min(ms) > 0, 'Non-monotonic execute_model times')
+        spans.append(ms)
+    return spans
+
+
+def summarize(records, profile, draft):
+    per_rank = [[] for _ in range(8)]
+    for x in records:
+        for dest, times in zip(per_rank, measure(x, profile, draft)):
+            dest.extend(times)
+    ms = sorted(per_rank[0])
+    per_rank_mean = list(map(mean, per_rank))
+    drafts = sum(x['counters'][DRAFTS] for x in records)
+    accepted = sum(x['counters'][ACCEPTED] for x in records)
+    tokens = sum(x['tokens'] for x in records)
+    return dict(samples=len(ms), mean_ms=mean(ms), p50_ms=median(ms), p95_ms=ms[math.ceil(.95 * len(ms)) - 1],
+                rank_means_ms=per_rank_mean, slow_rank=per_rank_mean.index(max(per_rank_mean)),
+                peak_gib=max(d['peak'] for x in records for d in x['details']) / (2**30),
+                accepted=accepted, drafts=drafts, mean_tokens_per_step=1 + accepted / drafts,
+                ttft_ms=mean(x['ttft_ms'] for x in records),
+                decode_tps=(tokens - len(records)) / sum(x['decode_s'] for x in records),
+                e2e_tps=tokens / sum(x['elapsed_s'] for x in records),
+                normalized_tps=4661 / mean(ms))
+
+
+def validate_options(opt, profile, plan):
+    spec = opt['speculative_config']
+    require(opt['model'] == '/weights' and opt['load_format'] == 'safetensors'
+            and opt['quantization'] == 'ascend' and opt['tensor_parallel_size'] == 8
+            and opt['max_num_seqs'] == 1 and opt['enable_expert_parallel'] == profile.endswith('-ep')
+            and opt['engram_config']['cpu_offload'] is True and not opt['enable_prefix_caching']
+            and opt['gpu_memory_utilization'] == plan['memory'] and opt['max_model_len'] == plan['context']
+            and spec == dict(method='dspark', num_speculative_tokens=5, draft_sample_method='probabilistic',
+                             enforce_eager=plan['draft'] == 'eager'),
+            f'{profile} differs from real TP8 DSpark plan')
+
+
+def report(root, requested=None):
+    plan = json.loads((root / 'plan.json').read_text())
+    check = json.loads((root / 'check/done.json').read_text())
+    require(check['hccl'] == 'passed' and len(check['chips']) == 8 and check['soc'] == plan['soc']
+            and check['checkpoint'] == plan['checkpoint'], 'Incomplete device or checkpoint preflight')
+    out = dict(soc=plan['soc'], base_image=plan['base_image'], image_id=plan['image_id'],
+               versions=check['versions'], profiles={}, comparisons={})
+    canaries = {}
+    prompts = {}
+    profiles = plan['profiles'] if requested is None else requested
+    require(bool(profiles) and len(profiles) == len(set(profiles))
+            and set(profiles) <= set(plan['profiles']) <= {'native', 'fast', 'native-ep', 'fast-ep'},
+            'Choose valid, distinct profiles from the saved plan')
+    dest = root / ('summary.json' if requested is None else 'summary-' + '-'.join(profiles) + '.json')
+    for profile in profiles:
+        p = root / profile
+        done = json.loads((p / 'done.json').read_text())
+        require(done['profile'] == profile and done['soc'] == plan['soc'] and
+                done['versions'] == check['versions'] and done['checkpoint'] == plan['checkpoint'],
+                f'{profile} does not match preflight')
+        validate_options(done['options'], profile, plan)
+        check_inspection(json.loads((p / 'inspection.json').read_text()), profile, plan['soc'])
+        warm = json.loads((p / 'canary.json').read_text())
+        require(warm['temperature'] == 0 and warm['tokens'] == 64 and warm['seed'] == plan['seed'],
+                f'{profile} missing greedy warmup')
+        canaries[profile] = (warm['prompt_sha256'], warm['output_sha256'])
+        records = [json.loads(line) for line in (p / 'requests.jsonl').read_text().splitlines()]
+        expected = [(n, plan['seed'] + i) for n in plan['lengths'] for i in range(plan['repeat'])]
+        require([(x['prompt'], x['seed']) for x in records] == expected, f'{profile} incomplete requests')
+        for x in records:
+            require(x['tokens'] == plan['tokens'] and x['temperature'] == plan['temperature']
+                    and prompts.setdefault(x['prompt'], x['prompt_sha256']) == x['prompt_sha256'],
+                    f'{profile} mismatched sampling or prompt')
+        out['profiles'][profile] = {}
+        for n in plan['lengths']:
+            group = [x for x in records if x['prompt'] == n]
+            stats = summarize(group, profile, plan['draft'])
+            out['profiles'][profile][n] = stats
+            print(f"{profile} L={n} mean={stats['mean_ms']:.3f} ms p50={stats['p50_ms']:.3f} "
+                  f"p95={stats['p95_ms']:.3f} decode={stats['decode_tps']:.2f} tok/s "
+                  f"accept_length={stats['mean_tokens_per_step']:.3f} "
+                  f"normalized@4.661={stats['normalized_tps']:.2f} tok/s")
+    failed = []
+    for suffix in ('', '-ep'):
+        native, fast = 'native' + suffix, 'fast' + suffix
+        if fast not in canaries:
+            continue
+        if native not in canaries:
+            out['comparisons'][fast] = dict(greedy_match=None)
+            print(f'{fast} has no matching baseline. No A/B speedup calculated.')
+            continue
+        ok = canaries[native] == canaries[fast]
+        comp = out['comparisons'][fast] = dict(greedy_match=ok)
+        if not ok:
+            failed.append(fast)
+            continue
+        for n in plan['lengths']:
+            a, b = (out['profiles'][k][n] for k in (native, fast))
+            comp[n] = dict(step_reduction_pct=100 * (1 - b['mean_ms'] / a['mean_ms']),
+                           decode_gain_pct=100 * (b['decode_tps'] / a['decode_tps'] - 1))
+            print(f"{fast} vs {native} L={n} step reduction={comp[n]['step_reduction_pct']:.2f}% "
+                  f"decode gain={comp[n]['decode_gain_pct']:.2f}%")
+    save(dest, out)
+    print('Summary', dest)
+    require(not failed, f'Greedy canary mismatch: {failed}. Do not use these as validated speedups.')
+    return out

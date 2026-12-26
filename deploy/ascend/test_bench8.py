@@ -1,0 +1,244 @@
+"""CPU tests. The fake engine only checks control flow and reporting."""
+from contextlib import redirect_stdout
+from copy import deepcopy
+import io
+from itertools import count
+import json
+import os
+from pathlib import Path
+import struct
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+from types import SimpleNamespace as NS
+
+import engine
+import host
+import report
+import weights
+
+
+class HostTests(unittest.TestCase):
+    def test_soc(self):
+        self.assertEqual(host.detect(lambda cmd: 'Ascend910B3'), 'a2')
+        def smi(cmd):
+            if cmd[-1] == '-l':
+                return 'NPU ID : 4'
+            if 'board' in cmd:
+                self.assertEqual(cmd[-3], '4')
+                return 'Chip Name : Ascend910\nNPU Name : 9382'
+            return 'Ascend910'
+        self.assertEqual(host.detect(smi), 'a3')
+        self.assertEqual(host.classify('Ascend910_9382'), 'a3')
+        self.assertEqual(host.classify('Chip Name: B3'), 'a2')
+        with self.assertRaises(ValueError):
+            host.classify('Ascend910B3 Ascend910_9382')
+        with self.assertRaises(ValueError):
+            host.detect(lambda cmd: 'Ascend910')
+
+    def test_image(self):
+        base = 'quay.io/ascend/vllm-ascend:v0.35.0rc1'
+        self.assertEqual(host.choose_base('a2', None, host.VERSION), base)
+        self.assertEqual(host.choose_base('a3', None, host.VERSION), base + '-a3')
+        self.assertEqual(host.choose_base('a3', None, '0.35'), base + '-a3')
+        self.assertEqual(host.choose_base('a2', 'mirror/site:custom', None), 'mirror/site:custom')
+        for wrong in (base + '-a3', 'mirror/vllm-ascend:nightly-main'):
+            with self.assertRaises(ValueError):
+                host.choose_base('a2', wrong, host.VERSION)
+        for wrong in ('0,1', '0,1,2,3,4,5,6,6', '0,1,2,3,4,5,6,../7'):
+            with self.assertRaises(ValueError):
+                host.devices(wrong)
+
+    def test_context(self):
+        with TemporaryDirectory() as tmp:
+            names = host.context(Path(tmp))
+        self.assertIn('mhc/exact/fast/kernel.asc', names)
+        self.assertIn('deploy/ascend/engine.py', names)
+        self.assertNotIn('runner/bank910.py', names)
+        self.assertFalse(any('runs/' in name or 'results/' in name for name in names))
+
+    def test_header(self):
+        with TemporaryDirectory() as tmp:
+            file = Path(tmp) / 'file.safetensors'
+            data = json.dumps({'x': {'data_offsets': [0, 4], 'dtype': 'I8', 'shape': [4]}}).encode()
+            data = struct.pack('<Q', len(data)) + data + b'1234'
+            file.write_bytes(data)
+            self.assertEqual(weights.header(file, {'x'}, {'x': ('I8', 4)}), len(data))
+            with self.assertRaises(ValueError):
+                weights.header(file, {'y'})
+            with self.assertRaises(ValueError):
+                weights.header(file, {'x'}, {'x': ('F32', 4)})
+            file.write_bytes(data[:-1])
+            with self.assertRaises(ValueError):
+                weights.header(file, {'x'})
+
+    def test_refuse_shortcuts(self):
+        with self.assertRaises(ValueError):
+            weights.check_keys({}, [1, 14])
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = dict(weights.DIMS, model_type='deepseek_v41', engram_vocab_size=8192, engram_layer_ids=[1, 14])
+            (root / 'config.json').write_text(json.dumps(config))
+            with self.assertRaisesRegex(ValueError, 'Engram'):
+                weights.validate(root)
+
+
+def trace(rank, fast, count, graph):
+    step_ns = (10_000_000 if fast else 12_000_000) + rank * 100
+    rows = [dict(t=6, k=5, new=0, ns=j * step_ns, target_graph=6) for j in range(count + 1)]
+    if graph:
+        for row in rows[:-1]:
+            row['draft_graph'] = 5
+    hooks = {k: [6] if fast else [] for k in ('qkv910', 'mhc', 'kv910', 'slot910')}
+    return dict(rank=rank, hooks=hooks, rows=rows, peak=1 << 30)
+
+
+class FakeLLM:
+    def __init__(self, **options):
+        self.options = options
+        options['speculative_config']['target_model_config'] = object()
+        self.fast = os.environ.get('LX_PATCH') == engine.PATCHES
+        self.counts = {report.DRAFTS: 0, report.ACCEPTED: 0, report.PROPOSED: 0}
+
+    def get_tokenizer(self):
+        return NS(encode=lambda text, **kw: list(text.encode()))
+
+    def get_metrics(self):
+        return [NS(name=k, value=v) for k, v in self.counts.items()]
+
+    def generate(self, inputs, sampling, **kw):
+        n = sampling.max_tokens
+        self.count = n // 4
+        self.counts[report.DRAFTS] += self.count
+        self.counts[report.PROPOSED] += self.count * 5
+        self.counts[report.ACCEPTED] += n - self.count - 1
+        m = NS(first_token_ts=0., last_token_ts=.96, first_token_latency=.01)
+        return [NS(metrics=m, prompt_token_ids=inputs[0]['prompt_token_ids'], outputs=[NS(token_ids=list(range(n)))])]
+
+    def collective_rpc(self, method, args=()):
+        if method == 'lx_install':
+            assert args == (False,)
+            def model(n):
+                ep = self.options['enable_expert_parallel']
+                e, width = (n // 8, 2304) if ep else (n, 288)
+                return dict(weights={
+                    'w13_weight': ['w13', [e, 5120, width // 4], 'torch.int32'],
+                    'w2_weight': ['w2', [e, width, 640], 'torch.int32']})
+            return [dict(rank=i, target=model(384), draft=model(128), chip='Ascend910B3',
+                         speculator='AscendDSparkSpeculator') for i in reversed(range(8))]
+        assert method == 'lx_fetch'
+        graph = not self.options['speculative_config']['enforce_eager']
+        return [trace(i, self.fast, self.count, graph) for i in reversed(range(8))]
+
+
+class FlowTests(unittest.TestCase):
+    def launch(self, *flags):
+        def docker_read(cmd):
+            if 'info' in cmd:
+                return '{"ascend":{}}'
+            self.assertIn('inspect', cmd)
+            labels = {'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
+                      'org.opencontainers.image.revision': 'test'}
+            return json.dumps([dict(Id='sha256:test', Config=dict(Labels=labels))])
+
+        def docker_start(cmd, **kw):
+            self.assertIn('--pull=never', cmd)
+            self.assertIn('sha256:test', cmd)
+            self.assertIn('--runtime=ascend', cmd)
+            self.assertIn('ASCEND_VISIBLE_DEVICES=0,1,2,3,4,5,6,7', cmd)
+            self.assertIn(str(self.model) + ':/weights:ro', cmd)
+            dst = next(Path(x.split(':')[0]) for x in cmd if x.endswith(':/results:rw'))
+            args = cmd[cmd.index('bash') + 1:]
+            with patch.object(engine, 'ROOT', dst), patch.object(sys, 'argv', args), patch.dict(os.environ):
+                engine.main()
+            return NS(wait=lambda timeout: 0)
+
+        fake_torch = NS(npu=NS(device_count=lambda: 8, get_device_name=lambda i: 'Ascend910B3'))
+        modules = dict(torch=fake_torch, torch_npu=NS(), vllm=NS(LLM=FakeLLM, SamplingParams=NS))
+        args = ['host', '--offline', '--model', str(self.model), '--base-image', 'mirror/site:custom',
+                '--lengths', '128,256', '--tokens', '96', '--repeat', '2', '--output', str(self.root), *flags]
+        checkpoint = dict(metadata_sha256='test', engram_bytes=1)
+        with patch.object(engine, 'perf_counter', side_effect=count()), patch.object(sys, 'argv', args), patch.dict(sys.modules, modules), \
+             patch.object(host, 'validate', return_value=checkpoint), patch.object(engine, 'validate', return_value=checkpoint), \
+             patch.object(host, 'capture', docker_read), patch.object(host, 'revision', return_value='test'), \
+             patch.object(host, 'detect', return_value='a2'), patch.object(engine, 'versions', return_value={}), \
+             patch.object(host.subprocess, 'run') as run, patch.object(host.subprocess, 'Popen', docker_start), \
+             redirect_stdout(io.StringIO()):
+            host.main()
+        self.assertEqual(run.call_count, 3)
+        self.assertIn('inspect', run.call_args_list[0].args[0])
+        self.assertIn('--network=none', run.call_args_list[1].args[0])
+        self.assertIn('--pull=false', run.call_args_list[1].args[0])
+        self.assertIn('--nproc-per-node=8', run.call_args_list[2].args[0])
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / 'out'
+        self.model = self.root.parent / 'model'
+        self.model.mkdir()
+
+    def test_real_path_with_mock_hardware(self):
+        self.launch('--profiles', 'native,fast,native-ep,fast-ep')
+        data = json.loads((self.root / 'summary.json').read_text())
+        for suffix in ('', '-ep'):
+            profile = 'fast' + suffix
+            a = data['profiles'][profile]['128']
+            self.assertEqual(a['samples'], 36)  # 2 * (24 - 6), not multiplied by ranks
+            self.assertEqual(a['mean_ms'], 10.)
+            self.assertEqual(a['p95_ms'], 10.)
+            self.assertEqual(a['normalized_tps'], 466.1)
+            self.assertAlmostEqual(a['decode_tps'], 95 / .96)
+            self.assertEqual(a['slow_rank'], 7)
+            self.assertAlmostEqual(a['mean_tokens_per_step'], 95/24)
+            self.assertTrue(data['comparisons'][profile]['greedy_match'])
+            self.assertAlmostEqual(data['comparisons'][profile]['128']['step_reduction_pct'], 100 / 6)
+        with redirect_stdout(io.StringIO()):
+            report.report(self.root)
+        path = self.root / 'fast/canary.json'
+        canary = json.loads(path.read_text())
+        canary['output_sha256'] = 'different'
+        report.save(path, canary)
+        with self.assertRaisesRegex(ValueError, 'canary mismatch'), redirect_stdout(io.StringIO()):
+            report.report(self.root)
+        self.assertEqual(json.loads((self.root / 'summary.json').read_text())['comparisons']['fast'],
+                         dict(greedy_match=False))
+
+    def test_eager_baseline(self):
+        self.launch('--native-only', '--draft', 'eager')
+        done = json.loads((self.root / 'native/done.json').read_text())
+        self.assertEqual(done['patches'], '')
+        self.assertTrue(done['options']['speculative_config']['enforce_eager'])
+        self.assertFalse((self.root / 'fast').exists())
+        with redirect_stdout(io.StringIO()):
+            report.report(self.root, ['native'])
+        self.assertTrue((self.root / 'summary-native.json').exists())
+        with self.assertRaises(ValueError):
+            report.report(self.root, ['fast'])
+
+    def test_reject_bad_evidence(self):
+        self.launch()
+        first = json.loads((self.root / 'fast/requests.jsonl').read_text().splitlines()[0])
+        failures = [
+            lambda x: x['details'].pop(),
+            lambda x: x['details'][2]['rows'][9].pop('draft_graph'),
+            lambda x: x['details'][2]['rows'][8].update(t=1),
+            lambda x: x['details'][2]['hooks'].update(mhc=[]),
+            lambda x: x['counters'].pop(report.DRAFTS),
+        ]
+        for corrupt in failures:
+            x = deepcopy(first)
+            corrupt(x)
+            with self.assertRaises(ValueError):
+                report.measure(x, 'fast', 'graph')
+        p = self.root / 'fast/done.json'
+        done = json.loads(p.read_text())
+        done['options']['speculative_config']['rejection_sample_method'] = 'synthetic'
+        report.save(p, done)
+        with self.assertRaisesRegex(ValueError, 'differs from real'), redirect_stdout(io.StringIO()):
+            report.report(self.root)
+
+
+if __name__ == '__main__':
+    unittest.main()

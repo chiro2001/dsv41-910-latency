@@ -109,6 +109,12 @@ def fetch(worker, next_diag=False):
                       sample=t.flatten()[:6].tolist())
     out = dict(rows=r._lx_rows,events=events,checks=checks,peak=int(torch.npu.max_memory_allocated()))
     import sys
+    import os
+    if os.environ.get('DSV41_REAL_BENCH'):
+        out['rank']=int(worker.rank)
+        out['hooks']={k:sorted(getattr(sys.modules.get(k),'_lx_seen',())) for k in
+                      ('kv910','slot910','qkv910')}
+        out['hooks']['mhc']=sorted(t for t,ok in getattr(sys.modules.get('mhc.adapter'),'_SEEN',()) if ok)
     if 'routeaudit' in sys.modules:
         out['routing']=sys.modules['routeaudit'].report(r)
     if 'routeprobe' in sys.modules:

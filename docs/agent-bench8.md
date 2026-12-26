@@ -1,0 +1,115 @@
+# 在 A2 / A3 上验证真实 W4A8 的单请求解码
+
+本指南给持有模型和设备权限的内网 Agent。目标是在**单机八个逻辑设备**上测 DeepSeek V4.1 Flash 的真实解码速度，分别报告平均 step、P95、实际输出 TPS、接受长度和固定 4.661 的折算 TPS。入口为仓库根目录下的 [bench8.sh](../bench8.sh)。
+
+## 1. 运行前确认设备与模型
+
+1. 使用 Linux、Bash、Python 3.9+、Docker 和已装好驱动的昇腾节点。宿主机脚本只用标准库。先用 `npu-smi info` 和 `npu-smi info -m` 确认已分配的设备、可用 HBM 和拓扑。A2 上用 8 张 910B3。双 DIE 的 A3 上用 8 个逻辑设备，通常对应 4 张卡。若节点有 16 个逻辑设备，选同一通信域的 8 个。脚本不申请设备，也不停止其他任务。
+2. 在本地准备完整的 [1017](https://www.modelscope.cn/models/chiro2001/DeepSeek-V4.1-Flash-1017-w4a8-Ascend) 或 [1214](https://www.modelscope.cn/models/x0ken0/DeepSeek-V4.1-Flash-1214-w4a8-Ascend) 目录。下载文件约 490 GiB，保留分片再重组时另留约 200 GiB。主机 DRAM 需容纳约 206 GiB 的 INT8 Engram 及 scale，另为驱动、载入临时内存和进程留出余量。检查 `free -h`、`df -h /dev/shm`、容器内存与锁页限制。
+3. 设置模型根目录和允许使用的逻辑设备。模型文件必须能通过挂载的目录访问。不要只挂载指向外部缓存的软链接目录。
+
+```bash
+export MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1214-w4a8-Ascend
+export DEVICES=0,1,2,3,4,5,6,7
+npu-smi info
+df -h "$MODEL_DIR" /dev/shm
+free -h
+```
+
+若只有 `.part-XX-of-06`，先核验来源并执行发布方提供的重组脚本。若两张表已重组，只需校验现有表。完整发布目录可先执行 `sha256sum -c SHA256SUMS`，约需顺序读取 490 GiB。下列命令保留原分片。
+
+```bash
+(
+    set -e
+    cd "$MODEL_DIR/engram_int8"
+    bash reassemble_engram_weights.sh
+    sha256sum -c WEIGHTS.sha256
+)
+```
+
+模型顶层应包含 `config.json`、分词器、`quant_model_description.json`、分片索引、主干、MTP 和视觉权重。保留 `optional/quarot.safetensors` 和 `engram_int8/`。脚本只读挂载模型，全部实验均关闭 Hugging Face 联网和使用统计，不会下载权重或自动执行模型目录里的脚本。
+
+## 2. 选镜像并一键运行
+
+默认使用 [vLLM-Ascend 的 DeepSeek V4.1 指南](https://docs.vllm.ai/projects/ascend/en/latest/tutorials/models/DeepSeek-V4.1-Flash.html)所列的 0.35 系列镜像。上游 vLLM 为 0.35.0，vLLM-Ascend 为 [0.35.0rc1](https://github.com/vllm-project/vllm-ascend/releases/tag/v0.35.0rc1)。脚本不选取滚动标签。
+
+| 检测结果 | 默认基础镜像 | 默认组装镜像 |
+|---|---|---|
+| 910B 系列 / A2 | `quay.io/ascend/vllm-ascend:v0.35.0rc1` | `dsv41-8rank:a2` |
+| 910_93xx、9382、910C / A3 | `quay.io/ascend/vllm-ascend:v0.35.0rc1-a3` | `dsv41-8rank:a3` |
+
+有权访问基础镜像仓库时，直接执行以下命令。默认动作 `all` 会检查本地模型、拉取基础镜像、构建算子、做独立的八路 HCCL 测试、依次启动两组引擎，再汇总结果。构建上下文仅含显式列出的源码、脚本和许可文件。
+
+```bash
+./bench8.sh plan
+./bench8.sh
+```
+
+无外网节点若已预载准确的基础镜像，执行以下命令。将示例标签替换成内网实际名称。若内网已保留官方镜像名，省略 `--base-image`。
+
+```bash
+./bench8.sh --offline --base-image registry.example.org/ascend/vllm-ascend:v0.35.0rc1
+```
+
+- `plan` 不调用 Docker。若设置了 `MODEL_DIR` 或 `--model`，会核验模型配置、全部 47,232 个专家矩阵的 W4A8 类型、MTP、Engram、旋转文件、索引、各文件头和长度。1017 和 1214 的发布索引分别指向 90、83 个文件。完整性仍以发布方校验和为准。
+- 自动识别依次读取 `npu-smi` 的设备和板卡信息。型号模糊或混合时，核实后用 `--soc a2` 或 `--soc a3` 配合 `--devices`。容器内仍会核对 8 个实际设备的型号。
+- `--version 0.35` 对应表中两个标签。可用 `--version v0.35.0rc1` 指定精确版本。通过 `--base-image` 或 `BASE_IMAGE` 提供完整镜像引用时优先使用该引用。基础镜像需与目标芯片及 CPU 架构匹配，并包含 vLLM、vLLM-Ascend、CANN 编译工具和 HC-pre 源码头文件。
+- `--offline` 要求本地已有基础镜像，构建时禁用网络并关闭拉取。运行时使用已检查的镜像 ID，容器共享主机网络和 IPC，供本机多进程与 HCCL 使用。程序以离线 LLM API 调用引擎，不启动 HTTP 服务。
+- 默认通过 Docker 的 `ascend` runtime 挂载设备，未注册时使用指定设备文件和只读驱动目录。可显式指定 `--runtime ascend` 或 `--runtime manual`。不使用特权容器。默认不开启模型远程代码，仅当已审核本地模型代码且明确需要时传 `--trust-remote-code`。
+
+## 3. 分步执行和最短验证
+
+如需在其他同架构主机构建镜像，使用 `build --soc a2` 或 `build --soc a3`。构建不需要模型。运行机已有组装镜像时，直接从 `check` 或 `run` 开始。以下命令假定运行机的 Docker 已预载 A2 官方基础镜像。
+
+```bash
+./bench8.sh build --soc a2 --offline --image dsv41-bench:a2
+./bench8.sh check --image dsv41-bench:a2
+./bench8.sh run --image dsv41-bench:a2 --lengths 128 --tokens 128 --repeat 1
+```
+
+`check` 只在已组装镜像中检查设备、模型、版本和 HCCL。每次 `run` 也会先执行相同检查。HCCL 用独立的 8 个进程对 BF16 的 5×5120 和 6×5120 数据做 all-reduce，每个元素的目标和为 36。失败就停。短测用于排错，保留默认长度和重复次数再报告性能。
+
+完整对照建议使用以下命令。已有 A2 组装镜像时直接复用。A3 换成自己的镜像名。输出目录由程序创建，传入的目录必须尚不存在且位于模型目录之外。
+
+```bash
+OUT="$PWD/runs/tp8-$(date +%Y%m%d-%H%M%S)"
+./bench8.sh run --image dsv41-bench:a2 --output "$OUT" \
+  --profiles native,fast,native-ep,fast-ep \
+  --lengths 128,2048 --tokens 512 --repeat 3 --context 8192
+./bench8.sh report --output "$OUT"
+```
+
+| 组别 | Attention | 路由专家 | 本仓库接入的优化 |
+|---|---|---|---|
+| `native` | TP8 | TP8 | 无 |
+| `fast` | TP8 | TP8 | KV 写入、slot 计算、QKV 合并投影和后处理、mHC |
+| `native-ep` | TP8 | EP8 | 无 |
+| `fast-ep` | TP8 | EP8 | 与 fast 相同 |
+
+默认测试 `native,fast`。每组独立加载完整权重，主干和草稿路由专家均走 vLLM-Ascend W4A8。PTO S4、单分片回放和 TP2 专用优化均未接入此入口。每组固定 BS=1、DSpark K=5、真实拒绝采样、主干 T6 图和默认草稿 T5 图、Engram 主机内存卸载。禁用前缀缓存和反分词。输入是可复现的公开示例文本，按实际分词器生成指定长度的 token 序列，不使用业务数据。
+
+## 4. 验收、复核和交接
+
+1. 查看终端打印的 `Output` 目录。未指定时位于 `runs/`。记录 `plan.json` 中的版本、设备、镜像 ID 和模型元数据摘要，核对 `check/done.json` 的芯片、HCCL 和软件版本。元数据摘要不等于整模型校验和。
+2. 每组查看 `inspection.json`、`canary.json`、`requests.jsonl` 以及 `done.json`。检查 8 个 rank 的主干和草稿权重布局、实际回放图以及 `details[].hooks`。hooks 为启动、捕获和执行时观察到的输入长度集合，不代表逐步调用次数。脚本拒绝缺 rank、错误图、缺计数器和 fast 插件未命中的记录。
+3. 预热是同一段 128 输入、64 输出、temperature=0 的贪心请求。将其输出 token 的 SHA-256 按相同并行配置配对。摘要不同则对照失败，不给出该组加速比。摘要相同只说明这个样本一致，正式精度验收仍需独立评测。单独运行 fast 时无法检验配对结果。
+4. 正式测量默认 temperature=1、top_p=1、seed 从 77 逐次递增，强制生成指定长度。不同组用相同提示和种子，真实接受长度可能不同。每组报告每个输入长度下的样本数、平均值、P50、P95、最慢平均 rank、PyTorch 峰值、TTFT、接受长度、实测和折算 TPS。
+5. 交接时保留 `summary.json`、`plan.json` 和 `check/done.json`。仅在内网留存 `engine.log` 和 `command.txt`，其中可含设备和挂载路径。按内部规则脱敏后再分享。按输入长度分别给出最佳实测 decode TPS 和最低平均 step 的组别，附上对应的 P95 与接受长度。二者可能来自不同组。
+
+| 字段 | 口径 |
+|---|---|
+| `mean_ms`、`p50_ms`、`p95_ms` | 同一请求相邻 T=6、K=5 的 `execute_model` 入口间隔，去首尾各 3 个间隔后合并 rank 0 样本。8 个 rank 各自统计，避免重复记样。包含调度影响 |
+| `decode_tps` | 各请求输出数减首个 token 后求和，除以首末 token 时间差之和 |
+| `e2e_tps` | 总输出 token 数除以 `LLM.generate` 总耗时，包含预填充 |
+| `mean_tokens_per_step` | 1 + 实际接受的草稿 token 总数 / 草稿轮数 |
+| `normalized_tps` | 4661 / 平均 step 毫秒。只用于统一 4.661 接受长度下的换算 |
+
+## 5. 失败处理
+
+- **镜像构建失败**。检查宿主架构、镜像的 CANN 环境、`bisheng`、`g++` 和 `hc_pre_cube_compute.h`。若镜像只带运行时，可单独用 `./bench8.sh --offline --native-only --image dsv41-native:local` 先做原生基线。该镜像没有 fast 算子。
+- **设备不可见或 HCCL 失败**。先检查 `check/engine.log`、设备拓扑、驱动、容器 runtime、`/dev/shm` 和节点 HCCL 配置。仅修正自己已分配的设备。不要绕过 8 rank 预检。
+- **A2 上 Engram 注册或锁页失败**。核实内存、锁页限制、驱动与 0.35 A2 镜像配套情况。确认使用 A2 镜像，检查 Engram 表的完整性。保留错误栈，不要缩短词表、关闭 Engram 或切换 dummy 权重来填充报告。
+- **主干或草稿图失败**。先确认相同参数的原生组。仅草稿图不兼容时另起一个输出目录，给同一轮基线和优化组同时加 `--draft eager`。该结果单列，不能混合 graph 数据。主干图始终要求 T6。
+- **HBM 不足或加载超时**。检查每个设备的空余内存、主机内存、权重存储吞吐。缩短测试上下文时需满足最长输入 + 输出 + 6 不超过 `--context`。默认 `--memory 0.90`，按实际情况调整，并在所有对照项保持一致。每个容器默认超时 7200 秒，可通过 `--timeout` 调整。
+- **某个 fast 插件未命中或结果不一致**。检查出错组的 `engine.log`、`inspection.json`、`requests.jsonl`，确认运行时 API、实际权重形状和 `hooks`。完整运行中途失败时，用 `./bench8.sh report --output "$OUT" --profiles native` 复核已完成的原生组，结果单独写入 `summary-native.json`。不要以原生组结果冒充优化组。
+- **只有 CPU 的开发节点**。在仓库根目录运行 `python3 -m unittest discover -s deploy/ascend -p test_bench8.py`。测试会模拟 Docker、HCCL 和 vLLM，用于验证流程与报表逻辑，不能提供硬件性能数据。

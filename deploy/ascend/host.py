@@ -1,0 +1,228 @@
+"""Host side of the real checkpoint benchmark. Python 3.9+, no pip dependencies."""
+import argparse
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+
+from weights import validate
+from board import classify, detect
+
+ROOT=Path(__file__).resolve().parents[2]
+VERSION='v0.35.0rc1'
+PROFILES={'native','fast','native-ep','fast-ep'}
+
+
+def capture(cmd):
+    return subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT).strip()
+
+
+def choose_base(soc,custom,version):
+    if custom:
+        if custom.startswith('-') or any(c.isspace() for c in custom):raise ValueError('Invalid base image')
+        if 'nightly' in custom.lower():raise ValueError('Use a tagged 0.35 release image')
+        if re.search(r'/vllm-ascend:v[0-9]',custom):
+            tag=custom.rsplit('/',1)[-1]
+            got='a3' if '-a3' in tag else 'a2'
+            if got!=soc or '-a5' in tag or '-310p' in tag:
+                raise ValueError('Wrong base image for '+soc)
+        return custom
+    if version in ('0.35','v0.35'):version=VERSION
+    if version and version[0].isdigit():version='v'+version
+    if not re.fullmatch(r'v\d+\.\d+\.\d+(?:rc\d+|\.post\d+)?',version):
+        raise ValueError('Use a tagged release, e.g. v0.35.0rc1')
+    return 'quay.io/ascend/vllm-ascend:'+version+('-a3' if soc=='a3' else '')
+
+
+def devices(value):
+    ids=value.split(',')
+    if len(ids)!=8 or len(set(ids))!=8 or not all(re.fullmatch(r'0|[1-9][0-9]*',x) for x in ids):
+        raise ValueError('TP8 requires exactly eight distinct nonnegative device IDs')
+    return ids
+
+
+def context(dst):
+    # Do not send weights, unrelated untracked files, logs or credentials to Docker.
+    files=['LICENSE','env/base.sh','moe/vendor.sh','runner/trace910.py','runner/slot910.py',
+           'runner/kv910.py','runner/qkv910.py','deploy/ascend/Dockerfile','deploy/ascend/inside.sh',
+           'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py']
+    for directory,names in (
+        ('mhc','__init__.py adapter.py mhc910.py build.sh csrc/binding.cpp csrc/mhc910.asc'),
+        ('mhc/exact','__init__.py prepare.py binding.cpp build.sh experiment.asc cube.h vector.h'),
+        ('mhc/exact/fast','__init__.py adapter.py build.sh kernel.asc vector.h'),
+        ('qkv','__init__.py build.sh binding.cpp packed.asc'),
+    ):
+        files.extend(directory+'/'+name for name in names.split())
+    for name in files:
+        src=ROOT/name
+        if src.is_symlink() or not src.resolve().is_relative_to(ROOT):raise ValueError(name)
+        (dst/name).parent.mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(src,dst/name)
+    return sorted(files)
+
+
+def revision():
+    try:
+        sha=capture(['git','-C',str(ROOT),'rev-parse','HEAD'])
+        return sha+('-dirty' if capture(['git','-C',str(ROOT),'status','--porcelain']) else '')
+    except (OSError,subprocess.CalledProcessError):return 'unversioned'
+
+
+def build(a,base,rev):
+    with tempfile.TemporaryDirectory(prefix='dsv41-build-') as d:
+        context(Path(d))
+        cmd=[a.docker,'build','-f',d+'/deploy/ascend/Dockerfile','-t',a.image,
+             '--build-arg','BASE_IMAGE='+base,'--build-arg','SOC='+a.soc,'--build-arg','REVISION='+rev,
+             '--build-arg','KERNELS='+str(int(not a.native_only))]
+        if a.offline:
+            subprocess.run([a.docker,'image','inspect',base],stdout=subprocess.DEVNULL,check=True)
+            cmd+=['--pull=false','--network=none']
+        else:cmd.append('--pull')
+        subprocess.run(cmd+[d],check=True)
+
+
+def runtime_flags(a,ids):
+    mode=a.runtime
+    if mode=='auto':
+        info=json.loads(capture([a.docker,'info','--format','{{json .Runtimes}}']))
+        mode='ascend' if 'ascend' in info else 'manual'
+    flags=[]
+    if mode=='ascend':
+        flags+=['--runtime=ascend','-e','ASCEND_VISIBLE_DEVICES='+','.join(ids)]
+    else:
+        paths=['/dev/davinci'+i for i in ids]+['/dev/davinci_manager','/dev/devmm_svm','/dev/hisi_hdc']
+        for p in paths:
+            if not Path(p).is_char_device():raise ValueError('Missing device '+p)
+            flags+=['--device',p]
+        for p in ['/usr/local/Ascend/driver','/usr/local/dcmi','/usr/local/bin/npu-smi',
+                  '/etc/ascend_install.info','/etc/hccn.conf']:
+            if Path(p).exists():flags+=['-v',p+':'+p+':ro']
+        flags+=['-e','ASCEND_RT_VISIBLE_DEVICES='+','.join(ids)]
+    return flags
+
+
+def run_one(a,flags,path,profile):
+    name='dsv41-'+uuid.uuid4().hex[:12]
+    cmd=[a.docker,'run','--pull=never','--rm','--name',name,'--network=host','--ipc=host',
+         '--ulimit','memlock=-1:-1','--init',*flags,
+         '-v',str(a.model)+':/weights:ro','-v',str(path)+':/results:rw',
+         a.image_id,'bash','/opt/dsv41/deploy/ascend/inside.sh',profile,'--soc',a.soc,
+         '--lengths',a.lengths,'--tokens',str(a.tokens),'--repeat',str(a.repeat),
+         '--context',str(a.context),'--memory',str(a.memory),'--draft',a.draft,
+         '--temperature',str(a.temperature),'--seed',str(a.seed)]
+    if a.trust_remote_code:cmd+=['--trust-remote-code']
+    (path/'command.txt').write_text(shlex.join(cmd)+'\n')
+    print('Running',name,profile,'log',path/'engine.log',flush=True)
+    with (path/'engine.log').open('w') as log:
+        proc=subprocess.Popen(cmd,stdout=log,stderr=subprocess.STDOUT)
+        try:
+            status=proc.wait(timeout=a.timeout)
+        except (KeyboardInterrupt,subprocess.TimeoutExpired):
+            subprocess.run([a.docker,'stop','--time','20',name],check=False,timeout=60)
+            raise
+    if status or not (path/'done.json').is_file():
+        raise RuntimeError(f'{profile} failed (code {status}). Inspect {path}/engine.log')
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('action',choices=['plan','build','check','run','all','report'],nargs='?',default='all')
+    p.add_argument('--soc',type=str.lower,choices=['auto','a2','a3'],default=os.getenv('SOC','auto'))
+    p.add_argument('--base-image',default=os.getenv('BASE_IMAGE'))
+    p.add_argument('--version',default=VERSION)
+    p.add_argument('--image',default=os.getenv('IMAGE'))
+    p.add_argument('--model',type=Path,default=os.getenv('MODEL_DIR'))
+    p.add_argument('--devices',default=os.getenv('DEVICES','0,1,2,3,4,5,6,7'))
+    p.add_argument('--runtime',choices=['auto','ascend','manual'],default='auto')
+    p.add_argument('--docker',default='docker')
+    p.add_argument('--offline',action='store_true')
+    p.add_argument('--native-only',action='store_true',help='omit local extensions and test only the native engine')
+    p.add_argument('--profiles',default=None,help='comma-separated native,fast,native-ep,fast-ep')
+    p.add_argument('--output',type=Path)
+    p.add_argument('--lengths',default='128,2048')
+    p.add_argument('--tokens',type=int,default=512)
+    p.add_argument('--repeat',type=int,default=3)
+    p.add_argument('--context',type=int,default=8192)
+    p.add_argument('--seed',type=int,default=77)
+    p.add_argument('--memory',type=float,default=.90)
+    p.add_argument('--draft',choices=['graph','eager'],default='graph')
+    p.add_argument('--temperature',type=float,default=1.)
+    p.add_argument('--timeout',type=int,default=7200,help='wall time limit per container in seconds')
+    p.add_argument('--trust-remote-code',action='store_true')
+    a=p.parse_args()
+    if a.action=='report':
+        if not a.output:p.error('report requires --output')
+        from report import report
+        report(a.output,a.profiles.split(',') if a.profiles else None)
+        return
+    profiles=(a.profiles or ('native' if a.native_only else 'native,fast')).split(',')
+    if len(set(profiles))!=len(profiles) or not set(profiles)<=PROFILES:p.error('invalid profiles')
+    if a.native_only and any(k.startswith('fast') for k in profiles):p.error('fast requires kernels')
+    ids=devices(a.devices)
+    lens=[int(i) for i in a.lengths.split(',')]
+    if (len(lens)!=len(set(lens)) or min(lens)<16 or a.tokens<96 or a.repeat<1 or
+        max(lens)+a.tokens+6>a.context or a.context<512 or not .1<a.memory<1 or
+        not 0<=a.temperature<=2 or a.timeout<1):p.error('invalid lengths, temperature, memory, repeats or timeout')
+    if a.soc=='auto':
+        if a.action in ('build','plan') and a.base_image and not shutil.which('npu-smi') and re.search(r'/vllm-ascend:v[0-9]',a.base_image):
+            a.soc='a3' if '-a3' in a.base_image.rsplit('/',1)[-1] else 'a2'
+        else:a.soc=detect()
+    base=choose_base(a.soc,a.base_image,a.version)
+    a.image=a.image or 'dsv41-8rank:'+a.soc
+    if base==a.image or a.image.startswith('-'):p.error('choose a distinct target image')
+    rev=revision()
+    plan=dict(soc=a.soc,base_image=base,image=a.image,revision=rev,devices=ids,profiles=profiles,
+              lengths=lens,tokens=a.tokens,repeat=a.repeat,context=a.context,seed=a.seed,
+              temperature=a.temperature,draft=a.draft,memory=a.memory,trust_remote_code=a.trust_remote_code)
+    if a.action!='build' and a.model is not None:
+        a.model=a.model.resolve(strict=True)
+        plan['checkpoint']=validate(a.model)
+    if a.action=='plan':
+        print(json.dumps(plan,indent=2))
+        return
+    if a.action!='build' and a.model is None:p.error('--model or MODEL_DIR required')
+    if a.action in ('all','build'):
+        print('Building',a.image,'from',base,flush=True)
+        build(a,base,rev)
+        if a.action=='build':return
+    image=json.loads(capture([a.docker,'image','inspect',a.image]))[0]
+    labels=image['Config']['Labels'] or {}
+    if labels.get('io.dsv41.soc')!=a.soc:raise ValueError('image SoC mismatch, rebuild for this node')
+    if a.action!='check' and any(x.startswith('fast') for x in profiles) and labels.get('io.dsv41.kernels')!='1':
+        raise ValueError('image was built without kernels')
+    a.image_id=image['Id']
+    plan.update(image_id=a.image_id,image_revision=labels['org.opencontainers.image.revision'])
+    plan['base_image']=labels['io.dsv41.base']
+    choose_base(a.soc,plan['base_image'],a.version)
+    if a.base_image and a.base_image!=plan['base_image']:
+        raise ValueError('Base image differs from the built image label. Rebuild or remove --base-image.')
+    print(json.dumps(plan,indent=2),flush=True)
+    dest=(a.output or ROOT/'runs'/(datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:6])).resolve()
+    if dest==a.model or a.model in dest.parents or ':' in str(dest)+str(a.model):
+        p.error('output must be outside model directory, paths cannot contain colons')
+    dest.mkdir(mode=0o700,parents=True,exist_ok=False)
+    print('Output',dest,flush=True)
+    (dest/'plan.json').write_text(json.dumps(plan,indent=2)+'\n')
+    flags=runtime_flags(a,ids)
+    for profile in ['check']+([] if a.action=='check' else profiles):
+        folder=dest/profile
+        folder.mkdir()
+        run_one(a,flags,folder,profile)
+    if a.action!='check':
+        from report import report
+        report(dest)
+
+
+if __name__=='__main__':
+    try:main()
+    except subprocess.CalledProcessError as e:
+        sys.exit(e.output or str(e))
+    except (ValueError,RuntimeError,OSError,subprocess.TimeoutExpired) as e:
+        sys.exit(str(e))

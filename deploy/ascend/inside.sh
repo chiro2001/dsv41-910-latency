@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -eo pipefail
+cd "$(dirname "$0")/../.."
+umask 022
+if [[ $1 == help ]]; then echo "Use bench8.sh on the host"; exit 0; fi
+if [[ -z ${ASCEND_HOME_PATH:-} ]] || ! command -v bisheng >/dev/null; then
+    for candidate in /usr/local/Ascend/{ascend-toolkit,nnal/atb,cann}/set_env.sh; do
+        if [[ -f $candidate ]]; then source "$candidate"; fi
+    done
+fi
+: "${ASCEND_HOME_PATH:?CANN environment unavailable}"
+export PYTHONDONTWRITEBYTECODE=1
+export VLLM_ASCEND_DIR=${VLLM_ASCEND_DIR:-/vllm-workspace/vllm-ascend/vllm_ascend}
+source env/base.sh
+source moe/vendor.sh
+export PYTHONPATH="$PWD/runner:$PWD:$PWD/deploy/ascend:${PYTHONPATH:-}"
+if [[ $1 == build ]]; then
+    python3 -c 'import importlib.metadata as m; print({k:m.version(k) for k in ("torch","torch-npu","vllm","vllm-ascend")})'
+    if [[ $2 == 1 ]]; then
+        export TORCH_DEVICE_BACKEND_AUTOLOAD=0
+        test -r "$HC/hc_pre_cube_compute.h" || { echo "Missing $HC/hc_pre_cube_compute.h"; exit 1; }
+        for d in mhc mhc/exact/fast qkv; do bash "$d/build.sh"; done
+    fi
+    exit 0
+fi
+export VLLM_USE_V2_MODEL_RUNNER=1 VLLM_WORKER_MULTIPROC_METHOD=spawn
+export VLLM_DISABLE_COMPILE_CACHE=1 VLLM_CACHE_ROOT=$PWD/cache/vllm
+export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
+export HCCL_BUFFSIZE=256 HCCL_CONNECT_TIMEOUT=1200 VLLM_ENGINE_READY_TIMEOUT_S=36000
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
+export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
+unset LX_PATCH
+exec python3 -u deploy/ascend/engine.py "$@"

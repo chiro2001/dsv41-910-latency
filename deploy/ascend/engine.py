@@ -1,0 +1,167 @@
+"""Real-weights, single-request DSpark benchmark. Invoked inside the image."""
+import argparse
+from copy import deepcopy
+import hashlib
+from importlib import metadata
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from time import perf_counter
+
+from board import classify
+from report import check_inspection, measure, save
+from weights import require, validate
+
+ROOT = Path('/results')
+MODEL = Path('/weights')
+PATCHES = 'kv910,slot910,qkv910,mhc.exact.fast.adapter'
+
+
+def versions():
+    return {k: metadata.version(k) for k in ('vllm', 'vllm-ascend', 'torch', 'torch-npu')}
+
+
+def check(soc, checkpoint):
+    import torch
+    import torch_npu  # noqa: F401
+    n = torch.npu.device_count()
+    require(n == 8, f'Expected 8 visible devices, found {n}')
+    chips = [str(torch.npu.get_device_name(i)) for i in range(n)]
+    require(all(classify(name) == soc for name in chips), f'Expected {soc}, found {chips}')
+    host = {}
+    for line in Path('/proc/meminfo').read_text().splitlines():
+        key, value = line.split(':', 1)
+        if key in ('MemTotal', 'MemAvailable'):
+            host[key] = int(value.split()[0]) * 1024
+    host.update(cpus=len(os.sched_getaffinity(0)), shm_free=shutil.disk_usage('/dev/shm').free)
+    print('Devices', chips, 'Host', host, flush=True)
+    if host.get('MemAvailable', 0) < checkpoint['engram_bytes']:
+        print('WARNING host memory below size of offloaded Engram tables', flush=True)
+    subprocess.run([sys.executable, '-m', 'torch.distributed.run', '--standalone',
+                    '--nproc-per-node=8', str(Path(__file__).with_name('hccl.py'))],
+                   check=True, timeout=900)
+    return dict(chips=chips, host=host, hccl='passed')
+
+
+def llm_options(a):
+    return dict(
+        model=str(MODEL), load_format='safetensors', tokenizer_mode='deepseek_v41',
+        worker_extension_cls='trace910.TimingExtension', distributed_executor_backend='mp',
+        trust_remote_code=a.trust_remote_code, enable_expert_parallel=a.profile.endswith('-ep'),
+        tensor_parallel_size=8, max_num_seqs=1, max_model_len=a.context,
+        max_num_batched_tokens=min(2048, a.context), seed=42, block_size=128,
+        quantization='ascend', dtype='bfloat16', gpu_memory_utilization=a.memory,
+        enable_prefix_caching=False, swa_bounded_replay=False, disable_log_stats=False,
+        async_scheduling=True, limit_mm_per_prompt={'image': 0},
+        speculative_config=dict(method='dspark', num_speculative_tokens=5,
+                                draft_sample_method='probabilistic', enforce_eager=a.draft == 'eager'),
+        compilation_config=dict(mode=0, cudagraph_mode='FULL_DECODE_ONLY', cudagraph_capture_sizes=[6]),
+        engram_config=dict(cpu_offload=True, dp_shared_memory=False),
+        additional_config=dict(enable_cpu_binding=False, enable_shared_expert_dp=False, enable_flashcomm1=False),
+    )
+
+
+def counters(llm):
+    return {m.name: m.value for m in llm.get_metrics() if 'spec_decode' in m.name
+            and isinstance(getattr(m, 'value', None), (int, float))}
+
+
+def prompt(tokenizer, length):
+    # Fixed public text. Place the task at the end even for long contexts.
+    context = tokenizer.encode(
+        'A weather station records hourly temperature and humidity. A sensor may fail, '
+        'leaving missing records. Keep the original timestamps when reporting errors.\n',
+        add_special_tokens=False)
+    task = tokenizer.encode(
+        'Write a Python function to aggregate the records by day and explain how it handles missing values.\n',
+        add_special_tokens=False)
+    return (context * (1 + length // len(context)) + task)[-length:]
+
+
+def digest(ids):
+    return hashlib.sha256(json.dumps(ids, separators=(',', ':')).encode()).hexdigest()
+
+
+def generate(llm, sampling, ids, n, temperature, seed):
+    params = sampling(temperature=temperature, max_tokens=n, top_p=1., seed=seed,
+                      ignore_eos=True, detokenize=False)
+    before = counters(llm)
+    start = perf_counter()
+    result = llm.generate([{'prompt_token_ids': list(ids)}], params, use_tqdm=False)[0]
+    elapsed = perf_counter() - start
+    delta = {k: v - before.get(k, 0) for k, v in counters(llm).items()}
+    require(list(result.prompt_token_ids) == ids, 'Engine prompt IDs differ from requested input')
+    output = list(result.outputs[0].token_ids)
+    require(len(output) == n, f'Expected {n} output tokens, got {len(output)}')
+    metrics = result.metrics
+    require(metrics is not None and metrics.last_token_ts > metrics.first_token_ts,
+            'vLLM did not return decode timestamps. Verify disable_log_stats=False.')
+    details = llm.collective_rpc('lx_fetch')
+    for data in details:
+        require(data['rows'], 'Missing execute_model trace')
+        origin = data['rows'][0]['ns']
+        for row in data['rows']:
+            row['ns'] -= origin
+    return dict(prompt=len(ids), prompt_sha256=digest(ids), tokens=n, output_sha256=digest(output),
+                temperature=temperature, seed=seed, counters=delta, elapsed_s=elapsed, details=details,
+                ttft_ms=metrics.first_token_latency * 1000,
+                decode_s=metrics.last_token_ts - metrics.first_token_ts)
+
+
+def run(a):
+    for k in list(os.environ):
+        if k.startswith('LX_'):
+            del os.environ[k]
+    os.environ['DSV41_REAL_BENCH'] = '1'
+    if a.profile.startswith('fast'):
+        os.environ.update(LX_PATCH=PATCHES, LX_QKV_SPLIT='asc', LX_QKV_MODE='4')
+    from vllm import LLM, SamplingParams
+    options = llm_options(a)
+    start = perf_counter()
+    # vLLM may enrich nested dictionaries with live config objects.
+    llm = LLM(**deepcopy(options))
+    loaded = perf_counter() - start
+    inspection = llm.collective_rpc('lx_install', args=(False,))
+    save(ROOT / 'inspection.json', inspection)
+    check_inspection(inspection, a.profile, a.soc)
+    tokenizer = llm.get_tokenizer()
+    canary = generate(llm, SamplingParams, prompt(tokenizer, 128), 64, 0., a.seed)
+    save(ROOT / 'canary.json', canary)
+    print('Warmup complete', canary['output_sha256'], flush=True)
+    with (ROOT / 'requests.jsonl').open('x') as f:
+        for length in map(int, a.lengths.split(',')):
+            ids = prompt(tokenizer, length)
+            for i in range(a.repeat):
+                request = generate(llm, SamplingParams, ids, a.tokens, a.temperature, a.seed + i)
+                f.write(json.dumps(request, allow_nan=False) + '\n')
+                f.flush()
+                spans = measure(request, a.profile, a.draft)
+                print('Measured', length, i, 'step_ms', sum(spans[0]) / len(spans[0]),
+                      'decode_tps', (a.tokens - 1) / request['decode_s'], flush=True)
+    return dict(options=options, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''))
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('profile', choices=['check', 'native', 'native-ep', 'fast', 'fast-ep'])
+    p.add_argument('--soc', choices=['a2', 'a3'], required=True)
+    p.add_argument('--lengths', required=True)
+    for name in ('tokens', 'repeat', 'context', 'seed'):
+        p.add_argument('--' + name, type=int, required=True)
+    for name in ('temperature', 'memory'):
+        p.add_argument('--' + name, type=float, required=True)
+    p.add_argument('--draft', choices=['graph', 'eager'], required=True)
+    p.add_argument('--trust-remote-code', action='store_true')
+    a = p.parse_args()
+    checkpoint = validate(MODEL)
+    info = dict(profile=a.profile, soc=a.soc, versions=versions(), checkpoint=checkpoint)
+    print('Starting', info, flush=True)
+    info.update(check(a.soc, checkpoint) if a.profile == 'check' else run(a))
+    save(ROOT / 'done.json', info)
+
+
+if __name__ == '__main__':
+    main()

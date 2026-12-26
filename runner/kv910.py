@@ -44,9 +44,13 @@ def capable(cache,slots,x):
 
 
 def store(cache,slots,x):
+    _lx_seen.add(x.shape[0])
     kernel=_scatter_flat if slots.ndim==1 else _scatter_rows
     kernel[(x.size(0),)](cache,slots,x,cache.stride(0),cache.stride(1),x.stride(0),
                          slots.stride(0),cache.size(0),cache.size(1),x.size(1))
+
+
+_lx_seen=set()
 
 
 def install():

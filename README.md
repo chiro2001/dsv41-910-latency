@@ -18,6 +18,16 @@
 
 每轮 4.661 token 是 TP2 引擎对照中给定的合成期望。单分片和两 rank 回放不产出 token，不用于换算八卡 TPS。全部引擎请求都用程序生成的输入，测试不涉及线上用户请求。
 
+## A2 / A3 单机八路真实权重测试
+
+已准备好完整 1017 或 1214 W4A8 权重、重组 Engram 且有权使用 8 个逻辑设备时，可直接运行下列命令。详见[内网 Agent 操作指南](docs/agent-bench8.md)。
+
+```bash
+MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1214-w4a8-Ascend ./bench8.sh
+```
+
+脚本自动识别 A2 / A3，分别选用 vLLM-Ascend 的 `v0.35.0rc1` / `v0.35.0rc1-a3`。内网已预载镜像时加 `--offline`，自定义基础镜像用 `--base-image`。默认构建后执行 HCCL 预检及 TP8 原生和优化两组。加 `--profiles native,fast,native-ep,fast-ep` 可同时测试 TP8+EP8。原生与优化路径都使用真实接受判定。脚本仅启用已接入的 KV、slot、QKV 与 mHC 优化，单分片实验结果另列。
+
 ## 快速复核
 
 有 Python 3.12 和 NumPy 即可离线重算表中的指标，无需 NPU 或模型文件。
