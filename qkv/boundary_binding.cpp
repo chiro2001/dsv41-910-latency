@@ -12,16 +12,29 @@ extern "C" void roll(void*,int,int,int,U*);
 extern "C" void roll_piece(void*,int,int,int,U*);
 #endif
 extern "C" void launch_gate(void*,int,int,U*);
+#ifdef LX_DUMMY_SIO
+extern "C" void launch_exchange(void*,int,int,U*);
+extern "C" void roll_exchange(void*,int,int,int,U*);
+#endif
 #ifdef LX_DUAL
 extern "C" void dual_gate(void*,U*,int);
 #endif
 namespace {
-std::vector<T> project(const at::TensorList x, const T& packed, const std::optional<T>& ws, int mode) {
+std::vector<T> project(const at::TensorList x, const T& packed, const std::optional<T>& ws, int mode
+#ifdef LX_DUMMY_SIO
+                       , int64_t local, int64_t remote
+#endif
+                       ) {
     TORCH_CHECK(x.size()==9 && x[0].dim()==2);
     const int n=x[0].size(0);
     TORCH_CHECK(n==5 || n==6);
     const int width=n==6 ? 384 : 128;
+#ifdef LX_DUMMY_SIO
+    TORCH_CHECK(local>0 && remote>0 && local!=remote && (local|remote)%128==0);
+    std::array<U,23> args{};
+#else
     std::array<U,21> args{};
+#endif
     auto check=[&](int pos,const T& v,at::ScalarType dtype,at::IntArrayRef shape) {
         TORCH_CHECK(v.device()==x[0].device() && v.is_contiguous() && v.scalar_type()==dtype &&
                     v.sizes()==shape && reinterpret_cast<uintptr_t>(v.data_ptr())%32==0,
@@ -73,6 +86,14 @@ std::vector<T> project(const at::TensorList x, const T& packed, const std::optio
     }
     auto stream=c10_npu::getCurrentNPUStream().stream();
     at_npu::native::OpCommand cmd;
+#ifdef LX_DUMMY_SIO
+    args[qa?21:17]=reinterpret_cast<U>(local);
+    args[qa?22:18]=reinterpret_cast<U>(remote);
+    cmd.Name(qa ? "lxr_ipc_qkv" : "lxr_ipc_gate").SetCustomHandler([=]() {
+        auto p=args;
+        if(qa) roll_exchange(stream,n,1,7,p.data());
+        else launch_exchange(stream,n,width,p.data());
+#else
     cmd.Name(mode==-2 ? "lxr_roll_piece" : qa ? "lxr_roll_qkv" : "lxr_roll_gate").SetCustomHandler([=]() {
         auto p=args;
 #ifdef LX_ROLL_PIECE
@@ -84,11 +105,23 @@ std::vector<T> project(const at::TensorList x, const T& packed, const std::optio
         else if(mode>=0) dual_gate(stream,p.data(),mode);
 #endif
         else launch_gate(stream,n,width,p.data());
+#endif
         return 0;
     });
     cmd.Run();
     return out;
 }
+#ifdef LX_DUMMY_SIO
+std::vector<T> ipc(const at::TensorList x,const T& packed,const std::optional<T>& ws,
+                   int64_t local, int64_t remote) {
+    return project(x,packed,ws,-1,local,remote);
+}
+}
+TORCH_LIBRARY(lxr_ipc,m) {
+    m.def("step(Tensor[] input, Tensor packed, Tensor? ws, int local, int remote) -> Tensor[]");
+    m.impl("step",c10::DispatchKey::PrivateUse1,&ipc);
+}
+#else
 std::vector<T> forward(const at::TensorList x, const T& packed, const std::optional<T>& ws) {
     return project(x,packed,ws,-1);
 }
@@ -116,3 +149,4 @@ TORCH_LIBRARY(lxr_boundary,m) {
     m.impl("dual",c10::DispatchKey::PrivateUse1,&dual);
 #endif
 }
+#endif

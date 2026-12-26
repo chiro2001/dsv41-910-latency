@@ -9,6 +9,7 @@ python3 probes/engine8/verify_t6probe.py
 python3 probes/engine8/verify_reuse.py
 python3 probes/engine8/verify_core.py
 python3 probes/engine8/verify_comm.py
+python3 probes/engine8/verify_sio.py
 python3 bench/critical.py results/finalA.kernels.csv
 python3 bench/footprint.py results/audit384.jsonl
 python3 moe/a3_report.py >/dev/null

@@ -8,6 +8,7 @@ import torch
 import torch.distributed as dist
 
 _calls = Counter()
+_sio = None
 
 
 def adapt_group(g, physical, name):
@@ -20,6 +21,8 @@ def adapt_group(g, physical, name):
             _calls[str((name, method, tuple(x.shape),dim))] += 1
     def all_reduce(x):
         count('sum', x)
+        if _sio is not None and _sio.after_wo(x):
+            return x
         if physical == 1:
             return x
         y = x.clone()
@@ -67,6 +70,8 @@ def install():
         actual_sum=dist.all_reduce
         def counted(tensor,*args,**kwargs):
             if torch.npu.is_current_stream_capturing() and kwargs.get('group') is get_tp_group().device_group:
+                if _sio is not None and _sio.after_experts(tensor,args,kwargs):
+                    return None
                 _calls[str(('hccl','sum',tuple(tensor.shape),-1))]+=1
             return actual_sum(tensor,*args,**kwargs)
         dist.all_reduce=counted
@@ -121,6 +126,9 @@ def expert_weights(model, layers, experts, rank):
 
 
 class ShardTiming(TimingExtension):
+    def lx_sio_end(self):
+        return _sio.finish()
+
     def lx_profile0(self, path):
         return TimingExtension.lx_rank0_profile(self, path)
 

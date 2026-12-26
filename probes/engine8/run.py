@@ -25,10 +25,9 @@ def launch(a):
     from comm910 import apply_mode
     hccl_env=apply_mode(a.hccl_mode)
     import engine
-    from diagnostics import _spans
     from report import (AUX_PROFILES, W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES,
-                        REUSE_PROFILES, check_hooks, check_limit)
-    from vllm import LLM, SamplingParams
+                        REUSE_PROFILES)
+    from vllm import LLM
     for key in list(os.environ):
         if key.startswith('LX_'):
             del os.environ[key]
@@ -89,6 +88,12 @@ def launch(a):
         os.environ['LX_PATCH']+=',boundary910'
         os.environ['LX_BOUNDARY']=a.boundary
     n=a.physical
+    if a.sio_boundary:
+        if (not __debug__ or n!=2 or a.profile!='fast-qb-wo-overlap-ep' or not a.reject
+            or a.hccl_mode!='aiv' or a.kernel_cores!='20'):
+            raise ValueError('SIO requires assertions and two A3 DIEs, --profile fast-qb-wo-overlap-ep '
+                             '--reject --kernel-cores 20 --hccl-mode aiv')
+        os.environ['LX_PATCH']+=',sio910'
     model=a.model.resolve()
     cfg=json.loads((model/'config.json').read_text())['text_config']
     assert cfg['engram_vocab_size']==8192 and cfg['num_hidden_layers']==40
@@ -104,6 +109,21 @@ def launch(a):
     if not a.reject:
         opts['speculative_config'].update(rejection_sample_method='synthetic',synthetic_acceptance_length=4.661)
     llm=LLM(**opts)
+    try:
+        measure(llm, a, cfg, hccl_env)
+    finally:
+        if a.sio_boundary:
+            report=sorted(llm.collective_rpc('lx_sio_end'), key=lambda x:x['rank'])
+            assert [x['rank'] for x in report]==[0,1] and report[0]['phases']==report[1]['phases']
+            emit(kind='sio',workers=report)
+
+
+def measure(llm, a, cfg, hccl_env):
+    import engine
+    from diagnostics import _spans
+    from report import AUX_PROFILES, REUSE_PROFILES, WKV_PROFILES, check_hooks, check_limit
+    from vllm import SamplingParams
+    n=a.physical
     inspection=sorted(llm.collective_rpc('lx_install',args=(False,)),key=lambda x:x['rank'])
     shards=sorted(llm.collective_rpc('lx_shard'),key=lambda x:x['rank'])
     assert [s['rank'] for s in inspection]==[s['rank'] for s in shards]==list(range(n))
@@ -111,7 +131,7 @@ def launch(a):
         raise RuntimeError('Worker HCCL settings do not match the launch configuration')
     if (a.draft_bias or a.profile in REUSE_PROFILES) and any(s.get('bias_steps') != list(range(5)) for s in shards):
         raise RuntimeError('Missing one or more captured draft-bias steps')
-    emit(kind='config',logical=8,physical=n,profile=a.profile,engram_cpu=not a.device_engram,
+    emit(kind='config',sio=a.sio_boundary,logical=8,physical=n,profile=a.profile,engram_cpu=not a.device_engram,
          hccl_env=hccl_env,hccl_mode=a.hccl_mode,
          load='dummy',extras=a.extras,validate_aux=a.validate_aux,engram_vocab_size=cfg['engram_vocab_size'],
          share=a.share,wkv=a.wkv,boundary=a.boundary,dual=a.dual,paged=a.paged,prefix=a.prefix,
@@ -180,6 +200,7 @@ if __name__=='__main__':
     p.add_argument('--wkv',choices=['nz','nd'],help='split replicated Engram projection over logical TP ranks')
     p.add_argument('--shared-stream',action='store_true',help='test the v0.35 multistream shared expert path')
     p.add_argument('--reject',action='store_true',help='exercise the real rejection sampler with dummy logits')
+    p.add_argument('--sio-boundary',action='store_true',help='experimental two-DIE A3 dummy EP8 with fused SIO reductions')
     p.add_argument('--resident-w1',action='store_true',help='use the separate TP8 T6 W1 probe library')
     p.add_argument('--draft-bias',action='store_true',help='fold draft Markov bias into the two categorical kernels')
     p.add_argument('--validate-aux',action='store_true',help='run eager host comparisons, invalidates timings')

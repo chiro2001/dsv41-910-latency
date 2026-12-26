@@ -24,6 +24,17 @@ def read(path, physical, profile, extras=None, *, reject=False):
     config=rows.pop(0)
     assert config['kind']=='config' and config['logical']==8 and config['physical']==physical
     assert config['profile']==profile and config['synthetic']==(None if reject else 4.661)
+    sio = config.get('sio',False)
+    if sio:
+        assert physical==2 and profile=='fast-qb-wo-overlap-ep' and reject
+        assert config['hccl_env']['HCCL_OP_EXPANSION_MODE']=='AIV'
+        last = rows.pop()
+        assert last['kind']=='sio'
+        a,b = last['workers']
+        assert a['rank']==0 and b['rank']==1 and a['captures']==b['captures']==236
+        phases = a['phases']
+        assert phases == b['phases'] and len(phases)==82 and min(phases)>0
+        assert len(set(phases[:77])) == len(set(phases[77:])) == 1
     shared = path.stem in ('eps8a2','tps8a2')
     wkv = profile in WKV_PROFILES
     boundary = 'both' if path.stem in ('epb2','tpb2') else None
@@ -53,6 +64,8 @@ def read(path, physical, profile, extras=None, *, reject=False):
         events=shard['events']
         assert events.get(str(('tp','gather',(6,3712),0)),0)==(6 if wkv else 0)
         for t,expected in [(6,81),(5,7)]:
+            if sio:
+                expected = 4 if t==6 else 2
             key='tp' if physical==1 else 'hccl'
             assert events[str((key,'sum',(t,5120),-1))]==(expected*3 if t==6 and dynamic else expected),events
         assert events[str(('tp','gather',(5,16160),-1))]==1

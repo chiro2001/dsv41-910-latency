@@ -13,6 +13,7 @@ _layouts = Counter()
 _layers = {k: set() for k in ('a5', 'a6', 'b5', 'b6')}
 _paths = {k:{} for k in _layers}
 _rejected = Counter()
+_sio = None  # Only the local two-DIE dummy probe sets this hook.
 
 
 def coverage():
@@ -176,7 +177,10 @@ def bind(a):
             return old_b(layer, x, bias, **kwargs)
         key='b'+str(x.size(0))
         measured_path(tags[key],'b',x.size(0),impl)
-        return old_b(layer,x,bias,**kwargs) if tags[key]=='native' else local(x,key)
+        y=old_b(layer,x,bias,**kwargs) if tags[key]=='native' else local(x,key)
+        if _sio is not None and torch.npu.is_current_stream_capturing():
+            _sio.projection(a,y)
+        return y
 
     # Only replace the two local GEMMs. Leave TP collectives on the original caller.
     impl._wo_a_bmm = project_a

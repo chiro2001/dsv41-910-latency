@@ -1,5 +1,7 @@
 # DeepSeek V4.1 Flash on Ascend 910B / 910C
 
+本实验分支单独验证 [A3 同芯片双 DIE 归约与 mHC 融合](docs/a3-sio.md)。仅裁剪引擎的 `--sio-boundary` 使用 SIO。八路真实权重请继续使用 [main](https://github.com/chiro2001/dsv41-910-latency/tree/main)。
+
 **W4A8 低时延推理实验** · [MITNC-1.1](LICENSE) · [算子清单与 SuperKernel](docs/kernels-910.md) · [八卡验证计划](docs/tp8-plan.md) · [计时方法](docs/measurement.md)
 
 本项目研究如何降低昇腾 A2 和 A3 上 DeepSeek V4.1 Flash 的单请求解码时延。目标配置为八路 TP8、BS=1、DSpark K=5，路由专家分别验证 EP8 与纯 TP8。仓库包含 Ascend C 算子、vLLM-Ascend worker 插件、路由回放和可离线复核的测量数据。

@@ -9,6 +9,7 @@ _seen = {'qa':set(),'gate':set()}
 _pending = {}
 _dual_mode = None
 _piece = False
+_sio = None  # Only the local two-DIE dummy probe sets this hook.
 _quantized = {}
 _reused = {'routed':set(),'shared':set()}
 
@@ -126,7 +127,11 @@ def _boundary(layer,x,residual,mixes,op):
         return None
     if id(consumer) in _pending:
         raise RuntimeError('Unused projection before next mHC boundary')
-    if _dual_mode is not None and op=='gate' and state[1]==6:
+    if _sio is not None:
+        assert _piece and _dual_mode is None
+        nr,y,post,comb,pre,*extra=_sio.boundary(layer,inputs,packed,ws)
+        value=extra[-1]
+    elif _dual_mode is not None and op=='gate' and state[1]==6:
         if _quantized:
             raise RuntimeError('Unused quantized activations')
         nr,y,post,comb,pre,value,q,s,sq,ss=torch.ops.lxr_boundary.dual(inputs,packed,_dual_mode)
@@ -189,7 +194,11 @@ def install():
         if out is None:
             return ffn(layer,x,residual,attn_mixes,input_ids,image_token_mask)
         r,y,post,comb,pre=out
+        if _sio is not None:
+            _sio.begin_mlp(layer)
         y=layer.mlp(y,input_ids=input_ids,already_sequence_parallel=False)
+        if _sio is not None:
+            _sio.end_mlp(layer,y)
         if id(layer.mlp.gate) in _pending:
             raise RuntimeError('The MoE module bypassed the fused gate')
         if _quantized:
