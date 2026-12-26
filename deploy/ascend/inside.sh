@@ -32,7 +32,7 @@ if [[ $1 == build ]]; then
     if [[ ${3:-0} == 1 ]]; then
         bash probes/w4a8/nz8build.sh
         bash probes/w4a8/nz8worker.sh
-        if [[ ${10:-0} == 1 ]]; then
+        if [[ ${10:-0} == 1 && ${9:-0} == 1 ]]; then
             bash probes/w4a8/nz_resident_build.sh
             bash probes/w4a8/nz8worker.sh resident
             if [[ ${11:-0} == 1 ]]; then
@@ -48,6 +48,10 @@ if [[ $1 == build ]]; then
     if [[ ${5:-0} == 1 ]]; then
         bash probes/w4a8/ep8build.sh
         bash probes/w4a8/nz8worker.sh ep8
+        if [[ ${11:-0} == 1 ]]; then
+            bash probes/w4a8/ep8build.sh 20
+            bash probes/w4a8/nz8worker.sh ep20
+        fi
     fi
     exit 0
 fi

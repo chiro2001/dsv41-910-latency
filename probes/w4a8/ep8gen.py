@@ -1,5 +1,6 @@
 """Prepare AllGather EP8 (TP1 per expert) variants without modifying the TP2 sources."""
 from pathlib import Path
+import argparse
 
 base = Path(__file__).resolve().parent
 src = base.parents[1] / 'moe'
@@ -47,12 +48,19 @@ extern "C" void ep8_dispatch(void* s, uint8_t* x, uint8_t* ids, uint8_t* q, uint
     return text
 
 
-def stream():
+def stream(cores=24):
     text = (src / 'a3_stream.asc').read_text()
     text = change(text, 'n==2304','n==4608')
     text = change(text, 'k==1152','k==2304')
     text = change(text, 'STREAM_LAUNCH(5120,2304,', 'STREAM_LAUNCH(5120,4608,',6)
     text = change(text, 'STREAM_LAUNCH(1152,5120,', 'STREAM_LAUNCH(2304,5120,',4)
+    if cores==20:
+        # The stride and the launch grid must agree, including when only
+        # one local expert is active or a row group spans two tasks.
+        text = change(text, 'cursor += 24;', 'cursor += 20;')
+        text = change(text, '<<<24, nullptr, stream>>>', '<<<20, nullptr, stream>>>')
+    elif cores!=24:
+        raise ValueError('Expected 20 or 24 EP8 compute blocks')
     return text.replace('lx_stream_gemm', 'lx_ep8_gemm')
 
 
@@ -65,5 +73,9 @@ def activate():
 
 
 if __name__ == '__main__':
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--cores',type=int,choices=(20,24),default=24)
+    cores=parser.parse_args().cores
+    name='ep20' if cores==20 else 'ep8'
     for f in (dispatch, stream, activate):
-        (out / ('ep8_' + f.__name__ + '.asc')).write_text(f())
+        (out / (name+'_' + f.__name__ + '.asc')).write_text(f(cores) if f==stream else f())

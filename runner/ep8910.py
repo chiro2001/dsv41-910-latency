@@ -4,6 +4,7 @@ The original communication method remains in charge of prepare and finalize.
 There is no collective, host-side route selection or shared MLP in this module.
 """
 from functools import wraps
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ _modes = {48: (6, 6, 128, 512, 6, 4, 4), 16: (5, 3, 192, 256, 6, 2, 4)}
 _validated = {}
 _seen = set()
 _graphs = set()
+_core_plan = None
 
 
 def coverage():
@@ -146,7 +148,18 @@ def install():
     load = Method.process_weights_after_loading
     if getattr(orig, '_lx_ep8', False):
         return
-    lib = Path(__file__).resolve().parents[1] / 'probes/w4a8/ep8_op.so'
+    global _core_plan
+    binding = 'ep8_op.so'
+    request = os.getenv('LX_KERNEL_CORES')
+    if request is not None:
+        from cores910 import device_topology, ep_plan
+        _core_plan = ep_plan(device_topology(torch.npu.current_device()),request)
+        if _core_plan['grid'] == 20:
+            binding = 'ep20_op.so'
+        _modes[48] = (6,6,*_core_plan['target'])
+        _modes[16] = (5,3,*_core_plan['draft'])
+        print('LX_KERNEL_CORES EP8',_core_plan,flush=True)
+    lib = Path(__file__).resolve().parents[1] / 'probes/w4a8' / binding
     torch.ops.load_library(str(lib))
 
     @wraps(load)

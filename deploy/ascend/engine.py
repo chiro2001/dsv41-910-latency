@@ -13,7 +13,7 @@ from time import perf_counter
 
 from board import classify
 from report import (AUX_PROFILES, W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES, SPARSE_PROFILES, DUAL_PROFILES, INVERSE_PROFILES, ADD_PROFILES, PROFILES,
-                    NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, CORE_DQ, REUSE_PROFILES, check_inspection, measure, save)
+                    NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, CORE_PROFILES, REUSE_PROFILES, check_inspection, measure, save)
 from weights import require, validate
 
 ROOT = Path('/results')
@@ -192,7 +192,7 @@ def configure_profile(a, prefix=''):
     if a.profile in REUSE_PROFILES:
         os.environ['LX_REUSE']='1'
         os.environ['LX_PATCH']+=',bias910,c2meta910'
-    if a.profile==CORE_DQ:
+    if a.profile in CORE_PROFILES:
         os.environ['LX_KERNEL_CORES']=a.kernel_cores
 
 

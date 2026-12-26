@@ -32,3 +32,13 @@ def expert_plan(resources, request='auto'):
     else:
         kernels = dict(w1_blocks=24, w1_mode=12, w2_blocks=24, w2_mode=3)
     return {**resources, 'request':request, 'grid':grid, **kernels}
+
+
+def ep_plan(resources, request='auto'):
+    """Grid, W1/W2 column widths, schedules and final reduction splits."""
+    if request not in ('auto','20','24'):
+        raise ValueError('Expected auto, 20 or 24 for the EP8 grid')
+    grid = resources['grid'] if request == 'auto' else int(request)
+    target = [128,512,0,4,4] if grid==20 else [128,512,6,4,4]
+    draft = [256,256,2,2,5] if grid==20 else [192,256,6,2,4]
+    return {**resources, 'request':request, 'grid':grid, 'target':target, 'draft':draft}

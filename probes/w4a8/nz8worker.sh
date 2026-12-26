@@ -14,11 +14,11 @@ case ${1:-main} in
     resident) lib=nz8; flags=(-DLX_SHARD_RESIDENT); extra=(-lnz_resident) ;;
     core20) lib=nz8; flags=(-DLX_SHARD_RESIDENT -DLX_CORE20); extra=(-lcore20) ;;
     draft) lib=nz5; flags=(-DLX_DRAFT5) ;;
-    ep8) lib=ep8; flags=() ;;
-    *) echo "Expected main, draft, resident, core20 or ep8" >&2; exit 2 ;;
+    ep8|ep20) lib=$1; flags=() ;;
+    *) echo "Expected main, draft, resident, core20, ep8 or ep20" >&2; exit 2 ;;
 esac
 binding=nz8_binding.cpp
-if [[ $lib == ep8 ]]; then binding=ep8_binding.cpp; fi
+if [[ $lib == ep8 || $lib == ep20 ]]; then binding=ep8_binding.cpp; fi
 target=${lib}_op
 if [[ ${1:-main} == resident ]]; then target=nz8_resident_op; fi
 if [[ ${1:-main} == core20 ]]; then target=nz8_core20_op; fi

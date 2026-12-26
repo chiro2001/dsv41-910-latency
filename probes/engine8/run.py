@@ -116,7 +116,8 @@ def launch(a):
          load='dummy',extras=a.extras,validate_aux=a.validate_aux,engram_vocab_size=cfg['engram_vocab_size'],
          share=a.share,wkv=a.wkv,boundary=a.boundary,dual=a.dual,paged=a.paged,prefix=a.prefix,
          synthetic=None if a.reject else 4.661,shared_stream=a.shared_stream,
-         resident_w1=a.resident_w1 or a.profile in REUSE_PROFILES,draft_bias=a.draft_bias or a.profile in REUSE_PROFILES,
+         resident_w1=a.resident_w1 or (a.profile in REUSE_PROFILES and not a.profile.endswith('-ep')),
+         draft_bias=a.draft_bias or a.profile in REUSE_PROFILES,
          memory_gib=[s['memory']/2**30 for s in inspection],shards=shards)
     tok=llm.get_tokenizer()
     warm=engine.generate(llm,SamplingParams,engine.prompt(tok,128),64,0.,77)
@@ -199,9 +200,9 @@ if __name__=='__main__':
                                         'fast-qb-wo-sparse','fast-qb-wo-sparse-dq','fast-qb-wo-sparse-ep',
                                         'fast-qb-wo-inverse','fast-qb-wo-inverse-dq','fast-qb-wo-inverse-ep',
                                         'fast-qb-wo-add','fast-qb-wo-add-dq','fast-qb-wo-add-ep',
-                                        'fast-qb-wo-reuse-dq','fast-qb-wo-core-dq'],default='native-ep')
+                                        'fast-qb-wo-reuse-dq','fast-qb-wo-core-dq','fast-qb-wo-core-ep'],default='native-ep')
     a=p.parse_args()
-    if a.kernel_cores!='auto' and a.profile!='fast-qb-wo-core-dq':
+    if a.kernel_cores!='auto' and a.profile not in ('fast-qb-wo-core-dq','fast-qb-wo-core-ep'):
         p.error('--kernel-cores is only used by the core profile')
     if a.profdir and a.profdir_long and a.profdir.resolve()==a.profdir_long.resolve():
         p.error('Use separate output directories for the two profiles')

@@ -92,5 +92,7 @@ if __name__=='__main__':
     torch.npu.set_device(0)
     torch.npu.config.allow_internal_format=True
     load_custom()
-    torch.ops.load_library(str(Path('ep8_op.so').resolve()))
+    grid=os.getenv('LX_KERNEL_CORES','24')
+    if grid not in ('20','24'):raise ValueError('Expected 20 or 24 compute blocks')
+    torch.ops.load_library(str(Path('ep20_op.so' if grid=='20' else 'ep8_op.so').resolve()))
     main(*map(int,sys.argv[1:]),test=screen)

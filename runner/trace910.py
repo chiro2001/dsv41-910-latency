@@ -146,11 +146,14 @@ def fetch(worker, next_diag=False):
         if 'paged910' in sys.modules:
             out['hooks']['paged910']=sys.modules['paged910'].coverage()
         if 'c2meta910' in sys.modules:
+            ep=os.getenv('LX_STREAM_EP')=='1'
+            experts=sys.modules['ep8910' if ep else 'nz8910']
             out['hooks']['reuse']=dict(bias_steps=sys.modules['bias910'].captured_steps(),
-                                      c2_rope=sys.modules['c2meta910'].coverage(),
-                                      w1_mode=sys.modules['nz8910']._resident_mode)
-            if sys.modules['nz8910']._core_plan is not None:
-                out['hooks']['expert_grid'] = sys.modules['nz8910']._core_plan.copy()
+                                      c2_rope=sys.modules['c2meta910'].coverage())
+            if not ep:
+                out['hooks']['reuse']['w1_mode']=experts._resident_mode
+            if experts._core_plan is not None:
+                out['hooks']['expert_grid'] = experts._core_plan.copy()
         if os.getenv('LX_AUX')=='1':
             out['hooks']['aux']=dict(
                 lookups=sorted(sys.modules['meta910']._lookups),

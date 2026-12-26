@@ -4,14 +4,17 @@ umask 077
 cd "$(dirname "$0")/../.."
 source env/base.sh
 source moe/vendor.sh
-export PYTHONPATH=$PWD:${PYTHONPATH:-}
+export PYTHONPATH=$PWD:$PWD/runner:${PYTHONPATH:-}
 export ASCEND_RT_VISIBLE_DEVICES=${DIE:-0} OMP_NUM_THREADS=1 TASK_QUEUE_ENABLE=1
 cd probes/w4a8
 out=$(mktemp -d "$PWD/repro.XXXXXX")
 echo "Output $out"
 python3 -c 'import sys; sys.exit(0 if __debug__ else "Enable Python assertions")'
-bash ep8build.sh
-bash nz8worker.sh ep8
+case "${LX_KERNEL_CORES:-24}" in
+    24) bash ep8build.sh; bash nz8worker.sh ep8 ;;
+    20) bash ep8build.sh 20; bash nz8worker.sh ep20 ;;
+    *) echo 'Choose LX_KERNEL_CORES=20 or 24 for this screen' >&2; exit 2 ;;
+esac
 run() {
     local name=$1
     shift

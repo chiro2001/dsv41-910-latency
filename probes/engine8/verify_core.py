@@ -7,7 +7,7 @@ import sys
 
 from verify import read, operators
 from verify_t6probe import check_run, records
-from report import CORE_DQ
+from report import CORE_DQ, CORE_EP
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / 'core'
@@ -17,6 +17,11 @@ sys.path.insert(0, str(W4))
 
 def verify_static():
     from core20gen import up, down, proxy
+    from ep8gen import stream
+    for width in (20,24):
+        source=stream(width)
+        assert source.count(f'cursor += {width};')==1
+        assert source.count(f'<<<{width}, nullptr, stream>>>')==1
     assert up().count('<<<18,') == down().count('<<<20,') == 1
     assert all('pid+=20' in proxy(up) for up in (True,False))
     # Each token has 6 slots, each weight slice must be covered exactly once.
@@ -49,7 +54,7 @@ def screens():
     print('FP16 values per alternative',checked)
 
 
-def trace(name,n,grid):
+def trace(name,n,grid,ep=False):
     for suffix in ('','L'):
         p = DATA/(name+suffix+'kernels.csv')
         stats = operators.summarize(p)
@@ -57,27 +62,39 @@ def trace(name,n,grid):
         assert abs(sum(stats['stage_cycle_ms'].values())-stats['device_cycle_ms']) < 1e-5
         def calls(needle):
             return sum(x['calls_per_step'] for x in stats['by_name'] if needle in x['op'])
-        up = 'lx_nz_tri' if grid==20 else 'lx_nz_resident'
-        down = 'lx_tri_down' if grid==20 else 'lx_tokdown'
-        assert calls(up)==calls(down)==40
-        assert calls('lx_nz5_up')==calls('lx_nz5_pad')==3
-        assert calls('lx_roll_piece')==39 and calls('lx_dual_gate')==40
+        if ep:
+            up,down='lx_ep8_gemmILj5120','lx_ep8_gemmILj2304'
+            assert calls(up)==calls(down)==calls('lxr_ffn_gate')==43
+            assert calls('lx_ep8_dispatch')==calls('lx_ep8_merge')==calls('lx_ep8_sum')==43
+            assert not calls('lx_nz') and not calls('lx_dual_gate')
+        else:
+            up = 'lx_nz_tri' if grid==20 else 'lx_nz_resident'
+            down = 'lx_tri_down' if grid==20 else 'lx_tokdown'
+            assert calls(up)==calls(down)==40
+            assert calls('lx_nz5_up')==calls('lx_nz5_pad')==3
+            assert calls('lx_dual_gate')==40
+        assert calls('lx_roll_piece')==39
         assert calls('hcom_allReduce')==(88 if n==2 else 0)
         assert calls('lx_sparse_gather')==(8 if suffix else 0)
         with p.open() as f:
             raw=list(csv.DictReader(f))
-        for label,blocks in [(up,18 if grid==20 else 24),(down,grid)]:
+        for label,blocks in [(up,18 if grid==20 and not ep else grid),(down,grid)]:
             assert {int(x['Block Num']) for x in raw if label in x['Name']} == {blocks}
         print(name+suffix, 'cycles',stats['cycles'],'device ms',round(stats['device_cycle_ms'],5))
 
 
-def engine(name,n,grid):
-    original,_ = check_run(ROOT / f'tprej{n}.jsonl',n,native=True)
+def engine(name,n,grid,ep=False):
+    if ep:
+        path=ROOT / f'eprej{n}.jsonl'
+        original=(read(path,n,'native-ep','',reject=True)[0],
+                  [x['counters'] for x in records(path) if x['kind']=='timing'])
+    else:
+        original,_ = check_run(ROOT / f'tprej{n}.jsonl',n,native=True)
     p = DATA/(name+'.jsonl')
     rows = records(p)
-    assert rows[0]['resident_w1'] and rows[0]['draft_bias']
+    assert rows[0]['resident_w1'] is (not ep) and rows[0]['draft_bias']
     assert all(s['bias_steps']==list(range(5)) for s in rows[0]['shards'])
-    digests,_ = read(p,n,CORE_DQ,'meta910,engram910,scan910,dynamic910',reject=True)
+    digests,_ = read(p,n,CORE_EP if ep else CORE_DQ,'meta910,engram910,scan910,dynamic910',reject=True)
     counts = [x['counters'] for x in rows if x['kind']=='timing']
     assert len(counts)==6 and len(digests)==7 and (digests,counts)==original
     for row in rows:
@@ -87,7 +104,7 @@ def engine(name,n,grid):
                 assert plan['physical']==plan['effective']==[24,48] and plan['grid']==grid
                 assert plan['request']==('20' if grid==20 else 'auto')
                 assert not hooks['wo8_layers']['rejected']
-    trace(name,n,grid)
+    trace(name,n,grid,ep)
 
 
 if __name__=='__main__':
@@ -98,3 +115,7 @@ if __name__=='__main__':
     engine('grid24a',1,24)
     engine('coreFull2a',2,24)
     engine('coreFull20b',2,20)
+    engine('epGrid20a',1,20,True)
+    engine('epGrid24a',1,24,True)
+    engine('epGrid20b',2,20,True)
+    engine('epGrid24b',2,24,True)

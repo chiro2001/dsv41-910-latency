@@ -14,7 +14,7 @@ import uuid
 
 from weights import validate
 from report import (PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES, ADD_TP, ADD_DQ, ADD_EP,
-                    REUSE_DQ, CORE_DQ, REUSE_PROFILES,
+                    REUSE_DQ, CORE_DQ, CORE_EP, CORE_PROFILES, REUSE_PROFILES,
                     W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES, DUAL_PROFILES, SPARSE_PROFILES, INVERSE_PROFILES, ADD_PROFILES)
 from board import classify, detect
 
@@ -24,8 +24,12 @@ VERSION='v0.35.0rc1'
 
 def suite_profiles(suite, k=None):
     """Build with dual quantization available, then select by the real W2 probe."""
-    if k not in (None, 288, 320) or suite not in ('ep8','tp8','both','core'):
+    if k not in (None, 288, 320) or suite not in ('ep8','tp8','both','core','core-ep','adaptive'):
         raise ValueError('Invalid suite or W2 width')
+    if suite=='core-ep':
+        return ['native-ep','fast-qb-ep',ADD_EP,CORE_EP]
+    if suite=='adaptive':
+        return ['native-ep','fast-qb-ep',CORE_EP,'native','fast-qb',ADD_TP if k==288 else CORE_DQ]
     if suite=='core':
         return ['native','fast-qb',ADD_TP] if k==288 else ['native','fast-qb',REUSE_DQ,CORE_DQ]
     groups=[]
@@ -105,13 +109,15 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
         files.extend('probes/w4a8/'+x for x in
                      ('dualgen.py','dualbuild.sh','splitgen.py','gate_split.h'))
     if reuse:
-        if not all((dual,paged,boundary,share8,nz8)):
-            raise ValueError('Reuse requires the TP8 dual graph and NZ experts')
-        files.extend(['runner/c2meta910.py','runner/bias910.py','probes/w4a8/rollgen.py',
-                      'probes/w4a8/nz_resident.asc','probes/w4a8/nz_resident_build.sh'])
+        if not (paged and boundary and share8 and (stream_ep or (dual and nz8))):
+            raise ValueError('Reuse requires the EP8 stream or the TP8 dual graph and NZ experts')
+        files.extend(['runner/c2meta910.py','runner/bias910.py','probes/w4a8/rollgen.py'])
+        if dual and nz8:
+            files.extend(['probes/w4a8/nz_resident.asc','probes/w4a8/nz_resident_build.sh'])
     if core:
-        if not reuse:raise ValueError('Core grid requires the K320 reuse profile')
-        files.extend(['probes/w4a8/core20gen.py','probes/w4a8/core20build.sh'])
+        if not reuse:raise ValueError('Core grid requires the reuse profile')
+        if dual and nz8:
+            files.extend(['probes/w4a8/core20gen.py','probes/w4a8/core20build.sh'])
     files=list(dict.fromkeys(files))
     for name in files:
         src=ROOT/name
@@ -216,7 +222,7 @@ def run_one(a,flags,path,profile):
     width=2304 if profile.endswith('-ep') else a.tp8_w2_k
     if width is not None:cmd+=['--w2-k',str(width)]
     if a.hccl_mode!='inherit':cmd+=['--hccl-mode',a.hccl_mode]
-    if profile==CORE_DQ:cmd+=['--kernel-cores',a.kernel_cores]
+    if profile in CORE_PROFILES:cmd+=['--kernel-cores',a.kernel_cores]
     if a.trust_remote_code:cmd+=['--trust-remote-code']
     if a.diagnose:cmd+=['--diagnose']
     if a.operators and profile!='check':cmd+=['--operators']
@@ -250,11 +256,11 @@ def main():
                    help='keep the image setting, unset HCCL_OP_EXPANSION_MODE, or explicitly request AIV')
     select=p.add_mutually_exclusive_group()
     select.add_argument('--profiles',default=None,help='comma-separated '+','.join(PROFILES))
-    select.add_argument('--suite',choices=['ep8','tp8','both','core'],
+    select.add_argument('--suite',choices=['ep8','tp8','both','core','core-ep','adaptive'],
                         help='same-layout native, fast-qb and latest candidate, with automatic TP8 W2 selection')
     p.add_argument('--output',type=Path)
     p.add_argument('--kernel-cores',choices=['auto','20','24'],default='auto',
-                   help='T6 W1/W2 grid for fast-qb-wo-core-dq. Does not change NPU device limits')
+                   help='W1/W2 grid for core-ep and core-dq. Does not change NPU device limits')
     p.add_argument('--lengths',default='128,2048')
     p.add_argument('--tokens',type=int,default=512)
     p.add_argument('--repeat',type=int,default=3)
@@ -292,7 +298,7 @@ def main():
     a.paged=any(k in PAGED_PROFILES for k in profiles)
     a.dual=any(k in DUAL_PROFILES for k in profiles)
     a.reuse=any(k in REUSE_PROFILES for k in profiles)
-    a.core=CORE_DQ in profiles
+    a.core=any(k in CORE_PROFILES for k in profiles)
     if a.kernel_cores!='auto' and not a.core:p.error('--kernel-cores requires the core profile')
     a.sparse=any(k in SPARSE_PROFILES for k in profiles)
     a.inverse=any(k in INVERSE_PROFILES for k in profiles)
@@ -373,6 +379,8 @@ def main():
         raise ValueError('rebuild the image with the reuse profile')
     if a.action!='check' and a.core and labels.get('io.dsv41.core')!='1':
         raise ValueError('rebuild the image with the core profile')
+    if a.action!='check' and CORE_EP in profiles and labels.get('io.dsv41.ep-grid')!='1':
+        raise ValueError('rebuild the image with the EP8 core profile')
     if a.operators and labels.get('io.dsv41.operators')!='1':
         raise ValueError('rebuild this image before using --operators')
     if a.diagnose and labels.get('io.dsv41.diagnose')!='1':

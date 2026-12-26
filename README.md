@@ -52,7 +52,7 @@ MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1214-w4a8-Ascend ./bench8.sh
 
 已确认 TP8 的 W2 物理 K=320 时，优先按[最新增量测试](docs/agent-bench8.md#tp8-复用测试)跑 `native,fast-qb,fast-qb-wo-add-dq,fast-qb-wo-reuse-dq`。最后一组增加 W1、草稿采样、C2、mHC 和跨层 KV 复用。[单分片与双分片实验](docs/tp8-reuse.md)仅用于选候选，真实权重和八路通信仍需实测。
 
-**循环测试建议**　已设置 `MODEL_DIR`、`DEVICES` 且有本地基础镜像时，运行 `./bench8.sh --offline --version 0.35 --suite both --diagnose --operators`。共六组，每种布局各保留原生、fast-qb 和当前完整候选。只测三组时选 `--suite ep8` 或 `--suite tp8`。当前完整候选、W2 探针选组和失败回退说明见[增量验证](docs/agent-bench8.md#增量验证)。用明确的 `--profiles` 可以固定历史组合。
+**循环测试建议**　已设置 `MODEL_DIR`、`DEVICES` 且有本地基础镜像时，运行 `./bench8.sh --offline --version 0.35 --suite adaptive --diagnose --operators`。共六组，EP8 和纯 TP8 各保留原生、fast-qb 和按核数选型的候选。若只想先验证 EP8 的最新路径，选 `--profiles native-ep,fast-qb-ep,fast-qb-wo-core-ep`。历史的 `--suite both` 保留共享加法优化组。见[增量验证](docs/agent-bench8.md#增量验证)和[EP8 排布](docs/agent-bench8.md#ep8-按核数选专家排布)。
 
 在常规基线之外，优先验证下列两条路径。可合入同一轮，已在同一轮选中的组无需重复添加。A2 和 A3 使用相同的配置名。先测 EP8 的连续专家归属，再测纯 TP8 的 W2 补齐和 NZ 直读。两种并行方式分别与自己的原生组比较。
 

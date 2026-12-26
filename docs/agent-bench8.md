@@ -227,6 +227,24 @@ OUT="$PWD/runs/stream-ep-$(date +%Y%m%d-%H%M%S)"
 - 新组的 `done.json` 必须同时有 `nz8=true` 和 `nz5=true`。除主干检查外，在 8 个 rank 核对 `inspection.json` 的 `nz5.validated=3`。在每次请求的 `details[].hooks.nz5` 中核对 `validated=3`、`t5=3`，`widths` 与主干一致。草稿图开启时还需 `captured=3`。缺层时保留日志，不将回退结果报告为加速。
 - 对照 `comparisons.nz-draft_vs_nz` 或 `comparisons.fast-qb-wo-nz-draft_vs_fast-qb-wo-nz` 隔离草稿的变化，并与同轮 `native` 核对贪心摘要。只有组名带 `aux` 时启用分档图。
 
+### EP8 按核数选专家排布
+
+先用 `wo-check` 验证设备的累加顺序。已设置 `MODEL_DIR`、`DEVICES` 时，下面的命令只运行 EP8。若只想先判断能否启动，指定 `--profiles fast-qb-wo-core-ep`，单组没有可报告的加速比。
+
+```bash
+OUT="runs/ep-core-$(git rev-parse --short HEAD)-$(date +%Y%m%d-%H%M%S)"
+args=(--offline --version 0.35 --profiles native-ep,fast-qb-ep,fast-qb-wo-core-ep
+      --kernel-cores auto --lengths 128,2048 --tokens 512 --repeat 3 --seed 77
+      --context 8192 --memory 0.90 --diagnose --operators)
+./bench8.sh plan "${args[@]}"
+./bench8.sh all "${args[@]}" --output "$OUT"
+./bench8.sh audit --output "$OUT"
+```
+
+1. 每个 rank 需要 48 个连续归属的主干专家、16 个草稿专家和 AllGather 通信。检查 `summary.json` 的 `expert_grids`，按 rank 记录 physical、effective、grid 和 target、draft。W2 保留完整 K=2304。检查 `wo_native_fallback` 和 `diagnostics` 再解释收益。
+2. T6 主干和 T5 草稿的 W1、W2 分别应有 40+3 次，共 86 次 `lx_ep8_gemm`。L2048 还要检查 8 次 `lx_sparse_gather`。草稿图的五个 bias 采样位置都须覆盖。详见[选型和裁剪测试](core-grid.md)。
+3. 将 `--profiles` 和后面的组名一起换成 `--suite core-ep`，可以加测 `fast-qb-wo-add-ep`。它与新组的差别还包括稀疏索引复用、C2 和草稿采样。要单独比较专家分块，在同镜像、同通信配置下对 `fast-qb-wo-core-ep` 再跑一次 `--kernel-cores 24` 或 `20`，用不同目录保存。
+
 ### TP8 按核数选专家排布
 
 先用本机 0.35 openEuler 基础镜像运行 `wo-check`。下面的命令会重新编译镜像，本地有基础镜像时用 `--offline`。允许使用预先设置的 `SOC=a2` 或 `SOC=a3`，也可自动识别。
@@ -269,12 +287,12 @@ cat "$OUT/summary.operators.md"
 
 ### 增量验证
 
-循环验证每次拉取后先检查 `git rev-parse HEAD` 和 `plan`。以下命令使用前文的 `MODEL_DIR`、`DEVICES` 和本地 0.35 openEuler 基础镜像。A3 把 `--soc a2` 改为 `--soc a3`，也可以省略 `--soc` 自动检测。显存比例、种子、输入输出长度沿用同一口径。真实权重需要加载六次，卡时紧张时先将 `SUITE` 改为 `ep8`。
+循环验证每次拉取后先检查 `git rev-parse HEAD` 和 `plan`。以下命令使用前文的 `MODEL_DIR`、`DEVICES` 和本地 0.35 openEuler 基础镜像。A3 把 `--soc a2` 改为 `--soc a3`，也可以省略 `--soc` 自动检测。显存比例、种子、输入输出长度沿用同一口径。真实权重需要加载六次，卡时紧张时先跑上面的 EP8 三组。
 
 ```bash
 set -euo pipefail
 git rev-parse HEAD
-SUITE=both
+SUITE=adaptive
 OUT="runs/${SUITE}-$(git rev-parse --short HEAD)-$(date +%Y%m%d-%H%M%S)"
 args=(--soc a2 --version 0.35 --offline --suite "$SUITE" --diagnose --operators
       --lengths 128,2048 --tokens 512 --repeat 3 --seed 77 --context 8192 --memory 0.90)
@@ -286,6 +304,8 @@ cat "$OUT/summary.operators.md"
 
 | 选项 | 实际执行顺序 |
 |---|---|
+| `--suite adaptive` | `native-ep,fast-qb-ep,fast-qb-wo-core-ep,native,fast-qb,fast-qb-wo-core-dq`，K=288 时仅末组改为 `fast-qb-wo-add` |
+| `--suite core-ep` | `native-ep,fast-qb-ep,fast-qb-wo-add-ep,fast-qb-wo-core-ep` |
 | `--suite ep8` | `native-ep,fast-qb-ep,fast-qb-wo-add-ep` |
 | `--suite tp8` | `native,fast-qb,fast-qb-wo-add-dq`，探针确认原生 K=288 时第三组自动改为 `fast-qb-wo-add` |
 | `--suite both` | EP8 三组再接纯 TP8 三组。两种布局各自比较 |
