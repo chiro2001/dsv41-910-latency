@@ -2,6 +2,32 @@
 
 本指南给持有模型和设备权限的内网 Agent。目标是在**单机八个逻辑设备**上测 DeepSeek V4.1 Flash 的真实解码速度，分别报告平均 step、P95、实际输出 TPS、接受长度和固定 4.661 的折算 TPS。入口为仓库根目录下的 [bench8.sh](../bench8.sh)。
 
+## 逐算子计时和反馈
+
+完成下方设备、模型与镜像检查后，可直接运行以下两组命令。需要已设置 `MODEL_DIR` 和 `DEVICES`。A3 使用 `--soc a3`，A2 使用 `--soc a2`。每次选择新的输出目录。离线使用本地已预载的 0.35 openEuler 基础镜像。
+
+```bash
+OUT="runs/ep8-$(date +%Y%m%d-%H%M%S)"
+./bench8.sh --soc a2 --version 0.35 --offline --output "$OUT" \
+  --profiles native-ep,fast-qb-ep,fast-qb-stream-ep,fast-qb-wo-stream-ep \
+  --diagnose --operators --lengths 128,2048 --tokens 512 --repeat 3 --seed 77
+./bench8.sh audit --output "$OUT"
+cat "$OUT/summary.operators.md"
+
+OUT="runs/tp8-$(date +%Y%m%d-%H%M%S)"
+./bench8.sh --soc a2 --version 0.35 --offline --output "$OUT" \
+  --profiles native,fast-qb,fast-qb-wo,fast-qb-wo-nz,fast-qb-wo-nz-draft \
+  --diagnose --operators --lengths 128,2048 --tokens 512 --repeat 3 --seed 77
+./bench8.sh audit --output "$OUT"
+cat "$OUT/summary.operators.md"
+```
+
+- `--operators` 默认关闭，需要本版或更新的镜像，标签为 `io.dsv41.operators=1`。每组正式计时及可选的 `--diagnose` 结束后，各输入长度另发一个 96 token 请求。仅 rank 0 采集 Level0 NPU 数据。引擎退出后在同一容器中解析，避免守护进程再启动子进程。原始文件保留在对应组的 `operators/<长度>/raw/`，预留足够磁盘空间。
+- `summary.operators.md` 只列固定的组名、指标和数值，便于回传。每组的 `operators/<长度>/summary.json` 留在内网，`by_name` 提供每个算子的平均调用次数、每次耗时和每步累计耗时。脚本核对跨步的 40 层主干和 3 层草稿，按时间和持续时长去掉可识别的 HCCL 重复记录。内核耗时可能重叠，包含空隙的设备周期与正式的未插桩平均 step 也可能有差别。
+- 稳态算子序列恒定时，`position_medians_ms` 按每个位置的设备执行时间取中位数后求和。只有命中已校验的 Q_B 序列且阶段覆盖可验证时，才会给出与 Track F、MIX 对应的近似分组和各阶段的起点间隔。序列无法识别时为 `unsupported`，继续保留算子汇总。表中的缺项不按零处理。
+- 每轮反馈写明代码版本、镜像、W2 K、配置、各长度的 mean/P95、实际 TPS、接受长度、折算 TPS、贪心一致性、GSM8K 进度和首次出错原因。附 `summary.operators.md` 及 `summary.json` 内 `diagnostics` 的事件均值即可。正式速度以未插桩数据为准。对外反馈前检查内容，勿发送原始日志、trace、权重、敏感地址或凭据。
+- 单个候选失败时保留失败组和已完成的结果。例 `./bench8.sh report --output "$OUT" --profiles native-ep,fast-qb-ep` 可复核这两组。若只有设备 profiler 不兼容，可去掉 `--operators` 保留 `--diagnose`。正式组运行参数保持一致。
+
 ## 1. 运行前确认设备与模型
 
 1. 使用 Linux、Bash、Python 3.9+、Docker 和已装好驱动的昇腾节点。宿主机脚本只用标准库。先用 `npu-smi info` 和 `npu-smi info -m` 确认已分配的设备、可用 HBM 和拓扑。A2 上用 8 张 910B3。双 DIE 的 A3 上用 8 个逻辑设备，通常对应 4 张卡。若节点有 16 个逻辑设备，选同一通信域的 8 个。脚本不申请设备，也不停止其他任务。

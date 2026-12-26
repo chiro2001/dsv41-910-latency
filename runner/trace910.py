@@ -207,6 +207,23 @@ class TimingExtension:
     def lx_fetch(self, next_diag=False):
         return fetch(self, next_diag)
 
+    def lx_rank0_profile(self,path):
+        if int(self.rank)==0:
+            if path:
+                import torch
+                import torch_npu.profiler as prof
+                torch.npu.synchronize()
+                self._lx_rank_prof=prof.profile(activities=[prof.ProfilerActivity.NPU],
+                    on_trace_ready=prof.tensorboard_trace_handler(path,analyse_flag=False),
+                    experimental_config=prof._ExperimentalConfig(profiler_level=prof.ProfilerLevel.Level0))
+                self._lx_rank_prof.start()
+            elif getattr(self,'_lx_rank_prof',None) is not None:
+                import torch
+                torch.npu.synchronize()
+                self._lx_rank_prof.stop()
+                self._lx_rank_prof=None
+        return int(self.rank)
+
     def lx_profile(self,path):
         import torch
         import torch_npu.profiler as prof

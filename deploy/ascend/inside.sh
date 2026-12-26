@@ -43,4 +43,11 @@ export HCCL_BUFFSIZE=256 HCCL_CONNECT_TIMEOUT=1200 VLLM_ENGINE_READY_TIMEOUT_S=3
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
 export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
 unset LX_PATCH LX_QB_ROPE LX_WO8 LX_NZ8 LX_NZ5 LX_STREAM_EP LX_TP8_W2_PAD
+for flag in "$@"; do
+    if [[ $flag == --operators && $1 != check ]]; then
+        python3 -u deploy/ascend/engine.py "$@"
+        # Daemon workers cannot spawn CANN's offline parser.
+        exec python3 -u deploy/ascend/operators.py /results
+    fi
+done
 exec python3 -u deploy/ascend/engine.py "$@"

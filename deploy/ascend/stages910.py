@@ -1,0 +1,182 @@
+"""Disjoint stage timing and approximate scope match to the 950DT grouped decoder.
+
+Times are launch-to-launch intervals in a rank-zero profile, including exposed
+gaps. This parser is deliberately limited to the validated T6/T5 traces.
+"""
+from collections import defaultdict
+import csv
+from pathlib import Path
+from statistics import mean, median
+import sys
+
+
+
+def operations(records):
+    # CANN can list both a software collective and the tasks it owns.
+    # Keep its parent interval, or the AIV interval when the parent is absent.
+    return [(t, k, x) for t, k, x in records
+            if not k.startswith(('hcom_allReduce__', 'hcom_allGather__'))]
+
+
+def stages(dt, records):
+    records=operations(records)
+    tags=[None]*len(records)
+    scopes=['other']*len(records)
+    def ids(op):
+        return [i for i,(_,key,_) in enumerate(records) if key == op]
+    def key(i):
+        return records[i][1]
+    def t(i):
+        return dt if i==len(records) else records[i][0]-records[0][0]
+    def put(tag,i,j):
+        assert t(j)>=t(i),(i,j)
+        assert not any(tags[i:j]),(tag,i,j)
+        tags[i:j]=[tag]*(j-i)
+        parts[tag]+=t(j)-t(i)
+    parts=defaultdict(float)
+    att=ids('SparseFlashMlaVllm')
+    pre=ids('HcPre')
+    post=ids('HcPost')
+    front=ids('lxr_qkv_norm')
+    assert len(att)==len(front)==43 and len(pre)==len(post)==4 and att[0]==0
+    assert len(ids('categorical_sample'))+len(ids('lxr_categorical_sample_1k'))==5
+    assert len(ids('hcom_allReduce')) in (88,0)
+    # The leading QKV for L0 sits at the very end of this cyclic window.
+    q=[i-2 for i in front]
+    assert all(key(i)=='DynamicQuantV2' and 'lx_qb8' in key(i+3) for i in q)
+    assert q[-1]+4==len(records)
+    put('mhc',pre[-1],q[-1])
+    put('qkv',q[-1],len(records))
+    starts=[2,8,14,20,24,28,32,36]
+    for i in range(40):
+        a=att[i]
+        if i:
+            put('qkv',q[i-1],q[i-1]+4)
+            put('index_kv',q[i-1]+4,a)
+        assert key(a+1)=='InplacePartialRotaryMul'
+        put('smla',a,a+1)
+        h=next(j for j in range(a,att[i+1]) if key(j)=='lxr_mhc910_fast')
+        r=[j for j in range(a,att[i+1]) if key(j)=='hcom_allReduce']
+        if r:
+            assert r[0]<h<r[1]
+            put('att_reduce',r[0],h)
+        put('wo',a+1,r[0] if r else h)
+        put('mhc',h,h+1)
+        assert key(h+1)=='Mm' and key(h+2).startswith('MoeGating')
+        put('routing',h+1,h+3)
+        if i==39:
+            finish=post[2]
+        elif i in (0,13):
+            n=int(i==13)
+            finish=post[n]
+            put('engram_block',finish,pre[n])
+            put('mhc',pre[n],q[i])
+        else:
+            finish=q[i]-1-int(key(q[i]-1)=='Mean')
+            assert key(finish)=='lxr_mhc910_fast'
+            put('mhc',finish,q[i])
+        put('expert_and_shared',h+3,r[1] if r else finish)
+        if r:
+            put('ffn_reduce',r[1],finish)
+    sample,=ids('gather_draft_sampled')
+    draft,=ids('prepare_dflash_inputs')
+    resume,=ids('expand_idx_mapping')
+    head0=next(i for i in ids('Matmul') if i>post[2])
+    head1=next(i for i in ids('Matmul') if i>post[3])
+    gather_end=next(i for i in ids('Cat') if i>head1)+1
+    put('target_head',post[2],head0+1)
+    put('target_vocab',head0+1,sample)
+    put('verify',sample,draft)
+    put('draft_input',draft,pre[2])
+    put('draft_layers',pre[2],post[3])
+    put('draft_head',post[3],head1+1)
+    put('draft_vocab',head1+1,gather_end)
+    put('draft_sample',gather_end,resume)
+    put('next_step',resume,pre[-1])
+    assert abs(sum(parts.values())-dt)<.01,(sum(parts.values()),dt)
+    # Target groups start with attention after the source-layer front.
+    # A boundary with Engram or the final layer ends at HcPost.
+    ends=[q[7],post[1],q[19],q[23],q[27],q[31],q[35],post[2]]
+    bounds=[(att[start],end) for start,end in zip(starts,ends)]
+    groups=[t(end)-t(start) for start,end in bounds]
+    # Exclude draft HC boot, include its first QKV and the three FFNs.
+    groups.append(t(post[3])-t(q[39]))
+    mix=[parts['target_head'],parts['draft_head']]
+    comparable=dict(track=sum(groups),mix=sum(mix),other=dt-sum(groups)-sum(mix))
+    assert min(comparable.values())>0
+    assert all(tags)
+    for start,end in [*bounds,(q[39],post[3])]:
+        scopes[start:end]=['track']*(end-start)
+    for i,tag in enumerate(tags):
+        if tag in ('target_head','draft_head'):
+            assert scopes[i]=='other'
+            scopes[i]='mix'
+    # Also preserve profiler durations to sum medians by operation position.
+    positions=[(scope,tag,k,dur) for scope,tag,(_,k,dur) in zip(scopes,tags,records)]
+    return dict(us=dict(parts),cycle=dt,groups=groups,approx=comparable,positions=positions)
+
+
+def kernel_table(data):
+    sequence=[row[:3] for row in data[0]['positions']]
+    for d in data:
+        assert [row[:3] for row in d['positions']]==sequence, 'Unexpected launch order'
+    per_op=defaultdict(list)
+    by_scope=defaultdict(float)
+    scope_count=defaultdict(int)
+    for pos,(scope,stage,op) in enumerate(sequence):
+        samples=[d['positions'][pos][3] for d in data]
+        assert min(samples)>=0
+        by_scope[scope]+=median(samples)
+        scope_count[scope]+=1
+        per_op[stage,op].extend(samples)
+    rows=[dict(stage=stage,op=op,calls=len(values)//len(data),
+               mean_call_us=round(mean(values),4),mean_step_us=round(sum(values)/len(data),4))
+          for (stage,op),values in per_op.items()]
+    return dict(scope_us=dict(by_scope),scope_count=dict(scope_count),kernels=rows)
+
+
+def dump_table(name,rows):
+    with name.open('w',newline='') as f:
+        writer=csv.DictWriter(f,fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def analyze(path, verbose=True):
+    sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'bench'))
+    from kerneltime import cycles
+    data=[stages(*cycle) for cycle in cycles(path,'SparseFlashMlaVllm')]
+    assert len(data)>=6
+    def avg(field):
+        return {k:mean(d[field][k] for d in data)/1000 for k in data[0][field]}
+    totals=avg('us')
+    grouped=avg('approx')
+    extra=kernel_table(data)
+    result=dict(count=len(data),parts_ms=totals,approx_ms=grouped,cycles=data,**extra)
+    if not verbose:
+        return result
+    print(path.name,len(data),'cycles')
+    for k,v in {**totals,**grouped,'total':sum(totals.values())}.items():
+        print(k,round(v,5))
+    print('sum of group medians us',round(sum(map(median,zip(*(d['groups'] for d in data)))),2))
+    print('sum of positional kernel medians us',
+          {k:round(x,2) for k,x in extra['scope_us'].items()},
+          'total',round(sum(extra['scope_us'].values()),2),'counts',extra['scope_count'])
+    return result
+
+
+def main():
+    import argparse
+    parser=argparse.ArgumentParser()
+    parser.add_argument('path', nargs='+', type=Path)
+    parser.add_argument('--out', type=Path, help='write individual kernel timing rows here')
+    args=parser.parse_args()
+    for path in args.path:
+        result=analyze(path)
+        if args.out:
+            args.out.mkdir(parents=True,exist_ok=True)
+            dump_table(args.out/(path.stem+'-by-op.csv'),result['kernels'])
+
+
+if __name__=='__main__':
+    main()

@@ -190,7 +190,10 @@ def run(a):
     if a.diagnose:
         print('Starting untimed greedy repeats and separate device event diagnostics', flush=True)
         diagnose(llm, SamplingParams, tokenizer, a)
-    return dict(options=options, diagnose=a.diagnose, w2_k=a.w2_k, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''),
+    if a.operators:
+        from operators import collect
+        collect(llm, generate, prompt, SamplingParams, tokenizer, a, ROOT)
+    return dict(options=options, diagnose=a.diagnose, operators=a.operators, w2_k=a.w2_k, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''),
                 qb_mode=int(os.environ.get('LX_QB_ROPE', -1)), wo8=os.getenv('LX_WO8') == '1',
                 stream_ep=os.getenv('LX_STREAM_EP') == '1',
                 nz8=os.getenv('LX_NZ8') == '1', nz5=os.getenv('LX_NZ5') == '1')
@@ -209,6 +212,7 @@ def main():
     p.add_argument('--draft', choices=['graph', 'eager'], required=True)
     p.add_argument('--trust-remote-code', action='store_true')
     p.add_argument('--diagnose', action='store_true')
+    p.add_argument('--operators', action='store_true')
     a = p.parse_args()
     checkpoint = validate(MODEL)
     info = dict(profile=a.profile, soc=a.soc, versions=versions(), checkpoint=checkpoint)

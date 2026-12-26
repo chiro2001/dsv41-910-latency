@@ -36,6 +36,17 @@ MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1214-w4a8-Ascend ./bench8.sh
 
 优先测试[主干路由专家](docs/tp8-nz-worker.md)可在上述命令后加 `--profiles native,nz`。确认一致后，用 `--profiles native,nz,fast-qb-wo,fast-qb-wo-nz` 测量组合。含 TP8 专家的配置会[自动检查 W2 对齐](docs/tp8-w2-pad.md)，必要时对原生组与优化组同时补零。
 
+### 给八卡验证 Agent 的增量测试清单
+
+在常规基线之外，优先验证下列两条路径。可合入同一轮，已在同一轮选中的组无需重复添加。A2 和 A3 使用相同的配置名。先测 EP8 的连续专家归属，再测纯 TP8 的 W2 补齐和 NZ 直读。两种并行方式分别与自己的原生组比较。
+
+| 顺序 | 同轮对照 | 需要回答的问题 |
+|---|---|---|
+| 1 | `native-ep,fast-qb-ep,fast-qb-stream-ep,fast-qb-wo-stream-ep` | 先替换主干和草稿路由专家，再替换 Wo_A、Wo_B。确认 AllGather、每个 rank 的归属与 40+3 层覆盖 |
+| 2 | `native,fast-qb,fast-qb-wo,fast-qb-wo-nz,fast-qb-wo-nz-draft` | 依次确认 Wo、主干 NZ 专家、草稿 NZ 专家的增量收益，记录 W2 实际 K |
+
+使用 `--diagnose --operators` 在正式计时后额外采集设备事件和 rank 0 的算子时间，见[测试命令与反馈字段](docs/agent-bench8.md#逐算子计时和反馈)。贪心结果不一致的组单列，同轮其他组可用 `report --profiles` 独立复核。以平均 step、P95 和真实接受长度分别判断速度和稳定性。
+
 ## 快速复核
 
 有 Python 3.12 和 NumPy 即可离线重算表中的指标，无需 NPU 或模型文件。

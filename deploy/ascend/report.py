@@ -375,6 +375,11 @@ def report(root, requested=None, *, audit=False):
     if audit:
         out['failed_comparisons'] = failed
     save(dest, out)
+    if plan.get('operators'):
+        from operators import feedback
+        dst=dest.with_suffix('.operators.md')
+        dst.write_text(feedback(root,plan,profiles), encoding='utf-8')
+        print('Optional kernel detail', dst)
     print('Audit' if audit else 'Summary', dest)
     require(not failed, f'Greedy canary mismatch, replay mismatch or measured greedy mismatch: {failed}. Do not use these as validated speedups.')
     return out

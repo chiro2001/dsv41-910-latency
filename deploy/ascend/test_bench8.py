@@ -236,6 +236,14 @@ class FakeLLM:
                          if os.getenv('LX_NZ5') == '1' else {},
                          w2_pad=dict(layers=43, rows=[15,36]) if padded else {},
                          speculator='AscendDSparkSpeculator') for i in reversed(range(8))]
+        if method == 'lx_rank0_profile':
+            if args[0]:
+                assert not getattr(self, 'profile_active', False)
+                self.profile_active = True
+            else:
+                assert self.profile_active
+                self.profile_active = False
+            return list(range(8))
         assert method == 'lx_fetch'
         graph = not self.options['speculative_config']['enforce_eager']
         details = [trace(i, self.fast, self.count, graph) for i in reversed(range(8))]
@@ -252,12 +260,12 @@ class FakeLLM:
 
 
 class FlowTests(unittest.TestCase):
-    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1', stream_label='1', diagnose_label='1'):
+    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1', stream_label='1', diagnose_label='1', operators_label='1'):
         def docker_read(cmd):
             if 'info' in cmd:
                 return '{"ascend":{}}'
             self.assertIn('inspect', cmd)
-            labels = {'io.dsv41.diagnose': diagnose_label, 'io.dsv41.stream-ep': stream_label, 'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
+            labels = {'io.dsv41.operators': operators_label, 'io.dsv41.diagnose': diagnose_label, 'io.dsv41.stream-ep': stream_label, 'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
                       'org.opencontainers.image.revision': 'test'}
             return json.dumps([dict(Id='sha256:test', Config=dict(Labels=labels))])
 
@@ -271,6 +279,11 @@ class FlowTests(unittest.TestCase):
             args = cmd[cmd.index('bash') + 1:]
             with patch.object(engine, 'ROOT', dst), patch.object(sys, 'argv', args), patch.dict(os.environ):
                 engine.main()
+                for file in dst.glob('operators/*/capture.json'):
+                    data=json.loads(file.read_text())
+                    data.update(cycles=10, records_per_cycle=400, device_cycle_ms=9.,
+                                fixed_order=False, by_name=[], stage_map='unsupported')
+                    report.save(file.parent/'summary.json',data)
             return NS(wait=lambda timeout: 0)
 
         fake_torch = NS(npu=NS(device_count=lambda: 8, get_device_name=lambda i: 'Ascend910B3'))
@@ -333,6 +346,48 @@ class FlowTests(unittest.TestCase):
             report.report(self.root)
         self.assertEqual(json.loads((self.root / 'summary.json').read_text())['comparisons']['fast'],
                          dict(greedy_match=False))
+
+    def test_operators(self):
+        self.launch('--profiles','native-ep,fast-qb-ep','--diagnose','--operators')
+        note=(self.root/'summary.operators.md').read_text()
+        self.assertIn('9.0000',note)
+        self.assertNotIn('sha256',note)
+        self.assertNotIn('sensitive',note)
+        for group in ('native-ep','fast-qb-ep'):
+            src = self.root/group
+            self.assertEqual(len((src/'requests.jsonl').read_text().splitlines()),4)
+            self.assertTrue(json.loads((src/'done.json').read_text())['operators'])
+            for length in (128,256):
+                meta=json.loads((src/'operators'/str(length)/'capture.json').read_text())
+                self.assertEqual((meta['length'],meta['tokens'],meta['rank'],meta['steady_intervals']),
+                                 (length,96,0,18))
+
+    def test_operators_require_image(self):
+        with self.assertRaisesRegex(ValueError,'--operators'):
+            self.launch('--operators',operators_label='0')
+
+    def test_operator_parser(self):
+        import operators
+        path=self.root.parent/'kernel_details.csv'
+        rows=['Name,Start Time(us),Duration(us)']
+        for i in range(12):
+            t=10**16+i*1000
+            rows += [f'prepare_dflash_inputs,{t},1',f'hcom_allReduce__abc,{t+1},1',
+                     f'hcom_allReduce,{t+1},1',f'hcom_allGather__xyz,{t+2},1',
+                     f'/sensitive/path,{t+3},1']
+            rows.extend(f'SparseFlashMlaVllm,{t+10+10*j},3' for j in range(43))
+        path.write_text('\n'.join(rows))
+        data=operators.summarize(path)
+        self.assertEqual(data['cycles'],10)
+        self.assertEqual(data['device_cycle_ms'],1)
+        self.assertEqual(data['records_per_cycle'],47)
+        self.assertEqual(data['duplicate_tasks_removed'],12)
+        self.assertAlmostEqual(data['sum_position_medians_ms'],.133)
+        self.assertEqual(data['stage_map'],'unsupported')
+        self.assertNotIn('sensitive',json.dumps(data))
+        path.write_text('\n'.join(rows[:60]))
+        with self.assertRaisesRegex(ValueError,'Too few'):
+            operators.summarize(path)
 
     def test_diagnose(self):
         self.launch('--profiles','native-ep,fast-qb-ep','--diagnose')
