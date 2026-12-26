@@ -26,7 +26,9 @@ for mode,k,n,step,chunk,stages in [('a',4096,1024,128,512,4),('b',1024,5120,64,2
     s=s.replace('// M and W are multiples of 16, at least 10 result tiles.', 'if constexpr (W<160) PipeBarrier<PIPE_M>();')
     assert '<<<24,' in s
     s=s.replace('<<<24,',f'<<<{blocks},')
-    if mode in 'efg':
+    # Each projection streams a fresh layer of weights. Keep the KV,
+    # activations and router metadata in L2 on both 20 and 24 core devices.
+    if mode in 'bcdefg':
         s=s.replace('#define LX_NO_L2 0','#define LX_NO_L2 1')
     if mode in ('d','e'):
         # D has twenty 48-column stripes and a sequential 64-column tail.

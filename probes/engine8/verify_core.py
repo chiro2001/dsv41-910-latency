@@ -3,7 +3,10 @@ from pathlib import Path
 from statistics import mean, median
 import csv
 import math
+import shutil
+import subprocess
 import sys
+import tempfile
 
 from verify import read, operators
 from verify_t6probe import check_run, records
@@ -15,9 +18,35 @@ W4 = ROOT.parent / 'w4a8'
 sys.path.insert(0, str(W4))
 
 
+def check_weight_reads():
+    """Exercise the same generators used by the TP8 and EP8 builds."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        (root/'tpbuild').mkdir()
+        shutil.copyfile(W4/'gate.asc',root/'gate.asc')
+        subprocess.run([sys.executable,'-B',str(W4/'dualgen.py')],cwd=root,check=True)
+        subprocess.run([sys.executable,'-B',str(W4/'wogen.py'),'--dest',tmp],cwd=root,check=True)
+        for mode in 'bcdefg':
+            assert '#define LX_NO_L2 1' in (root/f'wo8{mode}.asc').read_text()
+        for stem in ['splitgate','dualgate']:
+            s=(root/f'tpbuild/{stem}.asc').read_text()
+            assert s.count('constexpr int Early=Ahead?4096:0,Prefix=Ahead?0:1024;')==1
+            assert s.count('gate<D,Prefix>')==1 and 'constexpr int D=512' not in s
+        # Only the first read runs while mHC still owns half of L1.
+        # Later reads can reuse its upper 64 KiB after project().
+        for early,prefix in [(2048,2048),(0,1024),(4096,0)]:
+            k=5120
+            parts=[(k-early,k),(prefix,k-early),(0,prefix)]
+            assert sorted(i for a,b in parts for i in range(a,b))==list(range(k))
+            for i,(a,b) in enumerate(parts):
+                lo,hi=(192*1024+j*32*2 for j in (a,b))
+                assert (256 if i==0 else 192)*1024 <= lo <= hi <= 512*1024
+
+
 def verify_static():
     from core20gen import up, down, proxy
     from ep8gen import stream
+    check_weight_reads()
     for width in (20,24):
         source=stream(width)
         assert source.count(f'cursor += {width};')==1
@@ -94,6 +123,8 @@ def trace(name,n,grid,ep=False,overlap=False):
         if ep:
             up,down='lx_ep8_gemmILj5120','lx_ep8_gemmILj2304'
             assert calls(up)==calls(down)==calls('lxr_ffn_gate')==43
+            assert calls('lx_qb8')==calls('lx_paged')==43
+            assert calls('lx_wo8')==86
             assert calls('lx_ep8_dispatch')==calls('lx_ep8_merge')==calls('lx_ep8_sum')==43
             assert not calls('lx_nz') and not calls('lx_dual_gate')
         else:
@@ -154,3 +185,7 @@ if __name__=='__main__':
     engine('eaGrid24a',1,24,True,True)
     engine('eaGrid20b',2,20,True,True)
     engine('eaGrid24b',2,24,True,True)
+    for grid in (20,24):
+        engine(f'gs{grid}a',1,grid,True,True)
+        engine(f'gs{grid}b',2,grid,True,True)
+    engine('gst24b',2,24)
