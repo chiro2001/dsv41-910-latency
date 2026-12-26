@@ -49,3 +49,5 @@ probes/pypto910/s4build/
 
 /probes/engine8/test.??????/
 /probes/w4a8/ep_pair.??????/
+/probes/split_experts/gen_*_*/
+/probes/split_experts/scan_*.log
