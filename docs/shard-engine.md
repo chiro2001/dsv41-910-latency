@@ -8,6 +8,7 @@
 |---|---:|---:|---:|---:|
 | [EP8 原生](../probes/engine8/native1.jsonl) | 1 | 26.225 / 27.481 | 26.634 / 27.790 | 177.7 / 175.0 |
 | [EP8 加专家、Wo、辅助算子和分档图](../probes/engine8/epaux1.jsonl) | 1 | 14.806 / 16.313 | 15.722 / 16.855 | 314.8 / 296.5 |
+| [EP8 再加 W8、WKV 分列与 mHC 融合](../probes/engine8/epfull1.jsonl) | 1 | **13.017 / 14.602** | **13.922 / 15.242** | 358.1 / 334.8 |
 | [EP8 原生](../probes/engine8/native2.jsonl) | 2 | 27.686 / 28.696 | 28.126 / 29.239 | 168.4 / 165.7 |
 | [EP8 + fast-qb](../probes/engine8/qb2.jsonl) | 2 | 23.558 / 24.551 | 23.984 / 25.137 | 197.9 / 194.3 |
 | [EP8 再换两组专家](../probes/engine8/stream2.jsonl) | 2 | 18.816 / 19.830 | 19.269 / 20.535 | 247.7 / 241.9 |
@@ -17,7 +18,9 @@
 | [纯 TP8 原生](../probes/engine8/tpnative1.jsonl) | 1 | 29.198 / 29.919 | 29.586 / 30.315 | 159.6 / 157.5 |
 | [纯 TP8 + fast-qb、Wo、主干与草稿 NZ](../probes/engine8/tpnz1.jsonl) | 1 | 17.066 / 17.377 | 17.436 / 17.693 | 273.1 / 267.3 |
 | [纯 TP8 再加辅助算子和分档图](../probes/engine8/tpdyn1.jsonl) | 1 | **15.314 / 15.854** | **16.261 / 16.441** | 304.4 / 286.6 |
+| [纯 TP8 再加 W8、WKV 分列与 mHC 融合](../probes/engine8/tpfull1.jsonl) | 1 | **13.337 / 13.958** | **14.313 / 14.488** | 349.5 / 325.7 |
 | [纯 TP8 原生](../probes/engine8/tpnative2.jsonl) | 2 | 31.298 / 31.912 | 31.669 / 32.209 | 148.9 / 147.2 |
+| [纯 TP8 + fast-qb](../probes/engine8/tpqb2.jsonl) | 2 | 26.871 / 27.554 | 27.226 / 27.961 | 173.5 / 171.2 |
 | [纯 TP8 + fast-qb、Wo、主干与草稿 NZ](../probes/engine8/tpnz2.jsonl) | 2 | 18.101 / 18.463 | 18.455 / 18.730 | 257.5 / 252.6 |
 | [纯 TP8 再加元数据、哈希、采样](../probes/engine8/tpmeta2.jsonl) | 2 | 16.772 / 17.012 | 17.083 / 17.273 | 277.9 / 272.9 |
 | [纯 TP8 再加分档图](../probes/engine8/tpdyn2.jsonl) | 2 | **16.037 / 16.685** | **16.984 / 17.181** | 290.6 / 274.4 |
@@ -70,14 +73,16 @@
 
 ### 单 DIE 拒绝采样复测
 
-移除合成接受长度设置。保留真实的拒绝采样计算，但输入仍是裁剪模型的 dummy logits。测试时仅有一份逻辑分片，归约直接返回本地值，收集操作重复本地张量。两个输入长度的合并稳态样本为 253 和 248。预热和六个生成结果与同布局基线逐一匹配，六组请求的接受计数也相同。
+移除合成接受长度设置。保留真实的拒绝采样计算，输入仍是裁剪模型的 dummy logits。测试时仅有一份逻辑分片，归约直接返回本地值，收集操作重复本地张量。两个长度的合并稳态样本在 EP8 中为 253 和 248，纯 TP8 为 253 和 254。各自预热和六个生成结果与同布局基线逐一匹配，六组请求的接受计数也相同。
 
-| EP8 单分片 | L128 mean / P95 ms | L2048 mean / P95 ms | 固定 4.661 折算 token/s | 实际每轮产出 |
+| 单分片 | L128 mean / P95 ms | L2048 mean / P95 ms | 固定 4.661 折算 token/s | 实际每轮产出 |
 |---|---:|---:|---:|---:|
-| [原生](../probes/engine8/eprej1.jsonl) | 26.134 / 27.379 | 26.533 / 27.802 | 178.4 / 175.7 | 5.690 / 5.782 |
-| [融合与分列](../probes/engine8/epbrej1.jsonl) | 12.719 / 13.921 | 13.710 / 14.905 | 366.5 / 340.0 | 5.690 / 5.782 |
+| [EP8 原生](../probes/engine8/eprej1.jsonl) | 26.134 / 27.379 | 26.533 / 27.802 | 178.4 / 175.7 | 5.690 / 5.782 |
+| [EP8 融合与分列](../probes/engine8/epbrej1.jsonl) | 12.719 / 13.921 | 13.710 / 14.905 | 366.5 / 340.0 | 5.690 / 5.782 |
+| [纯 TP8 原生](../probes/engine8/tprej1.jsonl) | 30.369 / 31.046 | 30.769 / 31.349 | 153.5 / 151.5 | 5.684 / 5.665 |
+| [纯 TP8 融合与分列](../probes/engine8/tpbrej1.jsonl) | 13.445 / 14.025 | 14.395 / 14.563 | 346.7 / 323.8 | 5.684 / 5.665 |
 
-[L128 的独立时间线](../probes/engine8/epbrej1kernels.csv) 有 11 个完整窗口，每步 1,210 条记录，39 次 `lx_roll`，43 次 `lxr_ffn_gate`。这组可以验证融合和采样实现共同工作。接受率受 dummy 权重影响，不能用于预测真实任务。
+L128 的独立时间线中，[EP8](../probes/engine8/epbrej1kernels.csv) 有 11 个完整窗口，[纯 TP8](../probes/engine8/tpbrej1kernels.csv) 有 12 个。两者每步均为 1,210 条记录，39 次 `lx_roll`，43 次 `lxr_ffn_gate`。这组可以验证融合和采样实现共同工作。接受率受 dummy 权重影响，不能用于预测真实任务。
 
 ## 哪些计算相同
 
@@ -145,6 +150,7 @@ python3 runner/reduce.py --source conf/1214 --output models/e384 --experts 384 -
 bash deploy/ascend/inside.sh build 1 1 1 1 1 1
 DIES=0 bash probes/engine8/replay.sh --profile native-ep
 DIES=0,1 bash probes/engine8/replay.sh --profile native
+DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb
 DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-stream-ep
 DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-nz-draft
 DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-nz-draft --extras meta910,engram910,scan910
@@ -157,7 +163,11 @@ DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-nz-dra
 DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-stream-aux-w8-wkv-ep --boundary both
 DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-nz-draft-aux-w8-wkv --boundary both
 DIES=0 bash probes/engine8/replay.sh --profile native-ep --reject
+DIES=0 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-fused-wkv-ep
 DIES=0 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-fused-wkv-ep --reject
+DIES=0 bash probes/engine8/replay.sh --profile native --reject
+DIES=0 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-fused-wkv
+DIES=0 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-fused-wkv --reject
 ```
 
 CPU 复核与导出单算子 CSV 无需 NPU。

@@ -7,7 +7,7 @@ from statistics import mean
 import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'deploy/ascend'))
-from report import (AUX_TP, AUX_EP, W8_EP, W8_TP, WKV_EP, WKV_TP, WKV_PROFILES, FUSED_WKV_EP,
+from report import (AUX_TP, AUX_EP, W8_EP, W8_TP, WKV_EP, WKV_TP, WKV_PROFILES, FUSED_WKV_EP, FUSED_WKV_TP,
                     check_hooks, DRAFTS, ACCEPTED, PROPOSED)
 import operators
 
@@ -102,15 +102,16 @@ def main():
     meta='meta910,engram910,scan910'
     dyn=meta+',dynamic910'
     groups=[
-        (1,'native1','native-ep',[('epaux1',AUX_EP,dyn)]),
-        (1,'tpnative1','native',[('tpnz1','fast-qb-wo-nz-draft',''),('tpdyn1','fast-qb-wo-nz-draft',dyn)]),
+        (1,'native1','native-ep',[('epaux1',AUX_EP,dyn),('epfull1',FUSED_WKV_EP,dyn)]),
+        (1,'tpnative1','native',[('tpnz1','fast-qb-wo-nz-draft',''),('tpdyn1','fast-qb-wo-nz-draft',dyn),
+                                 ('tpfull1',FUSED_WKV_TP,dyn)]),
         (2,'native2','native-ep',[('qb2','fast-qb-ep',''),('qb2trace','fast-qb-ep',''),
                                   ('stream2','fast-qb-stream-ep',''),('wostream2','fast-qb-wo-stream-ep',''),
                                   ('epmeta2','fast-qb-wo-stream-ep',meta),('epdyn2','fast-qb-wo-stream-ep',dyn),
                                   ('epaux2',AUX_EP,dyn),('epshared2',AUX_EP,dyn),
                                   ('native2trace','native-ep',''),('eps8a2',AUX_EP,dyn),
                                   ('epw8v2',W8_EP,dyn),('epwkv2',WKV_EP,dyn),('epb2',WKV_EP,dyn)]),
-        (2,'tpnative2','native',[('tpnz2','fast-qb-wo-nz-draft',''),
+        (2,'tpnative2','native',[('tpqb2','fast-qb',''),('tpnz2','fast-qb-wo-nz-draft',''),
                                  ('tpmeta2','fast-qb-wo-nz-draft',meta),('tpdyn2','fast-qb-wo-nz-draft',dyn),
                                  ('tpauxnamed2',AUX_TP,dyn),('tpnative2trace','native',''),('tps8a2',AUX_TP,dyn),
                                  ('tpw8v2',W8_TP,dyn),('tpwkv2',WKV_TP,dyn),('tpb2',WKV_TP,dyn)])]
@@ -121,7 +122,8 @@ def main():
             assert out==base,(ref,name,'different dummy token sequence')
             print(ref,'to',name,'matched',len(out),'mean delta ms',
                   [round(ms[k]-base_ms[k],4) for k in ms])
-    for native,baseline,fast,fused in [('eprej1','native-ep','epbrej1',FUSED_WKV_EP)]:
+    for native,baseline,fast,fused in [('eprej1','native-ep','epbrej1',FUSED_WKV_EP),
+                                       ('tprej1','native','tpbrej1',FUSED_WKV_TP)]:
         def counters(name):
             with (a.root/(name+'.jsonl')).open() as f:
                 return [x['counters'] for x in map(json.loads,f) if x['kind']=='timing']
@@ -135,20 +137,21 @@ def main():
         calls={row['op']:row['calls_per_step'] for row in info['by_name']}
         assert calls['lx_roll']==39 and calls['lxr_ffn_gate']==43 and 'Mm' not in calls
         assert 'hcom_allReduce' not in calls
-    for name in ('native2trace','tpnative2trace','qb2trace','stream2','wostream2','tpnz1','tpnz2',
+    for name in ('native2trace','tpnative2trace','qb2trace','tpqb2','stream2','wostream2','tpnz1','tpnz2',
                  'tpmeta2','epmeta2','epdyn2','tpdyn1','tpdyn2','epaux1','epaux2','tpauxnamed2','eps8a2','tps8a2',
-                 'epw8v2','tpw8v2','epwkv2','tpwkv2','epb2','tpb2'):
+                 'epw8v2','tpw8v2','epwkv2','tpwkv2','epb2','tpb2','epfull1','tpfull1'):
         path=a.root/(name+'kernels.csv')
         profile=operators.summarize(path)
         assert profile['cycles']==14 and profile['fixed_order']
-        fused=name in ('epb2','tpb2')
+        fused=name in ('epb2','tpb2','epfull1','tpfull1')
         assert profile['stage_map']==('T6K5-boundary-v1' if fused else
                                       'T6K5-native-v1' if 'native' in name else 'T6K5-QB-v1')
         assert len(profile['stage_cycle_ms'])==(17 if name.endswith('1') else 19)
         assert abs(sum(profile['positions_us'].values())/1000-profile['sum_position_medians_ms'])<1e-5
         assert abs(sum(profile['stage_cycle_ms'].values())-profile['device_cycle_ms'])<1e-5
         assert profile['records_per_cycle']=={'native2trace':2466,'tpnative2trace':2337,'epaux1':1327,
-                                              'qb2trace':1766,'tpnz1':1411,'tpmeta2':1507,'epmeta2':1507,
+                                              'qb2trace':1766,'tpqb2':1637,'epfull1':1210,'tpfull1':1210,'tpnz1':1411,
+                                              'tpmeta2':1507,'epmeta2':1507,
                                               'epdyn2':1424,'tpdyn2':1424,'tpdyn1':1327,'epaux2':1424,'tpauxnamed2':1424,
                                               'eps8a2':1424,'tps8a2':1424,'epw8v2':1424,'tpw8v2':1424,
                                               'epwkv2':1430,'tpwkv2':1430,'epb2':1309,'tpb2':1309}.get(name,1508)
