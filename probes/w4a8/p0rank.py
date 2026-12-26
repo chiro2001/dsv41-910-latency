@@ -169,7 +169,9 @@ class LocalLayers(mod.Layers):
             if self.short and a.ratio:
                 hidden=self.short(a,query,step)
             else:hidden=a.attend(query,step)
-            if self.inverse:
+            if self.short and a.ratio and self.short.mode:
+                z=self.wo[j](hidden)
+            elif self.inverse:
                 z=self.inverse(self.wo[j],hidden,rope)
             else:
                 rotated=p.rotary(hidden,rope,inverse=True)

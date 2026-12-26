@@ -135,6 +135,29 @@ case "${1:-confirm}" in
         python3 extract_timeline.py "$out/slimtrace" | tr -d '\r' > "$out/slimkernels.csv"
         python3 verify_projection.py "$out" converted
         ;;
+    sr)
+        build_tp8
+        bash compbuild.sh
+        bash shortbuild.sh
+        bash endbuild.sh
+        bash cp32build.sh
+        python3 shortrot.py > "$out/shortrot.log" 2>&1
+        python3 cporder.py > "$out/cporder.log" 2>&1
+        python3 cp32.py > "$out/cp32.log" 2>&1
+        grep '^{' "$out/shortrot.log" > "$out/srscreen.jsonl"
+        grep '^{' "$out/cp32.log" > "$out/fp32screen.jsonl"
+        grep '^short checked' "$out/shortrot.log" > "$out/srchecks.txt"
+        grep '^order checked' "$out/cporder.log" >> "$out/srchecks.txt"
+        grep '^initial ' "$out/cp32.log" >> "$out/srchecks.txt"
+        c=s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4
+        b=$c+sa0+end20
+        r=$c+sa1+end20
+        tag=sr
+        keys=("$b" "$r" "$b+cp9" "$r+cp9" "$r+cp6" "$c+sa2+end20+cp9" "$r+cp2")
+        indices=(3 1 2 4 6 5 0)
+        paired_tp8
+        python3 verify_rotation.py "$out"
+        ;;
     sa)
         build_tp8
         bash compbuild.sh
@@ -334,5 +357,5 @@ case "${1:-confirm}" in
         done
         python3 verify_ep.py "$out"
         ;;
-    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp, sa or slots' >&2; exit 2 ;;
+    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp, sa, sr or slots' >&2; exit 2 ;;
 esac

@@ -14,11 +14,15 @@ from mix import ptr
 
 class Short:
     def __init__(self,stream,mode):
-        assert os.environ.get('TASK_QUEUE_ENABLE')=='0' and mode==0
+        assert os.environ.get('TASK_QUEUE_ENABLE')=='0' and mode in (0,1,2)
         self.fn=ct.CDLL(str(Path('libshortkv.so').resolve())).lx_shortkv
-        self.fn.argtypes=[ct.c_void_p,ct.c_int,ct.POINTER(ct.c_void_p)]
+        self.fn.argtypes=[ct.c_void_p,ct.c_int,ct.c_int,ct.POINTER(ct.c_void_p)]
         self.fn.restype=None
         self.stream=stream.npu_stream
+        if mode:
+            import qkv
+            qkv.initialize()
+            self.lut=qkv._lut
         self.mode=mode
         buf=lambda width,dtype:torch.empty(6,2,8,width,dtype=dtype,device='npu')
         self.raw=buf(160,torch.float32)
@@ -44,7 +48,13 @@ class Short:
         y=torch.empty_like(q)
         args=(q,a.swa,a.long,a.sink,step.positions,self.raw,self.prob,self.pv,y)
         assert all(v.is_contiguous() and v.device==q.device for v in args)
-        self.fn(self.stream,r,ptr(*args))
+        if self.mode:
+            cs,_,neg=step.rope[True]
+            assert all(v.is_contiguous() and v.device==q.device and v.dtype==torch.float32
+                       and v.numel()==384 for v in (cs,neg))
+            args=(*args,cs,neg,self.lut)
+        else:args=(*args,q,q,q)
+        self.fn(self.stream,r,self.mode,ptr(*args))
         return y
 
 
@@ -69,14 +79,18 @@ def detail(op,a,q,start,ref,out):
 
 
 @torch.inference_mode()
-def check(stream):
+def check(stream,rotary=False):
     from attention.attention910 import AttentionPlan,Attention910
-    seed=11249
+    seed=11249+int(rotary)
     rng=random.Random(seed)
     torch.manual_seed(seed)
     p=AttentionPlan('npu:0',tp=8,max_len=512,nz='kn')
     layers=[Attention910(p,i) for i in (2,20)]
-    ops={i:Short(stream,i) for i in range(1)}
+    ops={i:Short(stream,i) for i in range(3 if rotary else 1)}
+    def result(a,q,step,key):
+        raw=a.attend(q,step) if key==-1 else ops[key](a,q,step)
+        if rotary and key<=0:return p.rotary(raw,step.rope[True],inverse=True)
+        return raw
     steps=[126,127,1,2,3,14,15,16,28,29,30,31,32,57,60,62,63,64,93,95,96,121,122,124,125,128,129,150,153,154]
     steps+=[rng.randint(1,154) for _ in range(64-len(steps))]
     q=torch.empty(6,8,512,dtype=torch.bfloat16,device='npu')
@@ -88,11 +102,11 @@ def check(stream):
             a.long.normal_()
             q.normal_(std=(1.,.2,3.,7.)[j%4])
             a.sink.uniform_(-6.,6.)
-            ref=a.attend(q,step)
+            ref=result(a,q,step,-1)
             for key,op in ops.items():
                 if j<2:print('test short',key,start,a.ratio,flush=True)
                 op.bind(step.positions)
-                out=op(a,q,step)
+                out=result(a,q,step,key)
                 x,y=ref.cpu(),out.cpu()
                 if not torch.equal(x,y):
                     detail(op,a,q,start,ref,out)
@@ -106,7 +120,7 @@ def check(stream):
         for op in ops.values():op.bind(step.positions)
         inputs=torch.randn(copies,6,8,512,dtype=torch.bfloat16,device='npu')
         def run(k):
-            return [(a.attend(x,step) if k<0 else ops[k](a,x,step)) for x in inputs.unbind()]
+            return [result(a,x,step,k) for x in inputs.unbind()]
         samples={k:[] for k in (-1,*ops)}
         graphs={}
         for k in samples:

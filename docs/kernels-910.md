@@ -2,17 +2,18 @@
 
 ## 最新 TP8 单分片实验
 
-40 个主干层各处理 6 个 token，3 个草稿层各处理 5 个 token。下表只列出相对于早期 wr22 的变化。代码在 Ascend C 中融合局部计算，图回放仍会调度多个独立算子。当前[时间线](../probes/w4a8/sakernels831.csv)记录每次回放 776 个设备任务。真实引擎现有插件与单分片探针的覆盖范围见[八卡指南](agent-bench8.md)。
+40 个主干层各处理 6 个 token，3 个草稿层各处理 5 个 token。下表只列出相对于早期 wr22 的变化。代码在 Ascend C 中融合局部计算，图回放仍会调度多个独立算子。当前[时间线](../probes/w4a8/srkernels831.csv)记录每次回放 738 个设备任务。真实引擎现有插件与单分片探针的覆盖范围见[八卡指南](agent-bench8.md)。
 
 | 入口 | 运行范围 | 继续融合时需保留的条件 |
 |---|---|---|
 | [lx_qb8](tp8-query.md) | 43 层，查询 W8A8 投影、缩放和部分旋转 | 投影权重布局、逐行量化尺度和 BF16 舍入。已接入可选的 fast-qb |
-| [lx_compressed](tp8-compressed.md) | 3 层 C2、1 层 C1，压缩 KV 写回 | C2 的 FP32 配对历史、分数归一化、回退写入顺序。投影仍独立 |
+| [lx_compressed](tp8-compressed.md) | 3 层 C2、1 层 C1，压缩 KV 写回 | C2 的 FP32 配对历史、分数归一化、回退写入顺序。投影是单独的核 |
+| [lx_c2_fp32](tp8-rotation.md) | 3 个 C2 源层使用的 FP32 投影 | 按参考矩阵乘各列组的 K 轴顺序累加，切换设备和库需重新核对 |
 | [lx_split_gate](tp8-gate.md) | 主干 mHC、门控和 INT4 激活拆分 | 复用归一化输出，并保留逐行尺度的标量除法 |
 | [lx_resident](tp8-resident.md) | 主干 W1，以 [S4](pto-s4.md) 做点积 | 每个 token 的激活驻留 L0A，四个 Cube 分担 576 列 |
 | [lx_flat_act](tp8-flat.md) | 主干 SwiGLU 和重打包 | 36 个槽位保留 Top-K 顺序，直接读取标签 |
 | [lx_tokdown](tp8-down.md) | 主干 W2，640 列预排布 | 48 个向量核和 24 个 Cube 已试过局部通知，独立收尾在整轮更快 |
-| [lx_short](tp8-short.md) | 38 层连续前缀注意力 | 一组 Cube 与两个向量核局部同步。只支持回放用的连续布局 |
+| [lx_short](tp8-short.md) | 38 层连续前缀注意力与逆 RoPE | 一组 Cube 与两个向量核局部同步。只支持回放用的连续布局 |
 | [lx_flat_end](tp8-short.md) | 主干 W2 的反量化、加权归并和共享专家相加 | 上游须保留全部 36 个槽位及 Top-K 顺序 |
 
 ## 早期 wr22 对照

@@ -14,6 +14,7 @@ class Publish:
         assert os.environ['TASK_QUEUE_ENABLE']=='0' and mode in range(8)
         self.stream=stream.npu_stream
         self.mode=mode
+        self.project=None
         self.fn=ct.CDLL(str(Path('libcompressed.so').resolve())).lx_compress
         self.fn.argtypes=[ct.c_void_p,ct.c_int,ct.c_int,ct.POINTER(ct.c_void_p)]
         self.fn.restype=None
@@ -41,6 +42,7 @@ class Publish:
     def __call__(self,a,x,step):
         assert a.plan.strict_c2 and not a.plan.keep_index and not step.draft
         if a.ratio==1:value=a.plan.mm(x,a.fc)
+        elif self.project:value=self.project(x.float(),a.c2_bank)
         else:value=x.float()@a.fc
         self.put(a,value,step)
 

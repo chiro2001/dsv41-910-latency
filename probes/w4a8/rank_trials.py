@@ -67,6 +67,14 @@ def measure(args,stages,stream,inputs,banks,packed):
                     from compressed import Publish
                     target=stages[0].side if 'kv' in name.split('+') else stream
                     publish[name]=Publish(target,int(flag[3:]))
+                elif flag.startswith('cp'):
+                    from cp32 import CP32,pack
+                    assert name in publish
+                    target=stages[0].side if 'kv' in name.split('+') else stream
+                    publish[name].project=CP32(target,int(flag[2:]))
+                    for a in stages[0].layers:
+                        if a.src==a.layer_id and a.ratio==2 and not hasattr(a,'c2_bank'):
+                            a.c2_bank=pack(a.fc)
                 elif flag.startswith('inv'):
                     from wo_inverse import Inverse
                     inverse[name]=Inverse(stream,int(flag[3:]))
