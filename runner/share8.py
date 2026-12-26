@@ -1,0 +1,104 @@
+"""Queue-safe TP8 W8A8 shared MLP at T5/T6. Preserve the native quantizers."""
+import os
+from pathlib import Path
+
+import torch
+import torch_npu as n
+
+_ready={}
+_active=set()
+_captured=set()
+
+
+def coverage():
+    return dict(ready=len(_ready),captured=len(_captured),active=len(_active))
+
+
+def _pack(w,width):
+    k,d=w.shape
+    if w.dtype!=torch.int8 or w.device.type!='npu' or k%32 or d%width:
+        raise ValueError('Unexpected TP8 W8A8 shared layout')
+    z=n.npu_format_cast(w,2)
+    return z.view(k//32,32,d//width,width).permute(2,0,3,1).contiguous()
+
+
+def _swiglu(self,raw,sx):
+    return torch.ops._C_ascend.npu_dequant_swiglu_quant(
+        x=raw,weight_scale=self.layer.gate_up_proj.weight_scale_fp32,activation_scale=sx,
+        activate_left=True,quant_mode=1,swiglu_mode=1,clamp_limit=self.swiglu_limit)
+
+
+def _forward(self,x,state,verify=False):
+    u,d,up,down=state
+    a,b=self.layer.gate_up_proj,self.layer.down_proj
+    q,s=n.npu_dynamic_quant(x)
+    raw=torch.ops.lxr_share8.up(q,up,u)
+    act,scale=_swiglu(self,raw,s)
+    out=torch.ops.lxr_share8.down(act,down,b.weight_scale,scale,d)
+    if verify:
+        ref=n.npu_quant_matmul(q,a.weight,a.weight_scale,output_dtype=torch.int32)
+        ra,rs=_swiglu(self,ref,s)
+        y=n.npu_quant_matmul(ra,b.weight,b.weight_scale,pertoken_scale=rs,output_dtype=torch.bfloat16)
+        for name,v,w in [('up',raw,ref),('act',act,ra),('scale',scale,rs),('down',out,y)]:
+            if not torch.equal(v.cpu(),w.cpu()) or not torch.isfinite(v).all().item():
+                raise RuntimeError('TP8 shared validation failed for '+name)
+    return out
+
+
+def _prepare(self,u,d):
+    a,b=self.layer.gate_up_proj,self.layer.down_proj
+    if (a.weight.shape!=(5120,576) or b.weight.shape!=(288,5120) or b.weight_scale.dtype!=torch.bfloat16
+        or self.multistream_overlap or self.situ_activation is not None or self.swiglu_limit!=10.
+        or self.swiglu_alpha!=1. or self.swiglu_beta!=0. or self.parallel_mode().name!='TENSOR_PARALLEL'
+        or self._select_mlp_path().name!='A8_INT_FUSED'):
+        raise ValueError(('Unexpected TP8 W8 shared layer',a.weight.shape,b.weight.shape,b.weight_scale.dtype,
+                          self.parallel_mode().name,self._select_mlp_path().name,self.swiglu_limit,
+                          self.swiglu_alpha,self.swiglu_beta))
+    width=32 if u<6 else 48 if u==7 else 64
+    state=(u,d,_pack(a.weight,width),_pack(b.weight,256))
+    gen=torch.Generator(device=a.weight.device).manual_seed(6900+len(_ready))
+    for t in (5,6):
+        x=torch.randn((t,5120),device=a.weight.device,generator=gen,dtype=torch.float32).bfloat16()
+        _forward(self,x,state,verify=True)
+    _ready[id(self)]=state
+
+
+def install():
+    from vllm_ascend.ops.fused_moe.shared_experts import AscendSharedExperts as S
+    from vllm_ascend.worker.v2.model_runner import NPUModelRunner as R
+    u,d=map(int,os.environ.get('LX_SHARE_MODE','1,1').split(','))
+    if u not in (1,3,7,11) or d not in (1,3):
+        raise ValueError('Unknown TP8 shared mode')
+    torch.ops.load_library(str(Path(__file__).resolve().parents[1]/'qkv/build/share8.so'))
+    modules=[]
+    init,orig,load=S.__init__,S.forward,R.load_model
+    def construct(self,*args,**kwargs):
+        init(self,*args,**kwargs)
+        modules.append(self)
+    @torch.inference_mode()
+    def loaded(self,*args,**kwargs):
+        result=load(self,*args,**kwargs)
+        if len(modules)!=43:
+            raise ValueError(('TP8 shared layer count',len(modules)))
+        for m in modules:
+            _prepare(m,u,d)
+        print('LX_SHARE validated',len(_ready),'modes',u,d,flush=True)
+        modules.clear()
+        return result
+    def run(self,prepared_input,milestones,defer_output_wait=False,submitted_gate_up=None,
+            early_reduce_scatter=False,routed_output=None,routed_output_is_reduced=False):
+        state=_ready.get(id(self))
+        x=prepared_input.hidden_states
+        if (state and submitted_gate_up is None and routed_output is None and not early_reduce_scatter
+            and not self.multistream_overlap and not prepared_input.is_gathered
+            and self._select_mlp_path().name=='A8_INT_FUSED'
+            and x.ndim==2 and x.shape[0] in (5,6) and x.shape[1]==5120 and x.is_contiguous()
+            and x.dtype==torch.bfloat16 and x.device==state[2].device):
+            out=_forward(self,x,state)
+            _active.add(id(self))
+            if torch.npu.is_current_stream_capturing():
+                _captured.add(id(self))
+            return self._apply_output_gate(x,out)
+        return orig(self,prepared_input,milestones,defer_output_wait,submitted_gate_up,
+                    early_reduce_scatter,routed_output,routed_output_is_reduced)
+    S.__init__,S.forward,R.load_model=construct,run,loaded

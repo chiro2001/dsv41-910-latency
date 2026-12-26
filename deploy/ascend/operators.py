@@ -197,6 +197,8 @@ def feedback(root, plan, profiles):
                         ('nz_w1',r'lx_nz[58]_up'),
                         ('nz_w2',r'lx_tokdown|lx_nz5_pad'),
                         ('nz_act',r'lx_nz[58]_act'),
+                        ('shared_up','lx_share_up'),
+                        ('shared_down','lx_share_down'),
                         ('reduce','hcom_allReduce'),
                         ('mhc_fast','lxr_mhc910_fast'),
                         ('query','lx_qb8'),

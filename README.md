@@ -44,8 +44,10 @@ MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1214-w4a8-Ascend ./bench8.sh
 
 | 顺序 | 同轮对照 | 需要回答的问题 |
 |---|---|---|
-| 1 | `native-ep,fast-qb-ep,fast-qb-stream-ep,fast-qb-wo-stream-ep,fast-qb-wo-stream-aux-ep` | 先替换主干和草稿路由专家，再替换 Wo_A、Wo_B，最后加辅助算子与分档图。确认 AllGather、每个 rank 的归属与 40+3 层覆盖 |
-| 2 | `native,fast-qb,fast-qb-wo,fast-qb-wo-nz,fast-qb-wo-nz-draft,fast-qb-wo-nz-draft-aux` | 依次确认 Wo、主干 NZ 专家、草稿 NZ 专家、辅助算子与分档图的增量收益，记录 W2 实际 K |
+| 1 | `native-ep,fast-qb-ep,fast-qb-stream-ep,fast-qb-wo-stream-ep,fast-qb-wo-stream-aux-ep,fast-qb-wo-stream-aux-w8-ep` | 先替换主干和草稿路由专家，再替换 Wo_A、Wo_B，再测辅助算子、分档图和共享专家投影。确认 AllGather、每个 rank 的归属与 40+3 层覆盖 |
+| 2 | `native,fast-qb,fast-qb-wo,fast-qb-wo-nz,fast-qb-wo-nz-draft,fast-qb-wo-nz-draft-aux,fast-qb-wo-nz-draft-aux-w8` | 依次确认 Wo、主干 NZ 专家、草稿 NZ 专家、辅助算子、分档图和共享专家投影的增量收益，记录 W2 实际 K |
+
+每组只测一次，已完成拆分对照时优先同轮原生组、aux 组和 aux 加 W8 组。W8 只改共享专家的两次投影，路由专家保持 W4A8。核对[自研共享专家结果](docs/shard-engine.md#共享专家的两次-w8a8-投影)。
 
 使用 `--diagnose --operators` 在正式计时后额外采集设备事件和 rank 0 的算子时间，见[测试命令与反馈字段](docs/agent-bench8.md#逐算子计时和反馈)。贪心结果不一致的组单列，同轮其他组可用 `report --profiles` 独立复核。以平均 step、P95 和真实接受长度分别判断速度和稳定性。
 

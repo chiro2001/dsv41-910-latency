@@ -191,6 +191,8 @@ def trace(rank, fast, count, graph):
                             widths=[320 if os.getenv('LX_TP8_W2_PAD') == '1' else 288])
     if os.getenv('LX_NZ5') == '1':
         hooks['nz5'] = dict(validated=3, t5=3, captured=3 if graph else 0, widths=hooks['nz8']['widths'])
+    if os.getenv('LX_SHARE_MODE')=='1,1':
+        hooks['share8']=dict(ready=43,active=43,captured=43)
     hooks['stream_ep'] = stream_stats(rank, graph)
     if os.getenv('LX_AUX')=='1':
         hooks['aux']=dict(lookups=['qli6','qsli6','smla5','smla6'],ngram=True,
@@ -266,12 +268,12 @@ class FakeLLM:
 
 
 class FlowTests(unittest.TestCase):
-    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1', stream_label='1', diagnose_label='1', operators_label='1', aux_label='1'):
+    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1', stream_label='1', diagnose_label='1', operators_label='1', aux_label='1', share_label='1'):
         def docker_read(cmd):
             if 'info' in cmd:
                 return '{"ascend":{}}'
             self.assertIn('inspect', cmd)
-            labels = {'io.dsv41.aux': aux_label, 'io.dsv41.operators': operators_label, 'io.dsv41.diagnose': diagnose_label, 'io.dsv41.stream-ep': stream_label, 'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
+            labels = {'io.dsv41.share8': share_label, 'io.dsv41.aux': aux_label, 'io.dsv41.operators': operators_label, 'io.dsv41.diagnose': diagnose_label, 'io.dsv41.stream-ep': stream_label, 'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
                       'org.opencontainers.image.revision': 'test'}
             return json.dumps([dict(Id='sha256:test', Config=dict(Labels=labels))])
 
@@ -312,6 +314,7 @@ class FlowTests(unittest.TestCase):
         need_fast = any(p.startswith('fast') for p in selected)
         self.assertIn('NZ8='+str(int(nz)), build)
         self.assertIn('NZ5='+str(int(any(p in report.NZ_DRAFT for p in selected))), build)
+        self.assertIn('SHARE8='+str(int(any(p in report.W8_PROFILES for p in selected))),build)
         stream_ep = any(p in report.STREAM_PROFILES for p in selected)
         self.assertIn('STREAM_EP='+str(int(stream_ep)), build)
         if nz or stream_ep:
@@ -604,6 +607,32 @@ class FlowTests(unittest.TestCase):
             files=host.context(Path(tmp))
             for name in ('meta910','short910','engram910','dynamic910','scan910'):
                 self.assertIn('runner/'+name+'.py',files)
+
+    def test_share8(self):
+        self.launch('--profiles',','.join(['native',report.AUX_TP,report.W8_TP,
+                                           'native-ep',report.AUX_EP,report.W8_EP]),w2_k=320)
+        result=json.loads((self.root/'summary.json').read_text())
+        for base,profile in zip((report.AUX_TP,report.AUX_EP),(report.W8_TP,report.W8_EP)):
+            for key in (profile,profile+'_vs_'+base):
+                self.assertTrue(result['comparisons'][key]['greedy_match'])
+            done=json.loads((self.root/profile/'done.json').read_text())
+            self.assertEqual(done['patches'],engine.PATCHES+','+engine.AUX_PATCHES+',share8')
+            req=json.loads((self.root/profile/'requests.jsonl').read_text().splitlines()[0])
+            with self.assertRaisesRegex(ValueError,'Unexpected TP8 W8A8'):
+                report.measure(req,base,'graph')
+            for field in ('ready','active','captured'):
+                bad=deepcopy(req)
+                bad['details'][2]['hooks']['share8'][field]=42
+                with self.assertRaisesRegex(ValueError,'Incomplete TP8 W8A8'):
+                    report.measure(bad,profile,'graph')
+    def test_share8_context(self):
+        with self.assertRaisesRegex(ValueError,'shared profile'):
+            self.launch('--profiles',report.W8_EP,share_label='0')
+        with TemporaryDirectory() as tmp:
+            files=host.context(Path(tmp),share8=True)
+            for name in ('runner/share8.py','qkv/share8_binding.cpp','qkv/build_share8.sh',
+                         'probes/w4a8/sharegen.py','probes/w4a8/sharebuild.sh','qkv/qb8.asc'):
+                self.assertIn(name,files)
 
     def test_stream_ep(self):
         self.launch('--profiles','native-ep,fast-qb-ep,'+','.join(report.STREAM_PROFILES))

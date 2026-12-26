@@ -21,6 +21,7 @@ if [[ $1 == build ]]; then
         test -r "$HC/hc_pre_cube_compute.h" || { echo "Missing $HC/hc_pre_cube_compute.h"; exit 1; }
         for d in mhc mhc/exact/fast qkv; do bash "$d/build.sh"; done
         bash qkv/build_wo8.sh
+        if [[ ${6:-0} == 1 ]]; then bash qkv/build_share8.sh; fi
     fi
     if [[ ${3:-0} == 1 ]]; then
         bash probes/w4a8/nz8build.sh

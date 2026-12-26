@@ -7,7 +7,7 @@ from statistics import mean
 import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'deploy/ascend'))
-from report import AUX_TP, AUX_EP, check_hooks, DRAFTS, ACCEPTED, PROPOSED
+from report import AUX_TP, AUX_EP, W8_EP, W8_TP, W8_PROFILES, check_hooks, DRAFTS, ACCEPTED, PROPOSED
 import operators
 
 
@@ -17,6 +17,8 @@ def read(path, physical, profile, extras=None):
     config=rows.pop(0)
     assert config['kind']=='config' and config['logical']==8 and config['physical']==physical
     assert config['profile']==profile and config['synthetic']==4.661
+    shared = path.stem in ('eps8a2','tps8a2')
+    assert config.get('share')==('1,1' if shared else None)
     assert config.get('shared_stream',False) is (path.stem=='epshared2')
     assert config['load']=='dummy' and config['engram_cpu'] and config['engram_vocab_size']==8192
     if extras is not None:
@@ -55,7 +57,7 @@ def read(path, physical, profile, extras=None):
             if seed==77:
                 assert len(item['hooks'])==physical
                 for rank, hooks in enumerate(item['hooks']):
-                    check_hooks(dict(rank=rank,hooks=hooks),profile)
+                    check_hooks(dict(rank=rank,hooks=hooks),profile,probe_shared=shared)
             for values,series in zip(times,item['ms']):
                 assert len(series)==len(item['ms'][0]) and len(series)>64
                 assert all(math.isfinite(t) and 0<t<200 for t in series)
@@ -97,10 +99,12 @@ def main():
                                   ('stream2','fast-qb-stream-ep',''),('wostream2','fast-qb-wo-stream-ep',''),
                                   ('epmeta2','fast-qb-wo-stream-ep',meta),('epdyn2','fast-qb-wo-stream-ep',dyn),
                                   ('epaux2',AUX_EP,dyn),('epshared2',AUX_EP,dyn),
-                                  ('native2trace','native-ep','')]),
+                                  ('native2trace','native-ep',''),('eps8a2',AUX_EP,dyn),
+                                  ('epw8v2',W8_EP,dyn)]),
         (2,'tpnative2','native',[('tpnz2','fast-qb-wo-nz-draft',''),
                                  ('tpmeta2','fast-qb-wo-nz-draft',meta),('tpdyn2','fast-qb-wo-nz-draft',dyn),
-                                 ('tpauxnamed2',AUX_TP,dyn),('tpnative2trace','native','')])]
+                                 ('tpauxnamed2',AUX_TP,dyn),('tpnative2trace','native',''),('tps8a2',AUX_TP,dyn),
+                                 ('tpw8v2',W8_TP,dyn)])]
     for n,ref,layout,candidates in groups:
         base,base_ms=read(a.root/(ref+'.jsonl'),n,layout,'')
         for name,profile,extra in candidates:
@@ -109,7 +113,8 @@ def main():
             print(ref,'to',name,'matched',len(out),'mean delta ms',
                   [round(ms[k]-base_ms[k],4) for k in ms])
     for name in ('native2trace','tpnative2trace','qb2trace','stream2','wostream2','tpnz1','tpnz2',
-                 'tpmeta2','epmeta2','epdyn2','tpdyn1','tpdyn2','epaux1','epaux2','tpauxnamed2'):
+                 'tpmeta2','epmeta2','epdyn2','tpdyn1','tpdyn2','epaux1','epaux2','tpauxnamed2','eps8a2','tps8a2',
+                 'epw8v2','tpw8v2'):
         path=a.root/(name+'kernels.csv')
         profile=operators.summarize(path)
         assert profile['cycles']==14 and profile['fixed_order']
@@ -119,11 +124,15 @@ def main():
         assert abs(sum(profile['stage_cycle_ms'].values())-profile['device_cycle_ms'])<1e-5
         assert profile['records_per_cycle']=={'native2trace':2466,'tpnative2trace':2337,'epaux1':1327,
                                               'qb2trace':1766,'tpnz1':1411,'tpmeta2':1507,'epmeta2':1507,
-                                              'epdyn2':1424,'tpdyn2':1424,'tpdyn1':1327,'epaux2':1424,'tpauxnamed2':1424}.get(name,1508)
-        if 'meta' in name or 'dyn' in name or 'aux' in name:
+                                              'epdyn2':1424,'tpdyn2':1424,'tpdyn1':1327,'epaux2':1424,'tpauxnamed2':1424,
+                                              'eps8a2':1424,'tps8a2':1424,'epw8v2':1424,'tpw8v2':1424}.get(name,1508)
+        if 'meta' in name or 'dyn' in name or 'aux' in name or 's8a' in name or 'w8v' in name:
             calls={row['op']:row['calls_per_step'] for row in profile['by_name']}
             assert calls['plan_lookup']==(10 if 'meta' in name else 6) and calls['bs1_ngram']==1
             assert calls.get('visible',0)==(0 if 'meta' in name else 2)
+            if 's8a' in name or 'w8v' in name:
+                assert all(sum(v for k,v in calls.items() if 'lx_share_'+op in k)==43 for op in ('up','down'))
+                assert calls['QuantMatmulWeightNz']==44
             assert calls['lxr_categorical_sample_1k']==5 and calls['lxr_categorical_finalize_1k']==1
         print(name,'rank 0 device ms',round(profile['device_cycle_ms'],4),
               'position medians ms',round(profile['sum_position_medians_ms'],4))

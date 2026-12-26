@@ -12,7 +12,7 @@ import sys
 from time import perf_counter
 
 from board import classify
-from report import AUX_PROFILES, PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, check_inspection, measure, save
+from report import AUX_PROFILES, W8_PROFILES, PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, check_inspection, measure, save
 from weights import require, validate
 
 ROOT = Path('/results')
@@ -162,6 +162,9 @@ def configure_profile(a, prefix=''):
     if a.profile in AUX_PROFILES:
         os.environ['LX_PATCH'] += ',' + AUX_PATCHES
         os.environ.update(LX_QSLI_TABLE='1', LX_AUX='1')
+    if a.profile in W8_PROFILES:
+        os.environ['LX_PATCH'] += ',share8'
+        os.environ['LX_SHARE_MODE'] = '1,1'
 
 
 def run(a):
@@ -205,6 +208,7 @@ def run(a):
     return dict(options=options, diagnose=a.diagnose, operators=a.operators, w2_k=a.w2_k, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''),
                 qb_mode=int(os.environ.get('LX_QB_ROPE', -1)), wo8=os.getenv('LX_WO8') == '1',
                 stream_ep=os.getenv('LX_STREAM_EP') == '1', aux=os.getenv('LX_AUX') == '1',
+                share8=os.getenv('LX_SHARE_MODE'),
                 nz8=os.getenv('LX_NZ8') == '1', nz5=os.getenv('LX_NZ5') == '1')
 
 

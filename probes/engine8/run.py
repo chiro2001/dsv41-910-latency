@@ -24,7 +24,7 @@ def steps(item):
 def launch(a):
     import engine
     from diagnostics import _spans
-    from report import AUX_PROFILES, check_hooks, check_limit
+    from report import AUX_PROFILES, W8_PROFILES, check_hooks, check_limit
     from vllm import LLM, SamplingParams
     for key in list(os.environ):
         if key.startswith('LX_'):
@@ -45,6 +45,13 @@ def launch(a):
             raise ValueError('Unsupported extra patch')
         os.environ['LX_PATCH']+=','+a.extras
         os.environ['LX_QSLI_TABLE']='1'
+    if a.share:
+        if a.profile in W8_PROFILES:
+            raise ValueError('W8 profile already selects the shared MLP modes')
+        os.environ['LX_PATCH']+=',share8'
+        os.environ['LX_SHARE_MODE']=a.share
+    if os.environ.get('LX_SHARE_MODE') and a.shared_stream:
+        raise ValueError('The specialized shared MLP is serial')
     if a.validate_aux:
         os.environ.update(LX_META_TEST='1',LX_ENGRAM_CHECK='1')
     n=a.physical
@@ -68,7 +75,7 @@ def launch(a):
     assert [s['rank'] for s in inspection]==[s['rank'] for s in shards]==list(range(n))
     emit(kind='config',logical=8,physical=n,profile=a.profile,engram_cpu=not a.device_engram,
          load='dummy',extras=a.extras,validate_aux=a.validate_aux,engram_vocab_size=cfg['engram_vocab_size'],
-         synthetic=None if a.reject else 4.661,shared_stream=a.shared_stream,
+         share=a.share,synthetic=None if a.reject else 4.661,shared_stream=a.shared_stream,
          memory_gib=[s['memory']/2**30 for s in inspection],shards=shards)
     tok=llm.get_tokenizer()
     warm=engine.generate(llm,SamplingParams,engine.prompt(tok,128),64,0.,77)
@@ -80,7 +87,7 @@ def launch(a):
             details=sorted(r['details'],key=lambda x:x['rank'])
             assert [s['rank'] for s in details]==list(range(n))
             for item in details:
-                check_hooks(item,a.profile)
+                check_hooks(item,a.profile,probe_shared=bool(a.share))
                 if a.profile in AUX_PROFILES:
                     for row in item['rows']:
                         if (row['t'],row['k'],row['new'])==(6,5,0):
@@ -119,6 +126,7 @@ if __name__=='__main__':
     p.add_argument('--tokens',type=int,default=512)
     p.add_argument('--repeat',type=int,default=3)
     p.add_argument('--device-engram',action='store_true')
+    p.add_argument('--share',help='W8A8 shared expert up,down modes')
     p.add_argument('--shared-stream',action='store_true',help='test the v0.35 multistream shared expert path')
     p.add_argument('--reject',action='store_true',help='exercise the real rejection sampler with dummy logits')
     p.add_argument('--validate-aux',action='store_true',help='run eager host comparisons, invalidates timings')
@@ -127,5 +135,6 @@ if __name__=='__main__':
     p.add_argument('--w2-k',type=int,choices=(288,320),default=320)
     p.add_argument('--profile',choices=['native-ep','fast-qb-ep','fast-qb-stream-ep','fast-qb-wo-stream-ep',
                                         'native','nz','nz-draft','fast-qb-wo','fast-qb-wo-nz-draft',
-                                        'fast-qb-wo-stream-aux-ep','fast-qb-wo-nz-draft-aux'],default='native-ep')
+                                        'fast-qb-wo-stream-aux-ep','fast-qb-wo-nz-draft-aux',
+                                        'fast-qb-wo-stream-aux-w8-ep','fast-qb-wo-nz-draft-aux-w8'],default='native-ep')
     launch(p.parse_args())

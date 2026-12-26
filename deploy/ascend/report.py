@@ -8,10 +8,13 @@ from weights import require
 
 AUX_TP = 'fast-qb-wo-nz-draft-aux'
 AUX_EP = 'fast-qb-wo-stream-aux-ep'
-AUX_PROFILES = (AUX_TP, AUX_EP)
-NZ_DRAFT = ('nz-draft', 'fast-qb-wo-nz-draft', AUX_TP)
+W8_TP = 'fast-qb-wo-nz-draft-aux-w8'
+W8_EP = 'fast-qb-wo-stream-aux-w8-ep'
+W8_PROFILES = (W8_TP, W8_EP)
+AUX_PROFILES = (AUX_TP, AUX_EP, *W8_PROFILES)
+NZ_DRAFT = ('nz-draft', 'fast-qb-wo-nz-draft', AUX_TP, W8_TP)
 NZ_PROFILES = ('nz', 'fast-qb-wo-nz', *NZ_DRAFT)
-STREAM_PROFILES = ('stream-ep', 'fast-qb-stream-ep', 'fast-qb-wo-stream-ep', AUX_EP)
+STREAM_PROFILES = ('stream-ep', 'fast-qb-stream-ep', 'fast-qb-wo-stream-ep', AUX_EP, W8_EP)
 PROFILES = (*NZ_PROFILES, *STREAM_PROFILES, 'native', 'fast', 'fast-qb', 'fast-qb-wo', 'native-ep', 'fast-ep', 'fast-qb-ep', 'fast-qb-wo-ep')
 DRAFTS = 'vllm:spec_decode_num_drafts'
 PROPOSED = 'vllm:spec_decode_num_draft_tokens'
@@ -83,7 +86,13 @@ def check_inspection(inspection, profile, soc, w2_k=None):
                         f'expected {dims} int32')
 
 
-def check_hooks(item, profile, draft='graph'):
+def check_hooks(item, profile, draft='graph', *, probe_shared=False):
+    share = item['hooks'].get('share8')
+    if profile in W8_PROFILES or probe_shared:
+        require(share and all(share.get(k)==43 for k in ('ready','active','captured')),
+                f'Incomplete TP8 W8A8 shared MLP on rank {item["rank"]}: {share}')
+    else:
+        require(share is None, f'Unexpected TP8 W8A8 shared MLP on rank {item["rank"]}')
     aux = item['hooks'].get('aux')
     if profile in AUX_PROFILES:
         require(draft == 'graph' and aux and aux.get('ngram') is True
@@ -286,6 +295,8 @@ def report(root, requested=None, *, audit=False):
         require(done.get('nz8', False) is (profile in NZ_PROFILES), 'Unexpected NZ expert configuration')
         require(done.get('nz5', False) is (profile in NZ_DRAFT), 'Unexpected NZ draft configuration')
         require(done.get('aux', False) is (profile in AUX_PROFILES), 'Unexpected auxiliary configuration')
+        require(done.get('share8') == ('1,1' if profile in W8_PROFILES else None),
+                'Unexpected shared W8A8 configuration')
         require(done.get('stream_ep', False) is (profile in STREAM_PROFILES),
                 'Unexpected streaming EP8 expert configuration')
         require(done.get('diagnose', False) is diagnosed, f'{profile} diagnostic plan mismatch')
@@ -345,6 +356,7 @@ def report(root, requested=None, *, audit=False):
               ('nz-draft', 'fast-qb-wo-nz-draft'), ('fast-qb-wo', 'fast-qb-wo-nz-draft')]
     pairs += [('native-ep', candidate) for candidate in STREAM_PROFILES]
     pairs += [('native', AUX_TP), ('fast-qb-wo-nz-draft', AUX_TP), ('fast-qb-wo-stream-ep', AUX_EP)]
+    pairs += [('native', W8_TP), (AUX_TP, W8_TP), (AUX_EP, W8_EP)]
     pairs += [('fast-qb-ep', 'fast-qb-stream-ep'), ('fast-qb-wo-ep', 'fast-qb-wo-stream-ep'),
               ('fast-qb-stream-ep', 'fast-qb-wo-stream-ep'), ('stream-ep', 'fast-qb-stream-ep')]
     for native, fast in pairs:

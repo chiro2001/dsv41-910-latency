@@ -28,6 +28,21 @@
 
 在 EP8 aux 中[单独打开共享专家多流](../probes/engine8/epshared2.jsonl)，双 DIE 的平均步长为 16.024 / 17.041 ms，P95 为 17.487 / 18.766 ms。对照同配置关闭时的 16.001 / 17.062 ms，两个长度的差异方向相反。运行命令加 `--shared-stream` 即可启用。多流存在交叠，不使用串行阶段解析器推断独占耗时。
 
+## 共享专家的两次 W8A8 投影
+
+对比同一组 aux 配置。每次启用 [共享投影](../runner/share8.py) 只替换所有 43 层的上、下投影，保留模型的动态量化、反量化、SwiGLU 和加法。每层先对 T5 和 T6 独立检查 INT32 上投影、INT8 激活、FP32 激活尺度和 BF16 下投影。当前用单流，CANN 原生路径继续处理其他尺寸。预排布的权重额外占约 0.177 GiB/rank。自研投影通过 [OpCommand](../qkv/share8_binding.cpp) 与 torch_npu 排队。
+
+| A3 双 DIE，512 token | L128 mean / P95 ms | L2048 mean / P95 ms | L128 / L2048 折算 token/s | 短请求主干专家区间 ms |
+|---|---:|---:|---:|---:|
+| [EP8 aux](../probes/engine8/epaux2.jsonl) | 16.001 / 17.167 | 17.062 / 18.485 | 291.3 / 273.2 | 4.734 |
+| [EP8 aux 加 W8](../probes/engine8/eps8a2.jsonl) | 15.770 / 16.995 | 16.728 / 18.123 | 295.6 / 278.6 | [4.420](../probes/engine8/eps8a2kernels.csv) |
+| [EP8 W8 命名配置复测](../probes/engine8/epw8v2.jsonl) | 15.663 / 17.061 | 16.737 / 18.057 | 297.6 / 278.5 | [4.386](../probes/engine8/epw8v2kernels.csv) |
+| [纯 TP8 aux](../probes/engine8/tpauxnamed2.jsonl) | 16.220 / 16.735 | 17.225 / 17.404 | 287.4 / 270.6 | 4.949 |
+| [纯 TP8 aux 加 W8](../probes/engine8/tps8a2.jsonl) | 15.650 / 16.250 | 16.764 / 16.956 | 297.8 / 278.0 | [4.447](../probes/engine8/tps8a2kernels.csv) |
+| [纯 TP8 W8 命名配置复测](../probes/engine8/tpw8v2.jsonl) | 15.657 / 16.283 | 16.602 / 16.785 | 297.7 / 280.8 | [4.387](../probes/engine8/tpw8v2kernels.csv) |
+
+每种布局先用原 aux 配置加 `--share 1,1`，再用对应的 W8 命名配置复测。四次均在两个 rank 上捕获 43 层，每轮设备时间线各有 43 次上投影和 43 次下投影，分别与本布局原生组 7/7 个输出摘要一致。主干专家区间为 L128 的独立 64 token 设备采样。实际增益仍需真实八卡复核。
+
 ## 哪些计算相同
 
 - [分片逻辑](../probes/engine8/shard910.py)仅允许 `load_format=dummy`。服务配置起初使用实际 1 或 2 个进程，建组后分别设置 TP 和专家构造时的逻辑宽度，选择 AllGather 通信策略。实际进程组维持原大小。没有把同一份权重复用到 43 个层。核对每个 rank 的 86 个独立 W1/W2 数据地址、权重形状、EP 归属与图内归约次数。
@@ -91,7 +106,7 @@ source env/base.sh
 source moe/vendor.sh
 (cd conf/1214 && sha256sum -c ../../env/1214.sha256)
 python3 runner/reduce.py --source conf/1214 --output models/e384 --experts 384 --draft-experts 128
-bash deploy/ascend/inside.sh build 1 1 1 1
+bash deploy/ascend/inside.sh build 1 1 1 1 1
 DIES=0 bash probes/engine8/replay.sh --profile native-ep
 DIES=0,1 bash probes/engine8/replay.sh --profile native
 DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-stream-ep
@@ -99,6 +114,8 @@ DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-nz-dra
 DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-nz-draft --extras meta910,engram910,scan910
 DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-stream-aux-ep
 DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-nz-draft-aux
+DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-stream-aux-w8-ep
+DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-nz-draft-aux-w8
 ```
 
 CPU 复核与导出单算子 CSV 无需 NPU。
