@@ -116,6 +116,37 @@ def check_inspection(inspection, profile, soc, w2_k=None):
                         f'expected {dims} int32')
 
 
+def check_wo(item, profile, draft):
+    hooks = item['hooks']
+    layers = hooks.get('wo8_layers', {})
+    paths = layers.get('paths')
+    total = sum(layers.get('layouts', {}).values())
+    for side in ('a', 'b'):
+        name = 'wo_' + side
+        seen = hooks.get(name, [])
+        capture = hooks.get(name + '_capture', [])
+        if not profile.startswith('fast-qb-wo'):
+            require(not seen and not capture and not total, f'Unexpected {name} on rank {item["rank"]}')
+            continue
+        if paths is None:  # Earlier builds never allowed a native fallback.
+            require(6 in seen and 6 in capture, f'{name} missing from T6 graph on rank {item["rank"]}')
+            require(40 <= layers.get(side+'6', 0) <= total, 'Incomplete T6 Wo coverage')
+            continue
+        allowed = {'c','d','e','g','native'} if side == 'a' else {'b','f','native'}
+        for t, need in [(6, 40), (5, 3 if draft == 'graph' else 0)]:
+            key = side + str(t)
+            counts = paths.get(key, {})
+            require(set(counts) <= allowed and all(type(v) is int and v > 0 for v in counts.values()),
+                    f'Invalid Wo variant counts for {key}')
+            n = sum(counts.values())
+            native = counts.get('native', 0)
+            require(need <= n <= total and n - native == layers.get(key) and
+                    native <= layers.get('rejected', {}).get(key, 0) <= total,
+                    f'Incomplete T{t} Wo coverage on rank {item["rank"]}, layers {layers}')
+            require((t in capture) == (n > native) and (n == native or t in seen),
+                    f'{name} missing from T{t} graph on rank {item["rank"]}')
+
+
 def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=False, probe_boundary=None,
                 probe_paged=None, probe_dual=None):
     paged = item['hooks'].get('paged910')
@@ -208,19 +239,7 @@ def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=F
                 f'Fused Q_B missing from T6 graph capture on rank {item["rank"]}')
     else:
         require(not qb, f'Unexpected fused query on rank {item["rank"]}')
-    for name in ('wo_a', 'wo_b'):
-        seen = item['hooks'].get(name, [])
-        capture = item['hooks'].get(name + '_capture', [])
-        if profile.startswith('fast-qb-wo'):
-            require(6 in seen and 6 in capture,
-                    f'{name} missing from T6 graph on rank {item["rank"]}, seen {seen}, capture {capture}')
-        else:
-            require(not seen and not capture, f'Unexpected {name} on rank {item["rank"]}')
-    if profile.startswith('fast-qb-wo'):
-        layers = item['hooks'].get('wo8_layers', {})
-        total = sum(layers.get('layouts', {}).values())
-        require(all(40 <= layers.get(k, 0) <= total for k in ('a6', 'b6')),
-                f'Incomplete T6 Wo coverage on rank {item["rank"]}, layers {layers}')
+    check_wo(item, profile, draft)
     for name in ('mhc', 'qkv910', 'kv910', 'slot910'):
         if name=='mhc' and probe_boundary=='both':
             # Both shifted boundaries are checked above, including the T5 draft.
@@ -414,6 +433,17 @@ def report(root, requested=None, *, audit=False):
         require(all(canaries[profile]), f'{profile} missing canary digest')
         records = [json.loads(line) for line in (p / 'requests.jsonl').read_text().splitlines()]
         require([(x['prompt'], x['seed']) for x in records] == expected, f'{profile} incomplete requests')
+        if profile.startswith('fast-qb-wo'):
+            def variants(record):
+                return [r['hooks'].get('wo8_layers',{}).get('paths') for r in ranks(record['details'])]
+            paths = variants(records[0])
+            if any(v is not None for v in paths):
+                require(all(v is not None for v in paths) and all(variants(r)==paths for r in records),
+                        f'Inconsistent Wo paths in {profile}')
+                fallback = any('native' in counts for rank in paths for counts in rank.values())
+                out.setdefault('wo_paths', {})[profile] = paths
+                out.setdefault('wo_native_fallback', {})[profile] = fallback
+                print(f'{profile} Wo native fallback={fallback}, rank 0 {paths[0]}')
         for x in records:
             if profile in NZ_PROFILES:
                 require(all(d['hooks'].get('nz8', {}).get('widths') == [w2_k] for d in x['details']),
@@ -492,6 +522,9 @@ def report(root, requested=None, *, audit=False):
             continue
         ok = canaries[native] == canaries[fast]
         comp = out['comparisons'][key] = dict(greedy_match=ok)
+        if any(out.get('wo_native_fallback', {}).get(k) for k in (fast, native)):
+            comp['wo_native_fallback'] = True
+            print(f'{key} includes native Wo fallback. Compare the complete profiles only.')
         if not ok:
             from diagnostics import first_difference
             i=first_difference(warmups[native],warmups[fast])

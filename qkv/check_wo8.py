@@ -2,6 +2,7 @@
 
 The layers below supply weights, without a model, TP reductions or HCCL.
 """
+import argparse
 import json
 import os
 import random
@@ -11,15 +12,16 @@ from types import SimpleNamespace as NS
 import torch
 import torch_npu as n
 import wo910
+from cores910 import device_topology
 
 
-def layer(nz, gen):
+def layer(nz, gen, mixed):
     from vllm_ascend.attention.dsa_v1 import AscendDSAImpl
     from vllm_ascend.ops.linear import AscendUnquantizedLinearMethod
 
     def weight(shape):
         w = (torch.randn(shape, device='npu', generator=gen) * shape[1]**-.5).bfloat16()
-        return n.npu_format_cast(w, 29) if nz else w
+        return n.npu_format_cast(w, 29) if nz or (mixed and len(shape) == 2) else w
 
     a = NS(weight=weight((1, 4096, 1024)), bias=None)
     b = NS(weight=weight((5120, 1024)), bias=None, quant_method=AscendUnquantizedLinearMethod())
@@ -29,19 +31,20 @@ def layer(nz, gen):
     ref_a, ref_b = impl._wo_a_bmm, b.quant_method.apply
     assert wo910.bind(attn) and not wo910.bind(attn)
     assert (int(n.get_npu_format(a.weight)) not in (0, 2)) == nz
-    assert (int(n.get_npu_format(b.weight)) not in (0, 2)) == nz
+    assert (int(n.get_npu_format(b.weight)) not in (0, 2)) == (nz or mixed)
     return (ref_a, impl._wo_a_bmm), (lambda x: ref_b(b, x), lambda x: b.quant_method.apply(b, x, None))
 
 
 @torch.inference_mode()
-def validate(stream, nz):
-    seed = 6202 + int(nz)
+def validate(stream, nz, mixed=False, strict=True):
+    seed = 6202 + int(nz) + 2 * int(mixed)
     rng = random.Random(seed)
     gen = torch.Generator(device='npu').manual_seed(seed)
     wo910._layouts.clear()
-    for s in wo910._layers.values():
+    wo910._rejected.clear()
+    for s in (*wo910._layers.values(), *wo910._paths.values()):
         s.clear()
-    layers = [layer(nz, gen) for _ in range(40)]
+    layers = [layer(nz, gen, mixed) for _ in range(40)]
     (a0, a1), (b0, b1) = layers[0]
     for h in (wo910._seen_a, wo910._seen_b, wo910._captured_a, wo910._captured_b):
         h.clear()
@@ -69,9 +72,17 @@ def validate(stream, nz):
             with torch.npu.graph(g, stream=stream):
                 values = run(k)
             graphs.append((g, values))
-        assert all(t in s for s in (wo910._seen_a, wo910._seen_b, wo910._captured_a, wo910._captured_b))
         coverage = wo910.coverage()
-        assert coverage['a' + str(t)] == coverage['b' + str(t)] == 40
+        for side, seen, captured in [('a', wo910._seen_a, wo910._captured_a),
+                                     ('b', wo910._seen_b, wo910._captured_b)]:
+            key = side + str(t)
+            counts = coverage['paths'][key]
+            assert sum(counts.values()) == 40
+            assert counts.get('native', 0) == coverage['rejected'].get(key, 0)
+            assert coverage[key] == 40 - counts.get('native', 0)
+            assert (t in seen) == (t in captured) == (coverage[key] > 0)
+            if strict:
+                assert coverage[key] == 40, coverage
         assert sum(coverage['layouts'].values()) == 40
         order = list(range(4))
         samples = [[] for _ in order]
@@ -96,19 +107,35 @@ def validate(stream, nz):
                 for k in (1, 2, 3):
                     out = torch.stack([row[c] for row in graphs[k][1]]).cpu()
                     assert torch.equal(out, ref), (t, i, k, c, int((ref != out).sum()))
-        print(json.dumps(dict(t=t, nz=nz, seed=seed, layers=40, replays=32, capture=True, errors=0,
-                              checked=32 * 3 * 40 * t * (1024 + 5120), coverage=coverage, us=samples,
-                              median_us=list(map(statistics.median, samples)))), flush=True)
+        row = dict(t=t, nz=nz, mixed=mixed, cores=device_topology(0),
+                   seed=seed, layers=40, replays=32, capture=True, errors=0,
+                   checked=32 * 3 * 40 * t * (1024 + 5120), coverage=coverage,
+                   median_us=list(map(statistics.median, samples)))
+        if not args.summary_only:
+            row['us'] = samples
+        print(json.dumps(row), flush=True)
 
 
 if __name__ == '__main__':
     assert __debug__ and os.environ.get('TASK_QUEUE_ENABLE') == '1'
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cube-budget', choices=(20, 24), type=int)
+    parser.add_argument('--mixed', action='store_true', help='also run ND Wo_A with NZ Wo_B')
+    parser.add_argument('--mixed-only', action='store_true', help='only ND Wo_A with NZ Wo_B')
+    parser.add_argument('--allow-native', action='store_true', help='report any exact native fallback')
+    parser.add_argument('--summary-only', action='store_true', help='omit per-replay event times')
+    args = parser.parse_args()
     torch.npu.set_device(0)
+    if args.cube_budget:
+        torch.npu.set_device_limit(0, args.cube_budget, 2 * args.cube_budget)
     torch.npu.config.allow_internal_format = True
     from mhc import mhc910
-    mhc910.initialize()
+    mhc910.initialize(custom=False)
     stream = torch.npu.Stream()
     stream.wait_stream(torch.npu.current_stream())
     with torch.npu.stream(stream):
-        for nz in (False, True):
-            validate(stream, nz)
+        if not args.mixed_only:
+            for nz in (False, True):
+                validate(stream, nz, strict=not args.allow_native)
+        if args.mixed or args.mixed_only:
+            validate(stream, False, mixed=True, strict=not args.allow_native)

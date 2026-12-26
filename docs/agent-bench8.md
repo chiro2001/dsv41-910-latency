@@ -4,6 +4,16 @@
 
 已经跑过原生和 `fast-qb` 并确认 W2 物理 K=320 时，先做[TP8 复用测试](#tp8-复用测试)。首次测试可用[增量验证](#增量验证)中的 `--suite both`，或用 `--suite ep8` 先跑三组。固定的旧六组只运行到 Q_B。对比两次启动的贪心输出可用[跨轮检查](#跨轮排查贪心漂移)，无需重跑旧镜像。
 
+## 单设备快速排查 Wo 投影
+
+若曾出现 `LX_WO8 Wo_A preflight mismatch`，先在一张空闲设备上运行。以下命令直接使用本地 0.35 openEuler 基础镜像，只编译两个输出投影。容器不挂载模型，不启动 HCCL。A3 可改用 `--soc a3`，也可省略 `--soc` 自动识别。指定单个设备编号，或从已有八设备列表取第一个。
+
+```bash
+./bench8.sh wo-check --soc a2 --version 0.35 --offline --devices "${DEVICES%%,*}"
+```
+
+若没有设置 `DEVICES`，请将最后一个参数换成已分配的空闲设备号。回传 6 行 JSON 中的 `cores`、`coverage` 和 `median_us`，覆盖 ND/ND、NZ/NZ、ND/NZ 的 T6 和 T5。计时按原生、仅 Wo_A、仅 Wo_B、同时替换排列，单位为每层微秒。单设备测试使用合成权重。真实引擎仍需重新组装镜像并核对 8 个 rank。
+
 ## 逐算子计时和反馈
 
 完成下方设备、模型与镜像检查后，可直接运行以下两组命令。需要已设置 `MODEL_DIR` 和 `DEVICES`。A3 使用 `--soc a3`，A2 使用 `--soc a2`。每次选择新的输出目录。离线使用本地已预载的 0.35 openEuler 基础镜像。
@@ -324,8 +334,8 @@ EP8 对照把组别换为 `native-ep,fast-ep,fast-qb-ep`。两种并行策略分
 ```
 
 - 比较 EP8 时改为 `--profiles native-ep,fast-qb-ep,fast-qb-wo-ep`。本地投影之外的通信沿用原引擎。要保留 fast 的独立结果，在 native 后插入对应的 fast 组。
-- 每层多保留 18 MiB 的 Wo 权重，43 层最多约 774 MiB/rank，另有 Q_B 的约 215 MiB/rank。限于静态权重、单个本地分组、未量化 BF16 Wo_A 和 Wo_B。加载时在 T6、T5 各生成两组输入，逐值检查原生与预排布投影。失败时保留失败日志，继续看同轮已完成的 fast-qb 和 native，勿跳过检查。
-- 核对 `done.json` 的 `wo8` 为 true。8 个 rank 的 `hooks.wo_a_capture` 和 `wo_b_capture` 都要包含 6，`hooks.wo8_layers.a6` 和 `b6` 均须至少为 40。核对 `layouts`、`a5`、`b5`，另记草稿是否命中。更大的输入和不匹配的步长走原生路径。
+- 一套 Wo 权重每层约 18 MiB，43 层约 774 MiB/rank，另有 Q_B 的约 215 MiB/rank。T6 和 T5 选择不同的权重排布时会多占显存。限于静态权重、单个本地分组、未量化 BF16 Wo_A 和 Wo_B。加载时探测 T6、T5 的累加顺序，每层每个形状各用两组输入逐值检查。无法匹配时只让相应的层、形状和投影走原生。非有限原生参考或错误的元数据会报错。
+- 核对 `done.json` 的 `wo8` 为 true。在 `summary.json` 中回传 `wo_native_fallback` 和 `wo_paths`，后者按 rank 排列。完整命中时主干 `a6,b6` 各有 40 层，图模式草稿 `a5,b5` 各有 3 层，且不含 `native`。有回退时记录对应的 rank、形状和层数，仅比较实际运行的整组性能。更大的输入和不匹配的步长走原生路径。
 - 先看 `comparisons.fast-qb-wo_vs_fast-qb` 的贪心检查和 step 变化，再看相对 native 的结果。EP8 对应键为 `fast-qb-wo-ep_vs_fast-qb-ep`。单 DIE 测试没有覆盖完整模型和通信，不能作为八路验收数据。
 
 ## 4. 验收、复核和交接

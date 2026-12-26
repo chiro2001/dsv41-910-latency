@@ -10,7 +10,7 @@ print(*(u.find_spec(p).submodule_search_locations[0] for p in ("torch","torch_np
 PY
 )
 python3 ../probes/w4a8/wogen.py --dest build
-bisheng -x asc --npu-arch=dav-2201 -O3 -fPIC -std=c++17 -shared build/wo8b.asc build/wo8c.asc build/wo8d.asc \
+bisheng -x asc --npu-arch=dav-2201 -O3 -fPIC -std=c++17 -shared build/wo8{b,c,d,e,f,g}.asc \
   -o build/libwo8_kernels.so -L"$ASCEND_HOME_PATH/lib64" -lascendcl -lruntime
 g++ -fPIC -O2 -std=c++20 -shared wo8_binding.cpp -o build/wo8.so \
   -I"$TORCH/include" -I"$TORCH/include/torch/csrc/api/include" \

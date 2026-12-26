@@ -64,7 +64,7 @@ def devices(value):
 def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged=False, dual=False, reuse=False):
     # Do not send weights, unrelated untracked files, logs or credentials to Docker.
     files=['LICENSE','env/base.sh','moe/vendor.sh','runner/trace910.py','runner/slot910.py',
-           'runner/kv910.py','runner/qkv910.py','runner/wo910.py','runner/w2pad910.py',
+           'runner/kv910.py','runner/qkv910.py','runner/wo910.py','runner/w2pad910.py','runner/cores910.py',
            'runner/meta910.py','runner/engram910.py','runner/scan910.py','runner/dynamic910.py','runner/short910.py',
            'probes/w4a8/wogen.py','attention/woa910.asc','deploy/ascend/Dockerfile','deploy/ascend/inside.sh',
            'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py','deploy/ascend/diagnostics.py',
@@ -159,6 +159,27 @@ def runtime_flags(a,ids):
     return flags
 
 
+def wo_check(a, base):
+    """Compile and test just the paired projections on the first selected device."""
+    dev = a.devices.split(',')[0] if ',' not in a.devices else devices(a.devices)[0]
+    if not re.fullmatch(r'0|[1-9][0-9]*', dev):
+        raise ValueError('Choose one nonnegative device ID for wo-check')
+    name = 'dsv41-wo-' + uuid.uuid4().hex[:12]
+    with tempfile.TemporaryDirectory(prefix='dsv41-wo-') as tmp:
+        context(Path(tmp))
+        cmd = [a.docker, 'run', '--rm', '--name', name, '--network=none', '--init',
+               '--pull=never' if a.offline else '--pull=missing', '--shm-size=1g',
+               '--ulimit', 'memlock=-1:-1', *runtime_flags(a, [dev]), '-v', tmp + ':/source:ro',
+               '--entrypoint', 'bash', base, '-ec',
+               'd=$(mktemp -d) && cp -R /source/. "$d" && exec bash "$d"/deploy/ascend/inside.sh wo-check']
+        print('Checking Wo_A/B on', a.soc, 'device', dev, 'using', base, flush=True)
+        try:
+            subprocess.run(cmd, check=True, timeout=a.timeout)
+        except (KeyboardInterrupt, subprocess.TimeoutExpired):
+            subprocess.run([a.docker, 'stop', '--time', '20', name], check=False, timeout=60)
+            raise
+
+
 def run_one(a,flags,path,profile):
     name='dsv41-'+uuid.uuid4().hex[:12]
     cmd=[a.docker,'run','--pull=never','--rm','--name',name,'--network=host','--ipc=host',
@@ -188,7 +209,7 @@ def run_one(a,flags,path,profile):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action',choices=['plan','build','check','run','all','report','audit'],nargs='?',default='all')
+    p.add_argument('action',choices=['plan','build','wo-check','check','run','all','report','audit'],nargs='?',default='all')
     p.add_argument('--soc',type=str.lower,choices=['auto','a2','a3'],default=os.getenv('SOC','auto'))
     p.add_argument('--base-image',default=os.getenv('BASE_IMAGE'))
     p.add_argument('--version',default=VERSION,help='vLLM-Ascend openEuler version (default 0.35)')
@@ -217,6 +238,11 @@ def main():
     p.add_argument('--diagnose',action='store_true',help='after timing, repeat greedy requests and measure graph stages')
     p.add_argument('--operators',action='store_true',help='after timing, capture and summarize separate rank-zero Level0 NPU traces')
     a=p.parse_args()
+    if a.action=='wo-check':
+        if a.suite or a.profiles or a.native_only or a.timeout < 1:
+            p.error('wo-check runs a standalone Wo probe with a positive timeout')
+        if a.soc=='auto':a.soc=detect()
+        return wo_check(a,choose_base(a.soc,a.base_image,a.version))
     if a.suite and (a.native_only or a.action in ('report','audit')):
         p.error('Use --suite only for plan, build, check, run or all with extensions enabled. Audit uses plan.json.')
     if a.action in ('report','audit'):

@@ -8,7 +8,11 @@ namespace {
 extern "C" void lx_wo8c_launch(void*,void*,void*,void*,uint32_t);
 extern "C" void lx_wo8d_launch(void*,void*,void*,void*,uint32_t);
 extern "C" void lx_wo8b_launch(void*,void*,void*,void*,uint32_t);
+extern "C" void lx_wo8e_launch(void*,void*,void*,void*,uint32_t);
+extern "C" void lx_wo8f_launch(void*,void*,void*,void*,uint32_t);
+extern "C" void lx_wo8g_launch(void*,void*,void*,void*,uint32_t);
 
+template<bool Small>
 at::Tensor project(const at::Tensor& input,const at::Tensor& packed,bool down, bool ordered) {
     TORCH_CHECK(!down || !ordered);
     TORCH_CHECK(input.dim()==2 && packed.dim()==1);
@@ -24,10 +28,18 @@ at::Tensor project(const at::Tensor& input,const at::Tensor& packed,bool down, b
     auto stream=c10_npu::getCurrentNPUStream().stream();
     void *x=input.data_ptr(),*b=packed.data_ptr(),*y=output.data_ptr();
     at_npu::native::OpCommand cmd;
-    cmd.Name(down ? "lxr_wo8b" : (ordered ? "lxr_wo8d" : "lxr_wo8c")).SetCustomHandler([=](){
-        if(down)lx_wo8b_launch(stream,x,b,y,t);
-        else if(ordered)lx_wo8d_launch(stream,x,b,y,t);
-        else lx_wo8c_launch(stream,x,b,y,t);
+    const char* label=Small ? (down ? "lxr_wo8f" : (ordered ? "lxr_wo8e" : "lxr_wo8g"))
+                            : (down ? "lxr_wo8b" : (ordered ? "lxr_wo8d" : "lxr_wo8c"));
+    cmd.Name(label).SetCustomHandler([=](){
+        if constexpr(Small) {
+            if(down) lx_wo8f_launch(stream,x,b,y,t);
+            else if(ordered) lx_wo8e_launch(stream,x,b,y,t);
+            else lx_wo8g_launch(stream,x,b,y,t);
+        } else {
+            if(down)lx_wo8b_launch(stream,x,b,y,t);
+            else if(ordered)lx_wo8d_launch(stream,x,b,y,t);
+            else lx_wo8c_launch(stream,x,b,y,t);
+        }
         return 0;
     });
     cmd.Run();
@@ -36,5 +48,7 @@ at::Tensor project(const at::Tensor& input,const at::Tensor& packed,bool down, b
 }
 TORCH_LIBRARY(lxr_wo8,m) {
     m.def("project(Tensor input, Tensor packed, bool down, bool ordered) -> Tensor");
-    m.impl("project",c10::DispatchKey::PrivateUse1,&project);
+    m.impl("project",c10::DispatchKey::PrivateUse1,&project<false>);
+    m.def("project20(Tensor input, Tensor packed, bool down, bool ordered) -> Tensor");
+    m.impl("project20",c10::DispatchKey::PrivateUse1,&project<true>);
 }

@@ -14,6 +14,10 @@ export VLLM_ASCEND_DIR=${VLLM_ASCEND_DIR:-/vllm-workspace/vllm-ascend/vllm_ascen
 source env/base.sh
 source moe/vendor.sh
 export PYTHONPATH="$PWD/runner:$PWD:$PWD/deploy/ascend:${PYTHONPATH:-}"
+if [[ $1 == wo-check ]]; then
+    TORCH_DEVICE_BACKEND_AUTOLOAD=0 bash qkv/build_wo8.sh
+    exec python3 -u qkv/check_wo8.py --mixed --allow-native --summary-only
+fi
 if [[ $1 == build ]]; then
     python3 -c 'import importlib.metadata as m; print({k:m.version(k) for k in ("torch","torch-npu","vllm","vllm-ascend")})'
     if [[ $2 == 1 ]]; then

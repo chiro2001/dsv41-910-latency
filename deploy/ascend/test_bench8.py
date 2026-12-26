@@ -20,6 +20,41 @@ import weights
 
 
 class HostTests(unittest.TestCase):
+    def test_wo_fallback(self):
+        layers = dict(layouts={'2/29':43}, a6=0, a5=3, b6=39, b5=3,
+                      paths=dict(a6={'native':40},a5={'e':3},b6={'native':1,'f':39},b5={'f':3}),
+                      rejected={'a6':43,'b6':1})
+        item = dict(rank=0,hooks=dict(wo8_layers=layers,wo_a=[5],wo_a_capture=[5],
+                                     wo_b=[5,6],wo_b_capture=[5,6]))
+        report.check_wo(item,report.ADD_EP,'graph')
+        for key,val in [('a6',{}), ('a6',{'f':40}), ('a5',{}), ('b6',{'f':39}),
+                        ('b6',{'native':2,'f':39}), ('a5',{'x':3})]:
+            with patch.dict(layers['paths'],{key:val}), self.assertRaises(ValueError):
+                report.check_wo(item,report.ADD_EP,'graph')
+        with patch.dict(layers,{'rejected':{}}), self.assertRaises(ValueError):
+            report.check_wo(item,report.ADD_EP,'graph')
+
+    def test_wo_probe(self):
+        args = ['host.py','wo-check','--devices','4','--soc','a2','--offline','--runtime','ascend']
+        with patch.object(sys,'argv',args), patch.object(host.subprocess,'run') as run:
+            with patch.dict(os.environ, {'MODEL_DIR':'/missing', 'BASE_IMAGE':'', 'IMAGE':'ignored'}):
+                host.main()
+        cmd = run.call_args.args[0]
+        self.assertIn('--network=none', cmd)
+        self.assertIn('--pull=never', cmd)
+        self.assertIn('ASCEND_VISIBLE_DEVICES=4', cmd)
+        self.assertIn(host.choose_base('a2', None, host.VERSION), cmd)
+        self.assertNotIn('missing', ' '.join(cmd))
+        self.assertNotIn('/weights', ' '.join(cmd))
+        self.assertTrue(cmd[-1].endswith('inside.sh wo-check'))
+        with patch.object(sys,'path',[str(host.ROOT/'runner'),*sys.path]):
+            from cores910 import topology
+        self.assertEqual(topology(20,40)['grid'],20)
+        self.assertEqual(topology(24,48)['grid'],24)
+        self.assertEqual(topology(24,48,{'cube_core_num':20,'vector_core_num':40})['grid'],20)
+        self.assertEqual(topology(24,48,{'cube_core_num':0,'vector_core_num':0})['grid'],24)
+        self.assertEqual(topology(20,40,{'cube_core_num':24,'vector_core_num':48})['grid'],20)
+
     def test_wkv_planner(self):
         with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[2] / 'runner'), *sys.path]):
             from wkv_layout import layout, stripe_shape
@@ -139,7 +174,7 @@ class HostTests(unittest.TestCase):
         self.assertIn('mhc/exact/fast/kernel.asc', names)
         self.assertIn('deploy/ascend/engine.py', names)
         self.assertIn('deploy/ascend/diagnostics.py', names)
-        for name in ('qkv/wo8_binding.cpp', 'qkv/build_wo8.sh', 'runner/wo910.py',
+        for name in ('qkv/wo8_binding.cpp', 'qkv/build_wo8.sh', 'runner/wo910.py','runner/cores910.py',
                      'attention/woa910.asc', 'probes/w4a8/wogen.py', 'qkv/check_wo8.py'):
             self.assertIn(name, names)
         self.assertNotIn('runner/bank910.py', names)

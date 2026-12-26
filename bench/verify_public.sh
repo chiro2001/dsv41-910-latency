@@ -30,6 +30,7 @@ python3 probes/w4a8/verify_rotation.py
 python3 probes/w4a8/verify_pair.py
 python3 probes/w4a8/verify_shared.py
 python3 probes/w4a8/verify_wo_worker.py
+python3 probes/w4a8/verify_wo_cann.py
 python3 probes/w4a8/verify_window.py
 python3 probes/w4a8/verify_long.py
 python3 probes/w4a8/verify_pad.py

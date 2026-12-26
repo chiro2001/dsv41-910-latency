@@ -5,15 +5,20 @@ from pathlib import Path
 
 import torch
 import torch_npu as n
+from cores910 import device_topology
 
 _seen_a, _captured_a = set(), set()
 _seen_b, _captured_b = set(), set()
 _layouts = Counter()
 _layers = {k: set() for k in ('a5', 'a6', 'b5', 'b6')}
+_paths = {k:{} for k in _layers}
+_rejected = Counter()
 
 
 def coverage():
-    return dict(layouts=dict(_layouts), **{k: len(v) for k, v in _layers.items()})
+    return dict(layouts=dict(_layouts), **{k:len(v) for k,v in _layers.items()},
+                paths={k:dict(Counter(v.values())) for k,v in _paths.items()},
+                rejected=dict(_rejected))
 
 
 @lru_cache(maxsize=1)
@@ -21,21 +26,63 @@ def initialize():
     torch.ops.load_library(str(Path(__file__).resolve().parents[1] / 'qkv/build/wo8.so'))
 
 
-def pack(weight, down, ordered=False):
+def order_for(groups):
+    g=torch.arange(groups,device='cpu')
+    direction=1-2*(g%2)
+    first=g//2-g%2 if groups==20 else g-2*(g%2)
+    return (first[:,None]+direction[:,None]*torch.arange(16,device='cpu'))%16
+
+
+@lru_cache(maxsize=16)
+def wo_order(device,t):
+    """Measure the installed ND path without touching checkpoint storage.
+
+    After cancellation of a large pair in tile i, the 1 in tile j
+    survives exactly when j follows i. Each group of 16 columns tests
+    all j. Probe T5 and T6 independently on the current worker.
+    """
+    from vllm_ascend.models.deepseek_v4.grouped_wo_a import grouped_wo_a_projection
+    x=torch.ones((t,1,4096),dtype=torch.bfloat16,device=device)
+    cols=torch.arange(1024,device='cpu')
+    rows=[]
+    for i in range(16):
+        w=torch.zeros(4096,1024,dtype=torch.bfloat16,device='cpu')
+        w[i*256]=2.**48
+        w[i*256+16]=-2.**48
+        w[(cols%16)*256+128,cols]=1.
+        y=grouped_wo_a_projection(x,w[None].to(device),None,1,False)
+        rows.append(y[0].view(64,16))
+    signature=torch.stack(rows,dim=1).cpu()
+    seq=torch.arange(16,device='cpu').expand(64,16)
+    legacy=seq.clone()
+    legacy[:60]=order_for(20).repeat_interleave(3,dim=0)
+    for name,order in [('e',order_for(16).repeat_interleave(4,dim=0)),('d',legacy),('seq',seq)]:
+        rank=order.argsort(dim=1)
+        if torch.equal(signature,(rank[:,:,None]<=rank[:,None,:]).to(signature.dtype)):
+            print('LX_WO8 ND reduction',t,name,flush=True)
+            return name
+    print('LX_WO8 unrecognized ND reduction, native Wo_A',t,flush=True)
+    return 'native'
+
+
+def pack(weight, down, ordered=False, small=False):
     k = 1024 if down else 4096
     w = n.npu_format_cast(weight, 2) if n.get_npu_format(weight) not in (0, 2) else weight
     w = (w.t() if down else w.squeeze(0)).contiguous()
     if ordered:
-        groups = torch.arange(20)
-        direction = 1 - 2 * (groups % 2)
-        first = groups // 2 - groups % 2
-        order = (first[:, None] + direction[:, None] * torch.arange(16)) % 16
+        if small:
+            idx=(order_for(16)+16*torch.arange(16,device='cpu')[:,None]).flatten().to(w.device)
+            main=w.view(16,16,16,16,64).permute(3,0,1,4,2).contiguous().view(256,-1)
+            return main.index_select(0,idx).flatten()
+        groups = torch.arange(20,device='cpu')
+        order = order_for(20)
         idx = (order + 16 * groups[:, None]).flatten().to(w.device)
         tiled = w[:, :960].view(16, 16, 16, 20, 48).permute(3, 0, 1, 4, 2)
         main = tiled.contiguous().view(320, -1).index_select(0, idx)
         tail = w[:, 960:].view(256, 16, 2, 32).permute(2, 0, 3, 1)
         return torch.cat((main.flatten(), tail.contiguous().flatten()))
     parts = [(0, 8, 224), (1792, 16, 208)] if down else [(0, 16, 48), (768, 8, 32)]
+    if small:parts=[(0,20,256)] if down else [(0,16,64)]
     return torch.cat([w[:, i:i+m*b].view(k//16, 16, m, b).permute(2, 0, 3, 1).contiguous().view(-1)
                       for i, m, b in parts])
 
@@ -46,16 +93,29 @@ def supported(x, w, shape):
             and n.get_npu_format(x) in (0, 2) and x.data_ptr() % 32 == 0)
 
 
-def check(proj, native, packed, shape, desc):
+def check(proj, native, packed, shape, desc, t):
     # Use a local generator. Never reset the engine's sampler RNG.
     gen = torch.Generator(device=packed.device).manual_seed(15907)
-    for t in (6, 5):
-        for _ in range(2):
-            x = torch.randn((t, *shape), generator=gen, device=packed.device).bfloat16()
-            ref, trial = native(x).cpu(), proj(x).cpu()
-            if (ref.dtype != trial.dtype or not torch.isfinite(ref).all()
-                    or not torch.equal(trial, ref)):
-                raise RuntimeError(f'LX_WO8 {desc} preflight mismatch at T={t}. Use fast-qb.')
+    for _ in range(2):
+        x = torch.randn((t, *shape), generator=gen, device=packed.device).bfloat16()
+        ref, trial = native(x).cpu(), proj(x).cpu()
+        if ref.dtype!=trial.dtype or ref.shape!=trial.shape or not torch.isfinite(ref).all():
+            raise RuntimeError(f'LX_WO8 invalid {desc} reference or output metadata at T={t}')
+        if not torch.equal(trial,ref):
+            print('LX_WO8 rejected',desc,t,'different elements',int((trial!=ref).sum()),flush=True)
+            return False
+    return True
+
+
+def measured_path(tag,side,t,owner):
+    if tag!='native':
+        (_seen_a if side=='a' else _seen_b).add(t)
+    if torch.npu.is_current_stream_capturing():
+        key=side+str(t)
+        _paths[key][id(owner)]=tag
+        if tag!='native':
+            (_captured_a if side=='a' else _captured_b).add(t)
+            _layers[key].add(id(owner))
 
 
 @torch.inference_mode()
@@ -77,37 +137,46 @@ def bind(a):
         return False
     initialize()
     old_a, old_b = impl._wo_a_bmm, lb.quant_method.apply
-    ordered = n.get_npu_format(wa) in (0, 2)
     layout = f'{int(n.get_npu_format(wa))}/{int(n.get_npu_format(wb))}'
-    pa, pb = pack(wa, False, ordered), pack(wb, True)
+    small = device_topology(wa.device.index)['grid'] == 20
+    tags={}
+    packed={}
+    def local(x,key):
+        tag=tags[key]
+        fn=torch.ops.lxr_wo8.project20 if tag in ('e','f','g') else torch.ops.lxr_wo8.project
+        if key[0]=='b':return fn(x,packed[tag],True,False)
+        return fn(x.view(-1,4096),packed[tag],False,tag in ('d','e')).unsqueeze(1)
 
-    def local_a(x):
-        return torch.ops.lxr_wo8.project(x.view(-1, 4096), pa, False, ordered).unsqueeze(1)
-
-    def local_b(x):
-        return torch.ops.lxr_wo8.project(x, pb, True, False)
-
-    check(local_a, old_a, pa, (1, 4096), 'Wo_A')
-    check(local_b, lambda x: old_b(lb, x, None), pb, (1024,), 'Wo_B')
+    for t in (6,5):
+        order=wo_order(wa.device,t) if n.get_npu_format(wa) in (0,2) else 'seq'
+        if order=='seq':order='g' if small else 'c'
+        for side,tag,wt,ref,shape in [('a',order,wa,old_a,(1,4096)),
+                                     ('b','f' if small or order=='e' else 'b',wb,
+                                      lambda x:old_b(lb,x,None),(1024,))]:
+            key=side+str(t)
+            tags[key]=tag
+            if tag!='native':
+                if tag not in packed:
+                    packed[tag]=pack(wt,side=='b',tag in ('d','e'),tag in ('e','f','g'))
+                if not check(lambda x:local(x,key),ref,packed[tag],shape,'Wo_'+side.upper(),t):
+                    tags[key]='native'
+            if tags[key]=='native':_rejected[key]+=1
+    packed={tag:p for tag,p in packed.items() if tag in tags.values()}
 
     def project_a(o_proj_input):
         x = o_proj_input
-        if not supported(x, pa, (1, 4096)):
+        if not supported(x, wa, (1, 4096)):
             return old_a(x)
-        _seen_a.add(x.size(0))
-        if torch.npu.is_current_stream_capturing():
-            _captured_a.add(x.size(0))
-            _layers['a' + str(x.size(0))].add(id(impl))
-        return local_a(x)
+        key='a'+str(x.size(0))
+        measured_path(tags[key],'a',x.size(0),impl)
+        return old_a(x) if tags[key]=='native' else local(x,key)
 
     def project_b(layer, x, bias=None, **kwargs):
-        if layer is not lb or bias is not None or kwargs or not supported(x, pb, (1024,)):
+        if layer is not lb or bias is not None or kwargs or not supported(x, wb, (1024,)):
             return old_b(layer, x, bias, **kwargs)
-        _seen_b.add(x.size(0))
-        if torch.npu.is_current_stream_capturing():
-            _captured_b.add(x.size(0))
-            _layers['b' + str(x.size(0))].add(id(impl))
-        return local_b(x)
+        key='b'+str(x.size(0))
+        measured_path(tags[key],'b',x.size(0),impl)
+        return old_b(layer,x,bias,**kwargs) if tags[key]=='native' else local(x,key)
 
     # Only replace the two local GEMMs. Leave TP collectives on the original caller.
     impl._wo_a_bmm = project_a
@@ -119,4 +188,4 @@ def bind(a):
 
 def bind_model(model):
     count = sum(bind(a) for a in model.modules())
-    print('LX_WO8 paired and checked', count, flush=True)
+    print('LX_WO8 paired and checked',count,'native fallback',dict(_rejected),flush=True)
