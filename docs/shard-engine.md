@@ -1,0 +1,94 @@
+# vLLM 0.35 的 TP8 和 TP8 + EP8 分片测试
+
+目标是比较八路尺寸下的完整引擎路径。A3 Ascend910_9382 上只启动 1 或 2 个物理 worker，各自保留一份八路分片。包含 V2 调度、图回放、词表投影、草稿、采样和下一步准备。生成结果只用于路径一致性检查，不能回答八卡真实权重的速度或精度。
+
+每组使用 1214 W4A8 配置、BS=1、40 层 T6、3 层 T5、DSpark K=5。输入长度 128、2048，输出 512，每个长度 3 次，温度 1，种子 77、78、79。合成接受判定的期望每轮产出为 4.661。预热 128 输入、64 输出、贪心。每次对相邻稳态 T6K5 的 `execute_model` 入口取差，去首尾各三步后合并 rank 0 的 311 或 310 个间隔。各组在独立进程下依次运行，微小均值差异需用交错复跑确认。
+
+| 分片布局和变更 | DIE | L128 平均 / P95 ms | L2048 平均 / P95 ms | L128 / L2048 折算 token/s |
+|---|---:|---:|---:|---:|
+| [EP8 原生](../probes/engine8/native1.jsonl) | 1 | 26.225 / 27.481 | 26.634 / 27.790 | 177.7 / 175.0 |
+| [EP8 原生](../probes/engine8/native2.jsonl) | 2 | 27.686 / 28.696 | 28.126 / 29.239 | 168.4 / 165.7 |
+| [EP8 + fast-qb](../probes/engine8/qb2.jsonl) | 2 | 23.558 / 24.551 | 23.984 / 25.137 | 197.9 / 194.3 |
+| [EP8 再换两组专家](../probes/engine8/stream2.jsonl) | 2 | 18.816 / 19.830 | 19.269 / 20.535 | 247.7 / 241.9 |
+| [EP8 再换 Wo](../probes/engine8/wostream2.jsonl) | 2 | **18.097 / 19.129** | **18.532 / 19.755** | 257.6 / 251.5 |
+| [纯 TP8 原生](../probes/engine8/tpnative1.jsonl) | 1 | 29.198 / 29.919 | 29.586 / 30.315 | 159.6 / 157.5 |
+| [纯 TP8 + fast-qb、Wo、主干与草稿 NZ](../probes/engine8/tpnz1.jsonl) | 1 | 17.066 / 17.377 | 17.436 / 17.693 | 273.1 / 267.3 |
+| [纯 TP8 原生](../probes/engine8/tpnative2.jsonl) | 2 | 31.298 / 31.912 | 31.669 / 32.209 | 148.9 / 147.2 |
+| [纯 TP8 + fast-qb、Wo、主干与草稿 NZ](../probes/engine8/tpnz2.jsonl) | 2 | 18.101 / 18.463 | 18.455 / 18.730 | 257.5 / 252.6 |
+| [纯 TP8 再加元数据、哈希、采样](../probes/engine8/tpmeta2.jsonl) | 2 | **16.772 / 17.012** | **17.083 / 17.273** | 277.9 / 272.9 |
+
+两种布局分别在相同 DIE 数内核对完整预热及 6 个输出序列的 SHA-256，各候选与对应原生组 7/7 相同。合成平均产出实测约 4.675、4.684，折算速度统一使用 `4661 / step_ms`。另一次 [EP8 + fast-qb 独立复测](../probes/engine8/qb2trace.jsonl) 为 23.470 / 23.931 ms。所有设备时间线均在各自正式计时结束后另外采集。图外的 CPU 提交与设备执行可能重叠。
+
+## 哪些计算相同
+
+- [分片逻辑](../probes/engine8/shard910.py)仅允许 `load_format=dummy`。服务配置起初使用实际 1 或 2 个进程，建组后分别设置 TP 和专家构造时的逻辑宽度，选择 AllGather 通信策略。实际进程组维持原大小。没有把同一份权重复用到 43 个层。核对每个 rank 的 86 个独立 W1/W2 数据地址、权重形状、EP 归属与图内归约次数。
+- EP8 中，主干每个 rank 保留 48 个、草稿 16 个完整路由专家，W2 K 为 2304。纯 TP8 中，主干、草稿保留全部 384、128 个专家，每个专家的中间通道为 288，W2 物理 K 补至 320。每个 rank 的稠密和共享专家均为 TP8 尺寸。Engram 与基准相同地使用 CPU 卸载，但只保留 8192 词桶配置。
+- 单 DIE 只保留本地部分和。双 DIE 使用真实 HCCL 两路求和，T6 和 T5 分别有 81 和 7 次 5120 维归约，包含嵌入。需要完整宽度的拼接操作重复已有分片。输出缺少其余 rank 的贡献，实际路由、传输和等待无法恢复。双减单的差额包括同步、计算、路由和 CPU 开销。
+- [双 DIE 43 层局部图](ep8-worker.md)单独使用固定路由和更激进的短上下文实验，只执行 86 次两路归约，省去引擎交接、Engram、词表和采样。该图的 12.857 ms 与 [TP8 单 DIE 局部图](tp8-nz-draft.md)的 8.869 ms 均不能替代上表。
+
+## 设备时间线
+
+每列均为独立 L128 输入、64 输出的 Level0 rank 0 时间线，含 14 个完整设备周期。按连续两次主干 L0 注意力的起点分段，前后跨步部分在周期内各出现一次。下列起点间隔含可见间隙。主干行仅计 40 层，草稿另计。查看完整算子列表可用下文的 `--out`。
+
+| 阶段，ms | [EP8 + QB](../probes/engine8/qb2tracekernels.csv) | [EP8 + QB、专家、Wo](../probes/engine8/wostream2kernels.csv) | [TP8 + QB、Wo、NZ](../probes/engine8/tpnz2kernels.csv) | [TP8 再加辅助算子](../probes/engine8/tpmeta2kernels.csv) |
+|---|---:|---:|---:|---:|
+| mHC | 1.777 | 1.562 | 1.597 | 1.602 |
+| QKV与Q_B | 1.655 | 1.648 | 1.646 | 1.651 |
+| 索引与压缩KV | 1.259 | 1.246 | 1.302 | 1.090 |
+| SMLA | 1.164 | 1.094 | 1.166 | 1.142 |
+| 逆旋转与Wo | 1.753 | 1.131 | 1.122 | 1.133 |
+| 注意力归约 | 0.392 | 0.476 | 0.404 | 0.430 |
+| 门控与Top-K | 0.790 | 0.795 | 0.802 | 0.790 |
+| 路由和共享专家 | 9.098 | 4.890 | 4.965 | 4.976 |
+| FFN归约 | 0.517 | 0.521 | 0.336 | 0.319 |
+| Engram边界 | 0.605 | 0.602 | 0.607 | 0.605 |
+| 目标层尾至投影 | 0.243 | 0.243 | 0.245 | 0.248 |
+| 目标词表收集 | 0.068 | 0.062 | 0.062 | 0.063 |
+| 验证 | 0.216 | 0.207 | 0.207 | 0.148 |
+| 草稿输入 | 0.529 | 0.540 | 0.539 | 0.377 |
+| 草稿三层 | 1.259 | 0.905 | 0.924 | 0.916 |
+| 草稿层尾至投影 | 0.208 | 0.209 | 0.208 | 0.211 |
+| 草稿词表收集 | 0.064 | 0.064 | 0.072 | 0.067 |
+| 草稿采样 | 0.697 | 0.704 | 0.705 | 0.407 |
+| 下轮准备 | 1.201 | 1.196 | 1.214 | 0.451 |
+| 合计 | 23.493 | 18.095 | 18.123 | 16.624 |
+
+辅助算子由 [meta910](../runner/meta910.py) 把原生 SMLA、QLI 和 QSLI 元数据做成长度查表，[engram910](../runner/engram910.py) 计算两层哈希，[scan910](../runner/scan910.py) 优化 1024 元素的保护性前缀和。TP8 两路额外 PyTorch 分配约 0.219 GiB/rank。单独的校验运行启用每次 eager 调用的元数据和哈希核对，有 CPU 同步，未计入性能对比。正式设备 trace 每周期有 10 次计划查表、1 次 Engram 哈希、5 次草稿采样和 1 次目标采样收尾。
+
+对照 [Yuan 的 Track F 分组](https://github.com/linfeng-yuan/vllm-ascend/blob/bfbb08575e75e717da179ca889144da49bbbb918/vllm_ascend/models/deepseek_v41/low_latency/fused_layer.py#L430-L535)与[设备报告](https://github.com/linfeng-yuan/ascend-dsv41-kernels/blob/208b2fce96e35efc4bd0bccdf56547b6b6b9607a/docs/ASCENDC_AOT.md#L236-L277)，先按算子位置分别取设备时长中位数，再求和。仅在序列相同且识别到阶段边界时做此映射。下表没有加入前表中的空隙，求和也不保证等于设备周期。
+
+| 设备执行时间，ms | EP8 + QB | EP8 + QB、专家、Wo | TP8 + QB、Wo、NZ | TP8 再加辅助算子 | Yuan AOT 自测 |
+|---|---:|---:|---:|---:|---:|
+| 8 个主干组和 1 个草稿组的近似范围 | 15.671 | 10.824 | 11.129 | 11.122 | 2.909 |
+| 层尾到词表投影，两次 | 0.409 | 0.410 | 0.412 | 0.418 | 0.097 |
+| 其余 | 5.689 | 5.448 | 5.576 | 4.075 | 0.588 |
+| 合计 | 21.769 | 16.681 | 17.116 | 15.615 | **3.595** |
+| 设备记录条数 | 1766 | 1508 | 1508 | 1507 | 49 |
+
+按逻辑层号，从主干 2、8、14、20、24、28、32、36 的注意力起点到下一组 QKV 前，13 和 39 到 HcPost 前，另加草稿首个 QKV 到末层 HcPost 前。组首前处理、主干 0 和 1、Engram、验证、采样等均有部分留在组外。两次词表区间从 HcPost 到投影完成。边界为近似映射。Yuan 使用 8×950DT、MXFP8/FP4、专用多层核、真实拒绝判定，按 Markov 切窗。硬件、分片数、算法、负载和统计窗口均有差异，不能据此估计单个算子的硬件倍率。
+
+## 复跑与复核
+
+在 [A3 环境](reproduce.md)中准备清单中的 1214 元数据后，按实际分配设置 `DIES`。以下在仓库根目录执行。一次只启动一组。每次在 `probes/engine8/test.XXXXXX` 下单独输出，失败时查 `log`。
+
+```bash
+source env/base.sh
+source moe/vendor.sh
+(cd conf/1214 && sha256sum -c ../../env/1214.sha256)
+python3 runner/reduce.py --source conf/1214 --output models/e384 --experts 384 --draft-experts 128
+bash deploy/ascend/inside.sh build 1 1 1 1
+DIES=0 bash probes/engine8/replay.sh --profile native-ep
+DIES=0,1 bash probes/engine8/replay.sh --profile native
+DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-stream-ep
+DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-nz-draft
+DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-nz-draft --extras meta910,engram910,scan910
+```
+
+CPU 复核与导出单算子 CSV 无需 NPU。
+
+```bash
+python3 probes/engine8/verify.py
+python3 probes/engine8/stages.py probes/engine8/*kernels.csv --out output/operators
+```
+
+本轮使用已展开环境及分组独立编译的库，纯 TP8 固定 `--w2-k 320`。采集标记为相对设备时间，不含主机绝对时间。只对这一版本的设备轨迹验证了阶段解析，其他内核选择可能改变边界。八路完整测试另见[八卡指南](agent-bench8.md)。

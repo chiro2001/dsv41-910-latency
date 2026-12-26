@@ -4,10 +4,12 @@
 
 本项目研究如何降低昇腾 910 A3 上 DeepSeek V4.1 Flash 的单请求解码时延。目标配置为八卡 TP8、BS=1、DSpark K=5。仓库包含 Ascend C 算子、vLLM-Ascend worker 插件、路由回放和可离线复核的测量数据。
 
-**当前进度**　TP2 已跑通裁剪模型的引擎测试。TP8 已验证单个 rank 的本地计算。公开数据仅覆盖裁剪引擎与局部回放。
+**当前进度**　TP2 已跑通裁剪模型的引擎测试。TP8 和 EP8 已在 1、2 个物理分片上跑通完整引擎路径，使用裁剪配置与 dummy 权重。公开数据仅覆盖裁剪引擎与局部回放。
 
 | 实验范围 | 度量结果 | 如何解读 |
 |---|---:|---|
+| [A3 双 DIE，TP8 尺寸引擎](docs/shard-engine.md)，128 输入，512 输出 | **31.298 → 18.101 → 16.772 ms/step** | 纯 TP8 两个分片，先换投影、mHC 与 NZ 专家，再换元数据、哈希、采样，含真实两路通信 |
+| [A3 双 DIE，EP8 尺寸引擎](docs/shard-engine.md)，同负载 | **27.686 → 23.558 → 18.816 → 18.097 ms/step** | 原生、fast-qb、再换 EP8 专家、再换 Wo。其余六个 rank 不参与 |
 | [A3 TP2 引擎](docs/engine.md)，128 输入，1280 输出 | **40.103 → 26.568 ms/step** | 同配置减少 33.75%，实测 decode 116.33 → 175.47 token/s。采用 dummy 权重与合成接受判定 |
 | [EP8 最忙分组回放](docs/ep8-worker.md)，43 层单分片 | **17.066 → 13.389 ms** | 同轮只替换主干和草稿路由专家，192 对均更快。无真实通信，已提供 AllGather 下的八路测试组 |
 | [ModelSlim NZ 草稿](docs/tp8-nz-draft.md)，43 层 TP8 单分片 | **10.941 → 10.563 ms** | 只替换草稿路由专家。用短前缀注意力及主干共享加法融合后为 8.869 ms |
@@ -22,7 +24,7 @@
 - 专家计算包括 [Top-K 顺序执行](docs/tp8-flat.md)、[门控复用](docs/tp8-gate.md)、[W1 片上复用](docs/tp8-resident.md)、[W2 预排布](docs/tp8-down.md)、[双量化与共享专家](docs/tp8-shared.md)。
 - 早期对照包括 [INT4 权重排布与 EP](docs/tp8-fusion.md)、[PTODSL 混合编译](docs/pto-mix.md)、[576 列投影](docs/tp8-projection.md)和 [PTO S4 点积](docs/pto-s4.md)。
 
-每轮 4.661 token 是 TP2 引擎对照中给定的合成期望。单分片和两 rank 回放不产出 token，不用于换算八卡 TPS。全部引擎请求都用程序生成的输入，测试不涉及线上用户请求。
+每轮 4.661 token 是裁剪引擎对照中给定的合成期望。单分片和两 rank 回放不产出 token，不用于换算八卡 TPS。全部引擎请求都用程序生成的输入，测试不涉及线上用户请求。
 
 ## A2 / A3 单机八路真实权重测试
 

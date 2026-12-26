@@ -1,0 +1,125 @@
+"""Measure V2 scheduling and graph replay on one or two *partial* TP8 workers."""
+import argparse
+import json
+import os
+from pathlib import Path
+from statistics import mean
+
+
+def emit(**data):
+    print('SHARD_RESULT '+json.dumps(data,allow_nan=False,separators=(',',':')),flush=True)
+
+
+def steps(item):
+    rows=item['rows']
+    def steady(r):
+        return (r['t'],r['k'],r['new'])==(6,5,0)
+    ok=[i for i in range(len(rows)-1) if steady(rows[i]) and steady(rows[i+1])]
+    assert all(rows[i]['target_graph']==6 and rows[i]['draft_graph']==5 for i in ok)
+    ms=[(rows[i+1]['ns']-rows[i]['ns'])/1e6 for i in ok[3:-3]]
+    assert ms and min(ms)>0
+    return ms
+
+
+def launch(a):
+    import engine
+    from diagnostics import _spans
+    from report import check_hooks
+    from vllm import LLM, SamplingParams
+    for key in list(os.environ):
+        if key.startswith('LX_'):
+            del os.environ[key]
+    os.environ.update(LX_PATCH='shard910',LX_SHARD8='1',DSV41_REAL_BENCH='1')
+    if not a.profile.endswith('-ep'):
+        os.environ['LX_SHARD_LAYOUT']='tp'
+        if a.w2_k==320:
+            os.environ['LX_TP8_W2_PAD']='1'
+        if 'nz' in a.profile:
+            os.environ['LX_NZ8']='1'
+        if a.profile.endswith('-draft'):
+            os.environ['LX_NZ5']='1'
+    if a.profile.startswith('fast'):
+        os.environ.update(LX_PATCH='shard910,'+engine.PATCHES,LX_QKV_SPLIT='asc',LX_QKV_MODE='4',LX_QB_ROPE='9')
+    if a.profile.startswith('fast-qb-wo'):
+        os.environ['LX_WO8']='1'
+    if '-stream-' in a.profile:
+        os.environ['LX_STREAM_EP']='1'
+    if a.extras:
+        valid={'meta910','engram910','scan910','dynamic910'}
+        if not set(a.extras.split(',')) <= valid:
+            raise ValueError('Unsupported extra patch')
+        os.environ['LX_PATCH']+=','+a.extras
+        os.environ['LX_QSLI_TABLE']='1'
+        if a.validate_aux:
+            os.environ.update(LX_META_TEST='1',LX_ENGRAM_CHECK='1')
+    n=a.physical
+    model=a.model.resolve()
+    cfg=json.loads((model/'config.json').read_text())['text_config']
+    assert cfg['engram_vocab_size']==8192 and cfg['num_hidden_layers']==40
+    opts=engine.llm_options(argparse.Namespace(profile=a.profile,context=8192,memory=.91,
+                                              trust_remote_code=False,draft='graph'))
+    opts.update(model=str(model),worker_extension_cls='shard910.ShardTiming',
+                tensor_parallel_size=n,load_format='dummy',kv_cache_memory_bytes=1024*1024**2)
+    if n==1:
+        opts.pop('distributed_executor_backend')
+    opts['engram_config']['cpu_offload']=not a.device_engram
+    opts['speculative_config'].update(rejection_sample_method='synthetic',synthetic_acceptance_length=4.661)
+    llm=LLM(**opts)
+    inspection=sorted(llm.collective_rpc('lx_install',args=(False,)),key=lambda x:x['rank'])
+    shards=sorted(llm.collective_rpc('lx_shard'),key=lambda x:x['rank'])
+    assert [s['rank'] for s in inspection]==[s['rank'] for s in shards]==list(range(n))
+    emit(kind='config',logical=8,physical=n,profile=a.profile,engram_cpu=not a.device_engram,
+         load='dummy',extras=a.extras,validate_aux=a.validate_aux,engram_vocab_size=cfg['engram_vocab_size'],synthetic=4.661,
+         memory_gib=[s['memory']/2**30 for s in inspection],shards=shards)
+    tok=llm.get_tokenizer()
+    warm=engine.generate(llm,SamplingParams,engine.prompt(tok,128),64,0.,77)
+    emit(kind='warm',output=warm['output_sha256'])
+    for length in [128,2048]:
+        ids=engine.prompt(tok,length)
+        for k in range(a.repeat):
+            r=engine.generate(llm,SamplingParams,ids,a.tokens,1.,77+k)
+            details=sorted(r['details'],key=lambda x:x['rank'])
+            assert [s['rank'] for s in details]==list(range(n))
+            for item in details:
+                check_hooks(item,a.profile)
+                assert not item['events'] and not item['checks']
+            values=[steps(s) for s in details]
+            assert all(len(ts)==len(values[0]) for ts in values)
+            emit(kind='timing',prompt=length,tokens=a.tokens,seed=77+k,ms=values,
+                 upper=[row.get('graph_limit',0) for row in details[0]['rows']] if 'dynamic910' in a.extras else [],
+                 output=r['output_sha256'],counters=r['counters'],decode_s=r['decode_s'],
+                 hooks=[s['hooks'] for s in details] if not k else [])
+            print('SHARD8 step',length,k,len(values[0]),list(map(mean,values)),flush=True)
+        llm.collective_rpc('lx_fetch',args=('events',))
+        r=engine.generate(llm,SamplingParams,ids,96,1.,77)
+        parts=[]
+        for item in sorted(r['details'],key=lambda x:x['rank']):
+            intervals=_spans(item,'graph')
+            assert len(intervals)==len(steps(item))
+            parts.append(intervals)
+            print('SHARD8 events',length,item['rank'],len(intervals),[round(mean(row),5) for row in zip(*intervals)],flush=True)
+        emit(kind='diagnostic',prompt=length,parts=parts)
+    if a.profdir:
+        # Separate request after all wall-time samples and event diagnostics.
+        ids=engine.prompt(tok,128)
+        llm.collective_rpc('lx_profile0',args=(str(a.profdir.resolve()),))
+        try:
+            engine.generate(llm,SamplingParams,ids,64,1.,77)
+        finally:
+            llm.collective_rpc('lx_profile0',args=('',))
+
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser()
+    p.add_argument('physical',type=int,choices=(1,2))
+    p.add_argument('--model',type=Path,default=Path('models/e384'))
+    p.add_argument('--tokens',type=int,default=512)
+    p.add_argument('--repeat',type=int,default=3)
+    p.add_argument('--device-engram',action='store_true')
+    p.add_argument('--validate-aux',action='store_true',help='run eager host comparisons, invalidates timings')
+    p.add_argument('--extras',default='',help='comma-separated extra experiments')
+    p.add_argument('--profdir',type=Path,help='optional Level0 capture for rank 0 only')
+    p.add_argument('--w2-k',type=int,choices=(288,320),default=320)
+    p.add_argument('--profile',choices=['native-ep','fast-qb-ep','fast-qb-stream-ep','fast-qb-wo-stream-ep',
+                                        'native','nz','nz-draft','fast-qb-wo','fast-qb-wo-nz-draft'],default='native-ep')
+    launch(p.parse_args())
