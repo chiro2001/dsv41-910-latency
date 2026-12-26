@@ -31,6 +31,11 @@ extern "C" void nz8_act(void*,Ptr,Ptr,Ptr,Ptr,Ptr,Ptr);
 extern "C" void nz8_down(void*,Ptr,Ptr,Ptr,Ptr,Ptr,int);
 extern "C" void tokdown(void*,Ptr,Ptr,Ptr,Ptr,Ptr,int);
 extern "C" void nz8_sum(void*,Ptr,Ptr,Ptr,Ptr,Ptr,Ptr);
+#ifdef LX_CORE20
+static_assert(Tokens == 6 && Experts == 384);
+extern "C" void nz_tri(void*,Ptr,Ptr,Ptr,Ptr,Ptr,int);
+extern "C" void tri_down(void*,Ptr,Ptr,Ptr,Ptr,Ptr,int);
+#endif
 
 Ptr ptr(const Tensor& x) { return static_cast<Ptr>(x.data_ptr()); }
 
@@ -83,7 +88,9 @@ std::tuple<Tensor,Tensor> up(const Tensor& x,const Tensor& ids,const Tensor& w,
     at_npu::native::OpCommand cmd;
     cmd.Name(LX_NAME "up").SetCustomHandler([=](){
         if(!ready) nz8_quant(stream,i,a,z,qmode);
-#ifdef LX_SHARD_RESIDENT
+#if defined(LX_CORE20)
+        nz_tri(stream,a,tags,weight,scales,r,32);
+#elif defined(LX_SHARD_RESIDENT)
         nz_resident(stream,a,tags,weight,scales,r,12);
 #else
         nz8_up(stream,a,tags,weight,scales,r,mode);
@@ -99,6 +106,9 @@ Tensor down(const Tensor& mid,const Tensor& ids,const Tensor& w,const Tensor& sc
     TORCH_CHECK(w.dim()==3 && w.size(0)==Experts && w.size(2)==640);
     auto k=w.size(1);
     TORCH_CHECK((k==288 || k==320) && mode>=0 && mode<16);
+#ifdef LX_CORE20
+    TORCH_CHECK(k==320 && mode==3, "20-core W2 requires the T6 K320 worker");
+#endif
     auto x=arg(mid,mid,at::kChar,Slots*320), tags=arg(mid,ids,at::kInt,Slots);
     auto weight=arg(mid,w,at::kInt,Experts*k*640), scales=arg(mid,sc,at::kLong,Experts*5120);
     auto out=at::empty({2*Slots,5120},mid.options().dtype(at::kHalf));
@@ -106,8 +116,12 @@ Tensor down(const Tensor& mid,const Tensor& ids,const Tensor& w,const Tensor& sc
     auto stream=c10_npu::getCurrentNPUStream().stream();
     at_npu::native::OpCommand cmd;
     cmd.Name(LX_NAME "down").SetCustomHandler([=](){
+#ifdef LX_CORE20
+        tri_down(stream,x,tags,weight,scales,y,10);
+#else
         if(k==288)nz8_down(stream,x,tags,weight,scales,y,mode);
         else tokdown(stream,x,tags,weight,scales,y,mode);
+#endif
         return 0;
     });
     cmd.Run();

@@ -266,6 +266,12 @@ def trace(rank, fast, count, graph):
         hooks['boundary910'].update(piece=39)
         hooks['paged910'].update(gathers=8,reused=30)
         hooks['reuse']=dict(c2_rope=[6],bias_steps=list(range(5)),w1_mode=12)
+    if os.getenv('LX_KERNEL_CORES'):
+        with patch.object(sys,'path',[str(host.ROOT/'runner'),*sys.path]):
+            from cores910 import topology, expert_plan
+        plan = expert_plan(topology(20,40), os.environ['LX_KERNEL_CORES'])
+        hooks['expert_grid'] = plan
+        hooks['reuse']['w1_mode'] = plan['w1_mode']
     hooks['stream_ep'] = stream_stats(rank, graph)
     if os.getenv('LX_AUX')=='1':
         hooks['aux']=dict(lookups=['qli6','qsli6','smla5','smla6'],ngram=True,
@@ -348,6 +354,7 @@ class FlowTests(unittest.TestCase):
             self.assertIn('inspect', cmd)
             labels = {'io.dsv41.reuse':reuse_label,'io.dsv41.shared-add':add_label,'io.dsv41.inverse':inverse_label,'io.dsv41.sparse':sparse_label,'io.dsv41.paged':paged_label,'io.dsv41.dual':dual_label,'io.dsv41.boundary':boundary_label,'io.dsv41.wkv': wkv_label, 'io.dsv41.share8': share_label, 'io.dsv41.aux': aux_label, 'io.dsv41.operators': operators_label, 'io.dsv41.diagnose': diagnose_label, 'io.dsv41.stream-ep': stream_label, 'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
                       'org.opencontainers.image.revision': 'test'}
+            labels['io.dsv41.core'] = '1'
             return json.dumps([dict(Id='sha256:test', Config=dict(Labels=labels))])
 
         def docker_start(cmd, **kw):
@@ -392,7 +399,8 @@ class FlowTests(unittest.TestCase):
         self.assertIn('BOUNDARY='+str(int(any(p in report.BOUNDARY_PROFILES for p in selected))),build)
         self.assertIn('PAGED='+str(int(any(p in report.PAGED_PROFILES for p in selected))),build)
         self.assertIn('DUAL='+str(int(any(p in report.DUAL_PROFILES for p in selected))),build)
-        self.assertIn('REUSE='+str(int(report.REUSE_DQ in selected)),build)
+        self.assertIn('REUSE='+str(int(any(k in report.REUSE_PROFILES for k in selected))),build)
+        self.assertIn('CORE='+str(int(report.CORE_DQ in selected)),build)
         stream_ep = any(p in report.STREAM_PROFILES for p in selected)
         self.assertIn('STREAM_EP='+str(int(stream_ep)), build)
         if nz or stream_ep:
@@ -764,8 +772,8 @@ class FlowTests(unittest.TestCase):
             self.assertTrue(result['comparisons'][name]['greedy_match'])
             done=json.loads((self.root/name/'done.json').read_text())
             patches=done['patches'].removesuffix(',bias910,c2meta910')
-            self.assertEqual(done['patches']!=patches,name==report.REUSE_DQ)
-            self.assertEqual(done['reuse'],name==report.REUSE_DQ)
+            self.assertEqual(done['patches']!=patches,name in report.REUSE_PROFILES)
+            self.assertEqual(done['reuse'],name in report.REUSE_PROFILES)
             self.assertEqual(patches.removesuffix(',paged910').endswith(',engram_tp8,boundary910'),name in report.WKV_PROFILES)
             self.assertEqual(done['boundary'],'both')
             req=json.loads((self.root/name/'requests.jsonl').read_text().splitlines()[0])
@@ -786,7 +794,8 @@ class FlowTests(unittest.TestCase):
                       report.SPARSE_DQ:report.DUAL_TP,report.INVERSE_TP:report.SPARSE_TP,
                       report.INVERSE_DQ:report.SPARSE_DQ,report.INVERSE_EP:report.SPARSE_EP,
                       report.ADD_TP:report.INVERSE_TP,report.ADD_DQ:report.INVERSE_DQ,
-                      report.ADD_EP:report.INVERSE_EP,report.REUSE_DQ:report.ADD_DQ}[name]
+                      report.ADD_EP:report.INVERSE_EP,report.REUSE_DQ:report.ADD_DQ,
+                      report.CORE_DQ:report.REUSE_DQ}[name]
                 self.assertTrue(result['comparisons'][name+'_vs_'+base]['greedy_match'])
                 for field in ('sparse_c1','sparse_c2','sparse_checked'):
                     bad=deepcopy(req)
@@ -843,6 +852,30 @@ class FlowTests(unittest.TestCase):
             self.launch('--profiles',report.INVERSE_EP,inverse_label='0')
         with self.assertRaisesRegex(ValueError,'dual quantization'):
             self.launch('--profiles',report.INVERSE_DQ,dual_label='0')
+    def test_core_grid(self):
+        self.launch('--suite','core',w2_k=320)
+        name=report.CORE_DQ
+        result=json.loads((self.root/'summary.json').read_text())
+        self.assertTrue(result['comparisons'][name+'_vs_'+report.REUSE_DQ]['greedy_match'])
+        self.assertEqual([r['grid'] for r in result['expert_grids'][name]], [20]*8)
+        req=json.loads((self.root/name/'requests.jsonl').read_text().splitlines()[0])
+        for key,value in [('w1_blocks',24),('w2_blocks',24),('w1_mode',12),('w2_mode',3),
+                          ('request','24'),('grid',24),('physical',[19,40]),('effective',[24,48])]:
+            bad=deepcopy(req)
+            bad['details'][4]['hooks']['expert_grid'][key]=value
+            with self.assertRaisesRegex(ValueError,'expert grid'):
+                report.measure(bad,name,'graph')
+        with TemporaryDirectory() as d:
+            files=host.context(Path(d),nz8=True,share8=True,boundary=True,paged=True,dual=True,reuse=True,core=True)
+            self.assertIn('probes/w4a8/core20gen.py',files)
+            self.assertIn('probes/w4a8/core20build.sh',files)
+        self.assertEqual(host.suite_profiles('core',288),['native','fast-qb',report.ADD_TP])
+
+    def test_core_override(self):
+        self.launch('--profiles',report.CORE_DQ,'--kernel-cores','24',w2_k=320)
+        result=json.loads((self.root/'summary.json').read_text())
+        self.assertEqual([r['grid'] for r in result['expert_grids'][report.CORE_DQ]], [24]*8)
+
     def test_reuse_guards(self):
         self.launch('--profiles',report.REUSE_DQ,w2_k=320)
         req=json.loads((self.root/report.REUSE_DQ/'requests.jsonl').read_text().splitlines()[0])

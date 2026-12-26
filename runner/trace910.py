@@ -147,6 +147,8 @@ def fetch(worker, next_diag=False):
             out['hooks']['reuse']=dict(bias_steps=sys.modules['bias910'].captured_steps(),
                                       c2_rope=sys.modules['c2meta910'].coverage(),
                                       w1_mode=sys.modules['nz8910']._resident_mode)
+            if sys.modules['nz8910']._core_plan is not None:
+                out['hooks']['expert_grid'] = sys.modules['nz8910']._core_plan.copy()
         if os.getenv('LX_AUX')=='1':
             out['hooks']['aux']=dict(
                 lookups=sorted(sys.modules['meta910']._lookups),

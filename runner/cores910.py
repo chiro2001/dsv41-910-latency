@@ -20,3 +20,15 @@ def device_topology(index):
     props = torch.npu.get_device_properties(index)
     get_limit = getattr(torch.npu, 'get_device_limit', None)
     return topology(props.cube_core_num, props.vector_core_num, get_limit(index) if get_limit else None)
+
+
+def expert_plan(resources, request='auto'):
+    """Choose only the T6 W1 and K320 W2 grid. Never change CANN limits."""
+    if request not in ('auto','20','24'):
+        raise ValueError('Expected auto, 20 or 24 for the expert grid')
+    grid = resources['grid'] if request == 'auto' else int(request)
+    if grid == 20:
+        kernels = dict(w1_blocks=18, w1_mode=32, w2_blocks=20, w2_mode=10)
+    else:
+        kernels = dict(w1_blocks=24, w1_mode=12, w2_blocks=24, w2_mode=3)
+    return {**resources, 'request':request, 'grid':grid, **kernels}

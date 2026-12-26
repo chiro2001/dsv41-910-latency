@@ -200,6 +200,24 @@ OUT="$PWD/runs/stream-ep-$(date +%Y%m%d-%H%M%S)"
 - 新组的 `done.json` 必须同时有 `nz8=true` 和 `nz5=true`。除主干检查外，在 8 个 rank 核对 `inspection.json` 的 `nz5.validated=3`。在每次请求的 `details[].hooks.nz5` 中核对 `validated=3`、`t5=3`，`widths` 与主干一致。草稿图开启时还需 `captured=3`。缺层时保留日志，不将回退结果报告为加速。
 - 对照 `comparisons.nz-draft_vs_nz` 或 `comparisons.fast-qb-wo-nz-draft_vs_fast-qb-wo-nz` 隔离草稿的变化，并与同轮 `native` 核对贪心摘要。只有组名带 `aux` 时启用分档图。
 
+### TP8 按核数选专家排布
+
+先用本机 0.35 openEuler 基础镜像运行 `wo-check`。下面的命令会重新编译镜像，本地有基础镜像时用 `--offline`。允许使用预先设置的 `SOC=a2` 或 `SOC=a3`，也可自动识别。
+
+```bash
+OUT="runs/core-$(git rev-parse --short HEAD)-$(date +%Y%m%d-%H%M%S)"
+args=(--version 0.35 --offline --suite core --kernel-cores auto
+      --lengths 128,2048 --tokens 512 --repeat 3 --seed 77 --diagnose --operators)
+./bench8.sh plan "${args[@]}"
+./bench8.sh all "${args[@]}" --output "$OUT"
+./bench8.sh audit --output "$OUT"
+```
+
+1. `check/done.json` 的 `tp8_w2_k=320` 时，依次跑 `native,fast-qb,fast-qb-wo-reuse-dq,fast-qb-wo-core-dq`。K=288 时，自动改用 `native,fast-qb,fast-qb-wo-add`。后者未启用新分块。已有 W2 预检结果且卡时紧张，可将 `--suite core` 改为 `--profiles native,fast-qb,fast-qb-wo-core-dq`，仅测 K320 的三组。
+2. 旧组 `fast-qb-wo-reuse-dq` 固定采用 W1 与 W2 各 24 块。新组 `fast-qb-wo-core-dq` 在 20 核配置下分别使用 18、20 块，在 24 核配置下复用旧组。24 核上两组相同，可作为重启波动对照。`--kernel-cores 20` 或 `24` 仅强制新组主干两个专家矩阵的分块，不改变设备资源限制或其他算子的选型。
+3. 回传 `summary.json` 中 `expert_grids` 的每个 rank、`wo_native_fallback`、`wo_paths`、短贪心和重复贪心、P95、接受长度和固定 4.661 吞吐。20 核配置下 `w1_mode=32,w2_mode=10`，24 核配置下 `w1_mode=12,w2_mode=3`。若快组回退，记录哪些投影受影响。开启 `--diagnose` 后，任一组长短贪心重放不稳定都不能报告已验证的加速。
+4. 关注 `summary.operators.md` 的路由 W1、W2、主干专家与共享专家的完整区间、归约、草稿输入与采样。单算子总时长包含并行工作，不能直接加到设备周期上。按[测量范围](core-grid.md)区分 24 核上测试 20 块的结果和物理 20 核实测。
+
 ### TP8 复用测试
 
 这组需 8 个逻辑设备、W4A8 每通道 1214 配置、T6 主干、T5 图草稿和 TP8 非 EP。使用第 2 节的 v0.35 openEuler 镜像与已设置的 `MODEL_DIR`、`DEVICES`。脚本按设备自动选择 A2 / A3，也可以传入 `--soc a2` 或 `--soc a3`。沿用已有 `--suite` 的选组规则，**只有显式传入新组名才会构建和运行复用路径**。

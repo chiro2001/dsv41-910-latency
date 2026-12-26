@@ -46,6 +46,8 @@ MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1214-w4a8-Ascend ./bench8.sh
 
 ### 给八卡验证 Agent 的增量测试清单
 
+910B 和 910C 可先用 [Wo 单设备探针](docs/agent-bench8.md#单设备快速排查-wo-投影)核对 BF16 累加顺序。要比较 TP8 的 20 核和 24 核专家排布，在设置好模型和设备后运行 `./bench8.sh --version 0.35 --offline --suite core --diagnose --operators`。该套件按每个 rank 可用的 Cube、Vector 数量选核。参见[验证方法](docs/agent-bench8.md#tp8-按核数选专家排布)和[裁剪实测](docs/core-grid.md)。
+
 已确认 TP8 的 W2 物理 K=320 时，优先按[最新增量测试](docs/agent-bench8.md#tp8-复用测试)跑 `native,fast-qb,fast-qb-wo-add-dq,fast-qb-wo-reuse-dq`。最后一组增加 W1、草稿采样、C2、mHC 和跨层 KV 复用。[单分片与双分片实验](docs/tp8-reuse.md)仅用于选候选，真实权重和八路通信仍需实测。
 
 **循环测试建议**　已设置 `MODEL_DIR`、`DEVICES` 且有本地基础镜像时，运行 `./bench8.sh --offline --version 0.35 --suite both --diagnose --operators`。共六组，每种布局各保留原生、fast-qb 和当前完整候选。只测三组时选 `--suite ep8` 或 `--suite tp8`。当前完整候选、W2 探针选组和失败回退说明见[增量验证](docs/agent-bench8.md#增量验证)。用明确的 `--profiles` 可以固定历史组合。

@@ -29,9 +29,11 @@ ADD_TP = 'fast-qb-wo-add'
 ADD_EP = ADD_TP + '-ep'
 ADD_DQ = ADD_TP + '-dq'
 REUSE_DQ = 'fast-qb-wo-reuse-dq'
-ADD_PROFILES = (ADD_TP, ADD_EP, ADD_DQ, REUSE_DQ)
+CORE_DQ = 'fast-qb-wo-core-dq'
+REUSE_PROFILES = (REUSE_DQ, CORE_DQ)
+ADD_PROFILES = (ADD_TP, ADD_EP, ADD_DQ, *REUSE_PROFILES)
 INVERSE_PROFILES = (INVERSE_TP, INVERSE_EP, INVERSE_DQ, *ADD_PROFILES)
-DUAL_PROFILES = (DUAL_TP, SPARSE_DQ, INVERSE_DQ, ADD_DQ, REUSE_DQ)
+DUAL_PROFILES = (DUAL_TP, SPARSE_DQ, INVERSE_DQ, ADD_DQ, *REUSE_PROFILES)
 SPARSE_PROFILES = (SPARSE_TP, SPARSE_EP, SPARSE_DQ, *INVERSE_PROFILES)
 PAGED_PROFILES = (PAGED_TP, PAGED_EP, DUAL_TP, *SPARSE_PROFILES)
 SPARSE_CHECKS = 38*6*8*512*4
@@ -41,7 +43,7 @@ WKV_PROFILES = (WKV_TP, WKV_EP, FUSED_WKV_TP, FUSED_WKV_EP, *PAGED_PROFILES)
 W8_PROFILES = (W8_TP, W8_EP, *WKV_PROFILES, FUSED_TP, FUSED_EP)
 AUX_PROFILES = (AUX_TP, AUX_EP, *W8_PROFILES)
 NZ_DRAFT = ('nz-draft', 'fast-qb-wo-nz-draft', AUX_TP, W8_TP, WKV_TP, FUSED_TP, FUSED_WKV_TP,
-            PAGED_TP, DUAL_TP, SPARSE_TP, SPARSE_DQ, INVERSE_TP, INVERSE_DQ, ADD_TP, ADD_DQ, REUSE_DQ)
+            PAGED_TP, DUAL_TP, SPARSE_TP, SPARSE_DQ, INVERSE_TP, INVERSE_DQ, ADD_TP, ADD_DQ, *REUSE_PROFILES)
 NZ_PROFILES = ('nz', 'fast-qb-wo-nz', *NZ_DRAFT)
 STREAM_PROFILES = ('stream-ep', 'fast-qb-stream-ep', 'fast-qb-wo-stream-ep', AUX_EP, W8_EP, WKV_EP,
                    FUSED_EP, FUSED_WKV_EP, PAGED_EP, SPARSE_EP, INVERSE_EP, ADD_EP)
@@ -116,6 +118,21 @@ def check_inspection(inspection, profile, soc, w2_k=None):
                         f'expected {dims} int32')
 
 
+def check_expert_grid(grid):
+    request = grid.get('request')
+    p, e = grid.get('physical',[]), grid.get('effective',[])
+    require(len(p)==len(e)==2 and all(type(x) is int and type(y) is int and 0 < y <= x
+                                     for x,y in zip(p,e)) and request in ('auto','20','24'),
+            'Invalid expert grid resources')
+    auto = 24 if e[0]>=24 and e[1]>=48 else 20
+    selected = auto if request=='auto' else int(request)
+    expected = (18,32,20,10) if selected==20 else (24,12,24,3)
+    require(grid.get('grid')==selected and
+            tuple(grid.get(k) for k in ('w1_blocks','w1_mode','w2_blocks','w2_mode'))==expected,
+            'Incorrect W1/W2 expert grid')
+    return expected[1]
+
+
 def check_wo(item, profile, draft):
     hooks = item['hooks']
     layers = hooks.get('wo8_layers', {})
@@ -159,7 +176,7 @@ def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=F
         if profile in SPARSE_PROFILES:
             expected.update(sparse_c1=20,sparse_c2=18,sparse_checked=SPARSE_CHECKS)
         if profile in INVERSE_PROFILES:expected.update(inverse=43)
-        if profile==REUSE_DQ:expected.update(gathers=8,reused=30)
+        if profile in REUSE_PROFILES:expected.update(gathers=8,reused=30)
         require(paged==expected, f'Incomplete paged attention on rank {item["rank"]}: {paged}')
     else:
         require(paged is None, f'Unexpected paged attention on rank {item["rank"]}')
@@ -167,9 +184,12 @@ def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=F
         require(probe_boundary is None, 'Already using both mHC projections')
         probe_boundary='both'
     boundary = item['hooks'].get('boundary910')
-    if profile==REUSE_DQ:
+    grid = item['hooks'].get('expert_grid')
+    require((grid is not None)==(profile==CORE_DQ),'Missing or unexpected expert grid')
+    if profile in REUSE_PROFILES:
+        mode = check_expert_grid(grid) if grid is not None else 12
         require((boundary or {}).get('piece')==39 and item['hooks'].get('reuse')==
-                dict(bias_steps=list(range(5)),c2_rope=[6],w1_mode=12),
+                dict(bias_steps=list(range(5)),c2_rope=[6],w1_mode=mode),
                 f'Incomplete reuse profile on rank {item["rank"]}: {item["hooks"].get("reuse")}')
     else:
         require('piece' not in (boundary or {}) and 'reuse' not in item['hooks'],
@@ -407,7 +427,9 @@ def report(root, requested=None, *, audit=False):
         require(done.get('aux', False) is (profile in AUX_PROFILES), 'Unexpected auxiliary configuration')
         require(done.get('paged', False) is (profile in PAGED_PROFILES), 'Unexpected paged attention')
         require(done.get('shared_add', False) is (profile in ADD_PROFILES), 'Unexpected shared add')
-        require(done.get('reuse', False) is (profile==REUSE_DQ), 'Unexpected reuse selection')
+        require(done.get('reuse', False) is (profile in REUSE_PROFILES), 'Unexpected reuse selection')
+        request = plan.get('kernel_cores','auto') if profile == CORE_DQ else None
+        require(done.get('kernel_cores') == request, 'Unexpected expert grid request')
         require(done.get('inverse', False) is (profile in INVERSE_PROFILES), 'Unexpected inverse RoPE')
         require(done.get('sparse', False) is (profile in SPARSE_PROFILES), 'Unexpected sparse attention')
         require(done.get('dual') == ('4' if profile in DUAL_PROFILES else None), 'Unexpected dual quantization')
@@ -433,6 +455,14 @@ def report(root, requested=None, *, audit=False):
         require(all(canaries[profile]), f'{profile} missing canary digest')
         records = [json.loads(line) for line in (p / 'requests.jsonl').read_text().splitlines()]
         require([(x['prompt'], x['seed']) for x in records] == expected, f'{profile} incomplete requests')
+        if profile == CORE_DQ:
+            def grids(record):
+                return [r['hooks'].get('expert_grid', {}) for r in ranks(record['details'])]
+            all_grids = grids(records[0])
+            require(all(g.get('request')==request for g in all_grids)
+                    and all(grids(r)==all_grids for r in records), 'Inconsistent expert grid')
+            out.setdefault('expert_grids', {})[profile] = all_grids
+            print(f'{profile} W1/W2 grid by rank', [g.get('grid') for g in all_grids])
         if profile.startswith('fast-qb-wo'):
             def variants(record):
                 return [r['hooks'].get('wo8_layers',{}).get('paths') for r in ranks(record['details'])]
@@ -492,7 +522,8 @@ def report(root, requested=None, *, audit=False):
     pairs += [('native', WKV_TP), (W8_TP, WKV_TP), (W8_EP, WKV_EP),
               (AUX_TP, WKV_TP), (AUX_EP, WKV_EP)]
     pairs += [('native', FUSED_TP), ('native', FUSED_WKV_TP)]
-    pairs += [('native', REUSE_DQ), ('fast-qb', REUSE_DQ), (ADD_DQ, REUSE_DQ),
+    pairs += [('native', CORE_DQ), ('fast-qb', CORE_DQ), (ADD_DQ, CORE_DQ), (REUSE_DQ, CORE_DQ),
+              ('native', REUSE_DQ), ('fast-qb', REUSE_DQ), (ADD_DQ, REUSE_DQ),
               ('native', ADD_TP), ('native', ADD_DQ), (ADD_TP, ADD_DQ),
               (INVERSE_TP, ADD_TP), (INVERSE_EP, ADD_EP), (INVERSE_DQ, ADD_DQ),
               ('fast-qb', ADD_TP), ('fast-qb', ADD_DQ), ('fast-qb-ep', ADD_EP)]

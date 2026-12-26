@@ -35,6 +35,10 @@ if [[ $1 == build ]]; then
         if [[ ${10:-0} == 1 ]]; then
             bash probes/w4a8/nz_resident_build.sh
             bash probes/w4a8/nz8worker.sh resident
+            if [[ ${11:-0} == 1 ]]; then
+                bash probes/w4a8/core20build.sh
+                bash probes/w4a8/nz8worker.sh core20
+            fi
         fi
         if [[ ${4:-0} == 1 ]]; then
             bash probes/w4a8/nz5build.sh

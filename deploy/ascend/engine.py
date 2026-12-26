@@ -13,7 +13,7 @@ from time import perf_counter
 
 from board import classify
 from report import (AUX_PROFILES, W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES, SPARSE_PROFILES, DUAL_PROFILES, INVERSE_PROFILES, ADD_PROFILES, PROFILES,
-                    NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, REUSE_DQ, check_inspection, measure, save)
+                    NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, CORE_DQ, REUSE_PROFILES, check_inspection, measure, save)
 from weights import require, validate
 
 ROOT = Path('/results')
@@ -189,9 +189,11 @@ def configure_profile(a, prefix=''):
     if a.profile in DUAL_PROFILES:
         require(a.w2_k==320, 'Dual quantization requires TP8 W2 physical K=320')
         os.environ['LX_DUAL_MODE']='4'
-    if a.profile==REUSE_DQ:
+    if a.profile in REUSE_PROFILES:
         os.environ['LX_REUSE']='1'
         os.environ['LX_PATCH']+=',bias910,c2meta910'
+    if a.profile==CORE_DQ:
+        os.environ['LX_KERNEL_CORES']=a.kernel_cores
 
 
 def run(a):
@@ -239,6 +241,7 @@ def run(a):
                 boundary=os.getenv('LX_BOUNDARY'),
                 shared_add=os.getenv('LX_SHARE_ADD')=='1',
                 reuse=os.getenv('LX_REUSE')=='1',
+                kernel_cores=os.getenv('LX_KERNEL_CORES'),
                 inverse=os.getenv('LX_PAGED_INVERSE')=='1',
                 sparse=os.getenv('LX_PAGED_SPARSE')=='1',
                 paged=os.getenv('LX_PAGED_PREFIX')=='1', dual=os.getenv('LX_DUAL_MODE'),
@@ -249,6 +252,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument('profile', choices=['check', *PROFILES])
     p.add_argument('--w2-k', type=int, choices=(288, 320, 2304))
+    p.add_argument('--kernel-cores', choices=('auto','20','24'), default='auto')
     p.add_argument('--soc', choices=['a2', 'a3'], required=True)
     p.add_argument('--lengths', required=True)
     for name in ('tokens', 'repeat', 'context', 'seed'):

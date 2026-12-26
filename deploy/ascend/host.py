@@ -13,7 +13,8 @@ import tempfile
 import uuid
 
 from weights import validate
-from report import (PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES, ADD_TP, ADD_DQ, ADD_EP, REUSE_DQ,
+from report import (PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES, ADD_TP, ADD_DQ, ADD_EP,
+                    REUSE_DQ, CORE_DQ, REUSE_PROFILES,
                     W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES, DUAL_PROFILES, SPARSE_PROFILES, INVERSE_PROFILES, ADD_PROFILES)
 from board import classify, detect
 
@@ -23,8 +24,10 @@ VERSION='v0.35.0rc1'
 
 def suite_profiles(suite, k=None):
     """Build with dual quantization available, then select by the real W2 probe."""
-    if k not in (None, 288, 320) or suite not in ('ep8','tp8','both'):
+    if k not in (None, 288, 320) or suite not in ('ep8','tp8','both','core'):
         raise ValueError('Invalid suite or W2 width')
+    if suite=='core':
+        return ['native','fast-qb',ADD_TP] if k==288 else ['native','fast-qb',REUSE_DQ,CORE_DQ]
     groups=[]
     if suite in ('ep8','both'):
         groups.extend(('native-ep','fast-qb-ep',ADD_EP))
@@ -61,7 +64,7 @@ def devices(value):
     return ids
 
 
-def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged=False, dual=False, reuse=False):
+def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged=False, dual=False, reuse=False, core=False):
     # Do not send weights, unrelated untracked files, logs or credentials to Docker.
     files=['LICENSE','env/base.sh','moe/vendor.sh','runner/trace910.py','runner/slot910.py',
            'runner/kv910.py','runner/qkv910.py','runner/wo910.py','runner/w2pad910.py','runner/cores910.py',
@@ -106,6 +109,9 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
             raise ValueError('Reuse requires the TP8 dual graph and NZ experts')
         files.extend(['runner/c2meta910.py','runner/bias910.py','probes/w4a8/rollgen.py',
                       'probes/w4a8/nz_resident.asc','probes/w4a8/nz_resident_build.sh'])
+    if core:
+        if not reuse:raise ValueError('Core grid requires the K320 reuse profile')
+        files.extend(['probes/w4a8/core20gen.py','probes/w4a8/core20build.sh'])
     files=list(dict.fromkeys(files))
     for name in files:
         src=ROOT/name
@@ -124,14 +130,14 @@ def revision():
 
 def build(a,base,rev):
     with tempfile.TemporaryDirectory(prefix='dsv41-build-') as d:
-        context(Path(d), a.nz8, a.stream_ep, a.share8, a.boundary, a.paged, a.dual, a.reuse)
+        context(Path(d), a.nz8, a.stream_ep, a.share8, a.boundary, a.paged, a.dual, a.reuse, a.core)
         cmd=[a.docker,'build','-f',d+'/deploy/ascend/Dockerfile','-t',a.image,
              '--build-arg','BASE_IMAGE='+base,'--build-arg','SOC='+a.soc,'--build-arg','REVISION='+rev,
              '--build-arg','KERNELS='+str(int(a.build_fast)),'--build-arg','NZ8='+str(int(a.nz8)),
              '--build-arg','NZ5='+str(int(a.nz5)),'--build-arg','STREAM_EP='+str(int(a.stream_ep)),
              '--build-arg','SHARE8='+str(int(a.share8)),'--build-arg','BOUNDARY='+str(int(a.boundary)),
              '--build-arg','PAGED='+str(int(a.paged)),'--build-arg','DUAL='+str(int(a.dual)),
-             '--build-arg','REUSE='+str(int(a.reuse))]
+             '--build-arg','REUSE='+str(int(a.reuse)),'--build-arg','CORE='+str(int(a.core))]
         if a.offline:
             subprocess.run([a.docker,'image','inspect',base],stdout=subprocess.DEVNULL,check=True)
             cmd+=['--pull=false','--network=none']
@@ -191,6 +197,7 @@ def run_one(a,flags,path,profile):
          '--temperature',str(a.temperature),'--seed',str(a.seed)]
     width=2304 if profile.endswith('-ep') else a.tp8_w2_k
     if width is not None:cmd+=['--w2-k',str(width)]
+    if profile==CORE_DQ:cmd+=['--kernel-cores',a.kernel_cores]
     if a.trust_remote_code:cmd+=['--trust-remote-code']
     if a.diagnose:cmd+=['--diagnose']
     if a.operators and profile!='check':cmd+=['--operators']
@@ -222,9 +229,11 @@ def main():
     p.add_argument('--native-only',action='store_true',help='omit local extensions and test only the native engine')
     select=p.add_mutually_exclusive_group()
     select.add_argument('--profiles',default=None,help='comma-separated '+','.join(PROFILES))
-    select.add_argument('--suite',choices=['ep8','tp8','both'],
+    select.add_argument('--suite',choices=['ep8','tp8','both','core'],
                         help='same-layout native, fast-qb and latest candidate, with automatic TP8 W2 selection')
     p.add_argument('--output',type=Path)
+    p.add_argument('--kernel-cores',choices=['auto','20','24'],default='auto',
+                   help='T6 W1/W2 grid for fast-qb-wo-core-dq. Does not change NPU device limits')
     p.add_argument('--lengths',default='128,2048')
     p.add_argument('--tokens',type=int,default=512)
     p.add_argument('--repeat',type=int,default=3)
@@ -261,7 +270,9 @@ def main():
     a.boundary=any(k in BOUNDARY_PROFILES for k in profiles)
     a.paged=any(k in PAGED_PROFILES for k in profiles)
     a.dual=any(k in DUAL_PROFILES for k in profiles)
-    a.reuse=REUSE_DQ in profiles
+    a.reuse=any(k in REUSE_PROFILES for k in profiles)
+    a.core=CORE_DQ in profiles
+    if a.kernel_cores!='auto' and not a.core:p.error('--kernel-cores requires the core profile')
     a.sparse=any(k in SPARSE_PROFILES for k in profiles)
     a.inverse=any(k in INVERSE_PROFILES for k in profiles)
     a.shared_add=any(k in ADD_PROFILES for k in profiles)
@@ -290,12 +301,14 @@ def main():
     if a.paged:suffix+='-paged'
     if a.dual:suffix+='-dq'
     if a.reuse:suffix+='-reuse'
+    if a.core:suffix+='-core'
     a.image=a.image or 'dsv41-8rank:'+a.soc+'-openeuler'+suffix
     if base==a.image or a.image.startswith('-'):p.error('choose a distinct target image')
     rev=revision()
     plan=dict(soc=a.soc,base_image=base,image=a.image,revision=rev,devices=ids,profiles=profiles,
               lengths=lens,tokens=a.tokens,repeat=a.repeat,context=a.context,seed=a.seed,
               temperature=a.temperature,draft=a.draft,memory=a.memory,trust_remote_code=a.trust_remote_code,diagnose=a.diagnose,operators=a.operators)
+    if a.core:plan['kernel_cores']=a.kernel_cores
     if a.suite:
         plan.update(suite=a.suite,build_profiles=profiles.copy())
         if a.dual:
@@ -334,6 +347,8 @@ def main():
         raise ValueError('rebuild the image with dual quantization')
     if a.action!='check' and a.reuse and labels.get('io.dsv41.reuse')!='1':
         raise ValueError('rebuild the image with the reuse profile')
+    if a.action!='check' and a.core and labels.get('io.dsv41.core')!='1':
+        raise ValueError('rebuild the image with the core profile')
     if a.operators and labels.get('io.dsv41.operators')!='1':
         raise ValueError('rebuild this image before using --operators')
     if a.diagnose and labels.get('io.dsv41.diagnose')!='1':

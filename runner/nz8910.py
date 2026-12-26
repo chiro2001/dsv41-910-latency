@@ -21,6 +21,7 @@ _seen = set()
 _graphs = set()
 _from_gate=None
 _resident_mode=None
+_core_plan=None
 
 
 def coverage(e=384):
@@ -152,10 +153,20 @@ def install(draft=False):
         if os.getenv('DSV41_REAL_BENCH')!='1' or not draft or os.getenv('LX_TP8_W2_PAD')!='1':
             raise RuntimeError('The resident T6 worker requires the TP8 K320 benchmark and T5')
         probe=True
-    torch.ops.load_library(str(libs / ('nz8_resident_op.so' if probe else 'nz8_op.so')))
+    global _core_plan, _resident_mode
+    binding = 'nz8_resident_op.so' if probe else 'nz8_op.so'
+    request = os.getenv('LX_KERNEL_CORES')
+    if request is not None:
+        if not probe or os.getenv('LX_REUSE') != '1':
+            raise RuntimeError('The expert grid selection requires the K320 reuse profile')
+        from cores910 import device_topology, expert_plan
+        _core_plan = expert_plan(device_topology(torch.npu.current_device()),request)
+        if _core_plan['grid'] == 20:
+            binding = 'nz8_core20_op.so'
+        print('LX_KERNEL_CORES', _core_plan, flush=True)
+    torch.ops.load_library(str(libs / binding))
     if probe:
-        global _resident_mode
-        _resident_mode=12
+        _resident_mode=_core_plan['w1_mode'] if _core_plan else 12
     if draft:
         torch.ops.load_library(str(libs / 'nz5_op.so'))
 
