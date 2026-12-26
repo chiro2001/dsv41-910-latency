@@ -19,11 +19,11 @@ from runner import nz8910, w2pad910
 from nzcheck import load_custom, scenario
 
 
-def model(method, moe, i, seed):
+def model(method, moe, i, seed, pack=None):
     from vllm.model_executor.layers.fused_moe.activation import MoEActivation
     e = moe.num_local_experts
     t, top, _ = nz8910._shapes[e]
-    up, down, *_ = scenario(t, e, top, seed+i)
+    up, down, *_ = scenario(t, e, top, seed+i, pack=pack)
 
     def w(t):
         return torch.nn.Parameter(n.npu_format_cast(t.view(torch.int8), 2).transpose(1, 2).contiguous(),

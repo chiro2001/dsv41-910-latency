@@ -8,10 +8,10 @@ from runner.w2pad910 import pad_activation,pad_weight
 from moe.fast_moe import load_custom, _w4, _gmm
 
 
-def scenario(t,e,topk,seed):
+def scenario(t,e,topk,seed,pack=None):
     gen=torch.Generator(device='npu').manual_seed(seed)
-    up=_w4(e,5120,576,'npu',gen)
-    down=_w4(e,288,5120,'npu',gen)
+    up=_w4(e,5120,576,'npu',gen,pack=pack)
+    down=_w4(e,288,5120,'npu',gen,pack=pack)
     x=torch.randn(t,5120,generator=gen,device='npu').bfloat16()
     p,ids=torch.topk(torch.rand(t,e,generator=gen,device='npu'),topk)
     p=p/p.sum(1,keepdim=True)

@@ -209,6 +209,11 @@ def standalone(a, base):
     name = 'dsv41-' + a.action + '-' + uuid.uuid4().hex[:12]
     micro=a.micro_suite if a.action=='micro' else None
     parameters=[]
+    labels=None
+    if micro and a.micro_routes:
+        samples=max(64,a.micro_samples) if a.micro_promote else a.micro_samples
+        labels=micro910.select_routes(a.micro_routes,a.micro_length,samples)
+        parameters+=['--routes']
     if a.action in ('wo-check','paged-check','micro'):
         ids=[a.devices] if ',' not in a.devices else devices(a.devices)[:1]
         if not re.fullmatch(r'0|[1-9][0-9]*', ids[0]):
@@ -235,14 +240,18 @@ def standalone(a, base):
             rev=revision()
             if not re.fullmatch(r'[0-9a-f]{7,40}(-dirty)?',rev):
                 raise ValueError('Run the microbenchmark from a Git checkout')
-            parameters=['--suite',micro,'--revision',rev,'--soc',a.soc,'--grid',a.kernel_cores,
+            parameters+=['--suite',micro,'--revision',rev,'--soc',a.soc,'--grid',a.kernel_cores,
                         '--owner',a.micro_owner,'--layers',str(a.micro_layers),'--length',str(a.micro_length),
-                        '--samples',str(a.micro_samples)]
+                        '--samples',str(a.micro_samples),'--jobs',str(a.micro_jobs)]
+            if a.micro_promote:
+                parameters+=['--promote',a.micro_promote]
         if a.hccl_mode=='deterministic':
             extra+=['-e','DSV41_COMM_COMPARE=deterministic']
     with tempfile.TemporaryDirectory(prefix='dsv41-probe-') as tmp:
         context(Path(tmp),paged=a.action=='paged-check',micro=micro,
                 share8=micro in ('shared','ep','tp'),stream_ep=micro=='ep',nz8=micro=='tp')
+        if labels is not None:
+            (Path(tmp)/'probes/w4a8/replay.json').write_text(json.dumps(labels,separators=(',',':')))
         cmd = [a.docker, 'run', '--rm', '--name', name, *extra, '--init',
                '--pull=never' if a.offline else '--pull=missing',
                '--ulimit', 'memlock=-1:-1', *runtime_flags(a,ids), '-v', tmp + ':/source:ro',
@@ -259,10 +268,24 @@ def standalone(a, base):
         c=summary['config']
         if (c['soc'],c['suite'],c['revision'],c['request'])!=(a.soc,micro,rev,a.kernel_cores):
             raise ValueError('Microbenchmark differs from the requested plan')
+        if micro in ('ep','tp') and c.get('route_source','builtin')!=('bench8' if labels else 'builtin'):
+            raise ValueError('Unexpected route source')
         if micro in ('ep','tp') and (c['layers'],c['samples'],c['length'],c['owner'])!=(
                 a.micro_layers,a.micro_samples,a.micro_length,a.micro_owner if micro=='ep' else 'all'):
             raise ValueError('Unexpected routed expert sample')
         print('Verified',dest/'micro.json')
+        deeper=dest/'micro40.json'
+        selected=bool(a.micro_promote and micro910.qualify(summary,a.micro_promote))
+        if selected!=deeper.is_file():
+            raise ValueError('Missing or unexpected second-stage microbenchmark')
+        if selected:
+            more=micro910.read(deeper)
+            reusable=a.micro_samples>=64
+            if more['config']!=dict(c,layers=40,samples=max(64,a.micro_samples),reused_draft=reusable):
+                raise ValueError('Unexpected second-stage configuration')
+            if reusable and more['results']['t5']!=summary['results']['t5']:
+                raise ValueError('Reused T5 data changed')
+            print('Verified',deeper)
     if a.action=='comm-check':
         from comm910 import summarize
         rows=json.loads((dest/'comm.json').read_text())
@@ -326,6 +349,9 @@ def main():
     p.add_argument('--micro-layers',type=int,choices=micro910.DEPTHS,help='independent target W4 layers, default 4')
     p.add_argument('--micro-samples',type=int,choices=micro910.SAMPLES,help='measured W4 graph replays, default 32')
     p.add_argument('--micro-length',type=int,choices=(128,2048),help='source prompt for W4 routes, default 128')
+    p.add_argument('--micro-routes',type=Path,help='optional local exported eight-rank route JSON for the fixed benchmark')
+    p.add_argument('--micro-promote',choices=micro910.PROMOTION,help='if this T6 comparison passes, also run 40 layers in the same container')
+    p.add_argument('--micro-jobs',type=int,choices=[1,2],help='maximum concurrent compilation jobs, default 2')
     p.add_argument('--micro-owner',choices=micro910.OWNERS,help='EP8 local owner, default busiest at each layer')
     p.add_argument('--native-only',action='store_true',help='omit local extensions and test only the native engine')
     p.add_argument('--hccl-mode',choices=('inherit','default','aiv','deterministic'),default='inherit',
@@ -358,8 +384,8 @@ def main():
         if a.action not in ('build','plan','run','all'):
             p.error('--rank-trace is for a real model run')
         a.operators=True
-    expert_options=(a.micro_layers,a.micro_samples,a.micro_length,a.micro_owner)
-    if a.action!='micro' and any(x is not None for x in (a.micro_suite,*expert_options)):
+    expert_options=(a.micro_layers,a.micro_samples,a.micro_length,a.micro_owner,a.micro_promote,a.micro_routes)
+    if a.action!='micro' and any(x is not None for x in (a.micro_suite,a.micro_jobs,*expert_options)):
         p.error('Use --micro-* only with the micro action')
     if a.action=='micro':
         a.micro_suite=a.micro_suite or 'tail'
@@ -372,7 +398,10 @@ def main():
         a.micro_owner=a.micro_owner or 'busy'
         a.micro_layers=a.micro_layers or 4
         a.micro_length=a.micro_length or 128
-        a.micro_samples=a.micro_samples or 32
+        if a.micro_promote and a.micro_layers!=4:
+            p.error('--micro-promote requires a four-layer first stage')
+        a.micro_jobs=a.micro_jobs or 2
+        a.micro_samples=a.micro_samples or (64 if a.micro_promote else 32)
     if a.action in ('wo-check','paged-check','comm-check','micro'):
         valid_modes=('inherit','deterministic') if a.action=='comm-check' else ('inherit',)
         if a.suite or a.profiles or a.native_only or a.timeout < 1 or a.hccl_mode not in valid_modes:

@@ -18,6 +18,23 @@ DEPTHS=(4,40)
 SAMPLES=(16,32,64,96)
 OWNERS=('busy',*map(str,range(8)))
 SCHEMA='dsv41-910-micro-v1'
+PROMOTION={'routed':'routed_vs_cann','serial':'serial_vs_cann_shared','overlap':'overlap_vs_serial'}
+
+
+def select_routes(path,length,count):
+    """Only copy canonical integer tables for the selected public test length."""
+    from feedback import SCHEMA as FEEDBACK_SCHEMA
+    from report import PROFILES
+    from route_data import validate
+    require(path.is_file() and 0<path.stat().st_size<16*1024*1024,'Expected a small local route packet')
+    data=json.loads(path.read_text())
+    require(data.get('schema')==FEEDBACK_SCHEMA and data.get('kind')=='routes' and
+            data.get('world')==8 and data.get('profile') in PROFILES and
+            data['settings'].get('record_routes') is True and
+            str(length) in data['samples'],'Expected an exported eight-rank route packet for this length')
+    sample=validate(data['samples'][str(length)])
+    require(sample['steps']>=count,'Not enough route steps for this comparison')
+    return {k:sample[k][:count] for k in ('target','draft')}
 
 
 def quantiles(values):
@@ -86,6 +103,18 @@ def shared(rows):
     return {'t6_shared':pack(us,[('cann',k) for k in ('full','limited2','limited6')],32,checked)}
 
 
+def moe_bytes(t):
+    # The logical W2 channels are still 288 at this point in TP8.
+    return (48 if t==6 else 16)*5120*2304*3//2
+
+
+def qualify(summary,criterion):
+    group=summary['config']
+    require(criterion in PROMOTION and group['suite'] in ('ep','tp') and group['layers']==4,
+            'First-stage expert result required')
+    return summary['results']['t6']['comparisons'][PROMOTION[criterion]]['promising']
+
+
 def experts(rows,config):
     ep=config['suite']=='ep'
     require([r['tokens'] for r in rows]==[6,5],'Missing target or draft expert result')
@@ -102,13 +131,20 @@ def experts(rows,config):
             expected.update(seen=layers,owners=[1 if owner=='busy' else int(owner)])
         else:
             expected.update(widths=[320],**{f't{t}':layers})
-        checked=t*layers*count*5120
+        calls=(40 if t==6 else 3) if config.get('all_layers') else layers
+        require(r.get('calls',layers)==calls,'Incorrect logical replay length')
+        checked=t*calls*count*5120
         require(r['grid']==config['grid'] and r['layers']==layers and r['samples']==count and
                 r['seed']==(5492 if t==6 else 4186) and r['checked_per_path']==checked and
                 r['coverage']==expected and type(r['peak_bytes']) is int and r['peak_bytes']>0,
                 'Incomplete W4 coverage or equality check')
+        if config.get('packing_check'):
+            expected_bytes=moe_bytes(t)
+            require(r.get('packing_checked_bytes')==expected_bytes,'Missing first-layer INT4 packing check')
         pairs=[('cann','routed'),('cann_shared','serial'),('cann_shared','overlap'),('serial','overlap')]
         out[f't{t}']=dict(layers=layers,peak_bytes=r['peak_bytes'],**pack(r['us'],pairs,count,checked))
+        if config.get('all_layers'):
+            out[f't{t}']['calls']=calls
     return out
 
 
@@ -134,6 +170,21 @@ def summarize(raw):
     else:
         fields+=['owner','length','layers','samples']
         summary=experts(raw['rows'],c)
+    if 'route_source' in c:
+        require(c['route_source'] in ('builtin','bench8') and c['suite'] in ('ep','tp'),'Invalid route source')
+        fields.append('route_source')
+    if 'all_layers' in c:
+        require(c['all_layers'] is True and c['suite'] in ('ep','tp'),'Invalid layer replay')
+        fields.append('all_layers')
+    if 'packing_check' in c:
+        require(c['packing_check'] is True and c['suite'] in ('ep','tp'),'Invalid packing check')
+        fields.append('packing_check')
+        for t in (5,6):
+            summary[f't{t}']['packing_checked_bytes']=moe_bytes(t)
+    if 'reused_draft' in c:
+        require(type(c['reused_draft']) is bool and c['layers']==40 and raw['elapsed_s']['build']==0,
+                'Unexpected first-stage reuse')
+        fields.append('reused_draft')
     duration=raw['elapsed_s']
     require(set(duration)=={'build','test'} and
             all(type(v) in (float,int) and isfinite(v) and v>=0 for v in duration.values()),
@@ -160,6 +211,31 @@ def build_jobs(suite,grid):
                ['probes/w4a8/nz8worker.sh','core20' if grid==20 else 'side6'],
                ['probes/w4a8/nz5build.sh'],['probes/w4a8/nz8worker.sh','draft']]
     return jobs
+
+
+def compile_ops(suite,grid,parallel):
+    from concurrent.futures import ThreadPoolExecutor
+    def execute(jobs):
+        for job in jobs:
+            print('Compiling '+' '.join(job),flush=True)
+            subprocess.run(['bash',*job],check=True,env=dict(os.environ,TORCH_DEVICE_BACKEND_AUTOLOAD='0'))
+    jobs=build_jobs(suite,grid)
+    if not parallel or suite not in ('ep','tp'):
+        execute(jobs)
+        return
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        shared=pool.submit(execute,jobs[:1])
+        if suite=='tp':
+            # nz5build regenerates the T6 sources. Finish nz8build before that.
+            # The core20 generator and both binding files have disjoint outputs.
+            pool.submit(execute,jobs[1:2]).result()
+            main=pool.submit(execute,jobs[2:4])
+            draft=pool.submit(execute,jobs[4:])
+            main.result()
+            draft.result()
+        else:
+            pool.submit(execute,jobs[1:]).result()
+        shared.result()
 
 
 def capture(args):
@@ -193,12 +269,12 @@ def run(a):
     c=dict(soc=device,suite=a.suite,revision=a.revision,request=a.grid,**res)
     c['grid']=grid
     if a.suite in ('ep','tp'):
-        c.update(layers=a.layers,length=a.length,owner=a.owner if a.suite=='ep' else 'all',samples=a.samples)
+        c.update(layers=a.layers,length=a.length,owner=a.owner if a.suite=='ep' else 'all',
+                 samples=a.samples,packing_check=True,all_layers=True,
+                 route_source='bench8' if a.routes else 'builtin')
     print('MICRO_CONFIG',json.dumps(c),flush=True)
     begin=monotonic()
-    for job in build_jobs(a.suite,grid):
-        print('Compiling',*job,flush=True)
-        subprocess.run(['bash',*job],check=True,env=dict(os.environ,TORCH_DEVICE_BACKEND_AUTOLOAD='0'))
+    compile_ops(a.suite,grid,a.jobs==2)
     built=monotonic()
     for k in list(os.environ):
         if k.startswith('LX_'):
@@ -209,18 +285,38 @@ def run(a):
     elif a.suite=='shared':
         rows=capture(['probes/w4a8/share_limited.py'])
     else:
-        os.environ.update(LX_KERNEL_CORES=a.grid,MICRO_OWNER=c['owner'],MICRO_LENGTH=str(a.length))
+        os.environ.update(LX_KERNEL_CORES=a.grid,MICRO_OWNER=c['owner'],MICRO_LENGTH=str(a.length),
+                          MICRO_ROUTE_SOURCE=c['route_source'])
         rows=[]
         for t,n in ((6,a.layers),(5,3)):
             rows.extend(capture(['probes/w4a8/micro_experts.py',a.suite,str(t),str(n),str(a.samples)]))
-    raw=dict(schema=SCHEMA,config=c,rows=rows,elapsed_s=dict(build=built-begin,test=monotonic()-built))
+    result=store(a.output,c,rows,built-begin,monotonic()-built)
+    if a.promote:
+        selected=qualify(result,a.promote)
+        print('MICRO_PROMOTE',PROMOTION[a.promote],selected,flush=True)
+        if selected:
+            start=monotonic()
+            n=max(64,a.samples)
+            second=capture(['probes/w4a8/micro_experts.py',a.suite,'6','40',str(n)])
+            reuse=n==a.samples
+            if reuse:
+                second.append(rows[1])
+            else:
+                second.extend(capture(['probes/w4a8/micro_experts.py',a.suite,'5','3',str(n)]))
+            config=dict(c,layers=40,samples=n,reused_draft=reuse)
+            store(a.output.with_name('micro40.json'),config,second,0.,monotonic()-start)
+
+
+def store(path,config,rows,build_s,test_s):
+    raw=dict(schema=SCHEMA,config=config,rows=rows,elapsed_s=dict(build=build_s,test=test_s))
     raw['summary']=summarize(raw)
-    with a.output.open('x') as f:
+    with path.open('x') as f:
         json.dump(raw,f,separators=(',',':'),allow_nan=False)
         f.write('\n')
     print('MICRO_SECONDS',raw['elapsed_s'],flush=True)
     for name,r in raw['summary']['results'].items():
         print('MICRO_US',name,{k:round(v['mean_us'],3) for k,v in r['metrics'].items()},flush=True)
+    return raw['summary']
 
 
 if __name__=='__main__':
@@ -231,7 +327,13 @@ if __name__=='__main__':
     p.add_argument('--length',type=int,choices=[128,2048],default=128)
     p.add_argument('--layers',type=int,choices=DEPTHS,default=4)
     p.add_argument('--samples',type=int,choices=SAMPLES,default=32)
+    p.add_argument('--routes',action='store_true')
+    p.add_argument('--promote',choices=PROMOTION)
+    p.add_argument('--jobs',type=int,choices=[1,2],default=2)
     p.add_argument('--soc',choices=['a2','a3'],required=True)
     p.add_argument('--revision',required=True)
     p.add_argument('--output',type=Path,default=Path('/results/micro.json'))
-    run(p.parse_args())
+    args=p.parse_args()
+    if args.promote and (args.layers!=4 or args.suite not in ('ep','tp') or args.output.name!='micro.json'):
+        p.error('--promote requires an EP or TP four-layer run writing micro.json')
+    run(args)

@@ -16,6 +16,33 @@ from moe.fast_moe import load_custom, _w8
 ROOT=Path(__file__).resolve().parents[2]
 
 
+def pack_bytes(w):
+    # -8..7 are exact in FP16. Put the first signed INT4 in bits 0..3.
+    # The sign of the second nibble already gives the signed byte in -128..127.
+    lo,hi=w.half().view(*w.shape[:-1],-1,2).unbind(-1)
+    return ((lo-(lo*.0625).floor()*16)+16*hi).to(torch.int8)
+
+
+class DummyPacker:
+    """Only accelerate test setup. Keep the RNG, weight values and scale biases."""
+    def __init__(self):
+        self.checked=0
+        self.verify=True
+        values=torch.arange(-8,8,dtype=torch.int8).tolist()
+        pairs=torch.tensor([[x,y] for x in values for y in values],dtype=torch.int8,device='npu')
+        self(pairs.reshape(1,16,32))
+        self.checked=0
+
+    def __call__(self,w):
+        result=pack_bytes(w)
+        if self.verify:
+            ref=n.npu_convert_weight_to_int4pack(w.view(-1,w.shape[-1]).int()).view(torch.int8)
+            if not torch.equal(ref.view_as(result),result):
+                raise RuntimeError('Test weight bytes differ from CANN INT4 packing')
+            self.checked+=result.numel()
+        return result
+
+
 def shared_layer(gen):
     w,s=_w8(5120,576,'npu',gen)
     v,r=_w8(288,5120,'npu',gen)
@@ -55,26 +82,40 @@ def measure(stream,method,moe,layers,count,seed,rank=0):
     hooks._overlap=False
     gen=torch.Generator(device='npu').manual_seed(seed*3)
     rng=random.Random(seed)
+    # Keep a full-length replay even with a four-bank memory budget. A four-call
+    # graph overweights per-replay costs and samples only the first four routers.
+    calls=40 if t==6 else 3
     owner=os.environ['MICRO_OWNER']
-    with np.load(Path(__file__).with_name('routes.npz'),allow_pickle=False) as f:
-        labels=f[('target' if t==6 else 'draft')+os.environ['MICRO_LENGTH']][:count,:layers]
+    tag='target' if t==6 else 'draft'
+    if os.getenv('MICRO_ROUTE_SOURCE','builtin')=='bench8':
+        data=json.loads(Path(__file__).with_name('replay.json').read_text())
+        labels=np.asarray(data[tag][:count],dtype=np.int32)
+    else:
+        with np.load(Path(__file__).with_name('routes.npz'),allow_pickle=False) as f:
+            labels=f[tag+os.environ['MICRO_LENGTH']][:count,:calls]
+    if labels.shape!=(count,calls,t*k) or labels.min()<0 or labels.max()>=moe.num_experts:
+        raise ValueError('Expected one complete Top-K table per step')
     if ep and owner=='busy':
         from ep_rank import busiest
         labels,_,_=busiest(labels,moe.num_experts,8,dest=rank)
-    tags=torch.tensor(labels.astype(np.int32),device='npu').view(count,layers,t,k)
-    x=torch.empty(layers,t,5120,device='npu',dtype=torch.bfloat16)
+    tags=torch.tensor(labels.astype(np.int32),device='npu').view(count,calls,t,k)
+    x=torch.empty(calls,t,5120,device='npu',dtype=torch.bfloat16)
     stride=((t*k+7)//8)*8
-    ids=torch.empty(layers,stride,device='npu',dtype=torch.int32)[:,:t*k].view(layers,t,k)
-    prob=torch.empty(layers,stride,device='npu')[:,:t*k].view(layers,t,k)
+    ids=torch.empty(calls,stride,device='npu',dtype=torch.int32)[:,:t*k].view(calls,t,k)
+    prob=torch.empty(calls,stride,device='npu')[:,:t*k].view(calls,t,k)
     banks=[]
+    packer=DummyPacker()
     for i in range(layers):
-        bank=build.model(method,moe,rank if ep else i,seed+i if ep else seed)
+        bank=build.model(method,moe,rank if ep else i,seed+i if ep else seed,pack=packer)
+        packer.verify=False
         banks.append((bank,*shared_layer(gen)))
         if (i+1)%8==0 or i+1==layers:
             stream.synchronize()
             print('MICRO_WEIGHTS',t,i+1,flush=True)
     if len({p.data_ptr() for layer,_,_ in banks for p in (layer.w13_weight,layer.w2_weight)})!=2*layers:
         raise RuntimeError('Expected independent routed expert weights')
+    for i in range(layers,calls):
+        banks.append((banks[i%layers][0],*shared_layer(gen)))
     def fresh(j):
         ids.copy_(tags[j%count])
         x.normal_(std=(1.,.125,3.,6.)[j%4],generator=gen)
@@ -146,15 +187,15 @@ def measure(stream,method,moe,layers,count,seed,rank=0):
         if j<0:
             continue
         for mode,(a,b) in intervals.items():
-            times[mode].append(a.elapsed_time(b)*1000/layers)
+            times[mode].append(a.elapsed_time(b)*1000/calls)
         actual={m:torch.stack(graphs[m][1]).cpu() for m in modes}
         if not all(torch.isfinite(actual[m]).all() for m in ('cann','cann_shared')):
             raise RuntimeError('Nonfinite CANN results')
         compare(actual['routed'],actual['cann'],'routed',j)
         for m in ('serial','overlap'):
             compare(actual[m],actual['cann_shared'],m,j)
-    print(json.dumps(dict(tokens=t,layers=layers,seed=seed,samples=count,coverage=coverage,
-                          grid=grid,checked_per_path=t*layers*count*5120,us=times,
+    print(json.dumps(dict(tokens=t,layers=layers,calls=calls,seed=seed,samples=count,coverage=coverage,
+                          grid=grid,packing_checked_bytes=packer.checked,checked_per_path=t*calls*count*5120,us=times,
                           peak_bytes=int(torch.npu.max_memory_allocated())),allow_nan=False),flush=True)
 
 

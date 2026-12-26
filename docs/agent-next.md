@@ -2,9 +2,9 @@
 
 内网执行者每次更新仓库后先读此页。通用环境、模型和回滚步骤见 [Agent 指南](agent-bench8.md)。此页给出本轮增量。相同任务和相同构建已有结果时，复用已完成的组，不重复加载模型。
 
-## 当前任务 02B · 先做单卡算子筛选
+## 当前任务 02C · 补一个通信对照，复用单卡筛选
 
-**本轮完整模型新增加载次数为 0。** 已完成 02A 的机器直接做下面的 P1。**不要运行 `all`、`run`、`--suite both` 或精度回归。** 若已有测试在运行，先让它完成，保留结果。每次拉取后按本页的任务编号、变更路径和已有结果选择最小测试集。不要因提交号变化就全量重建、重跑六组。文档或导出程序变动只需离线处理。
+**本轮完整模型新增加载次数为 0。** 已经在跑 02B 的机器先完成现有工作，保留旧结果。只补尚未完成的测试。**不要运行 `all`、`run`、`--suite both` 或精度回归。** 每次拉取后按本页的任务编号、变更路径和已有结果选择最小测试集。不要因提交号变化就全量重建、重跑六组。文档或导出程序变动只需离线处理。
 
 | 优先级 | 设备与工作 | 何时执行 |
 |---|---|---|
@@ -13,6 +13,20 @@
 | P1 | 一路，算子逐值检查和图回放 | 只测变更涉及的算子。已通过的 Wo、paged 检查不重复 |
 | P2 | 一路，独立 dummy 专家权重，多层回放 | 单算子正确且稳定获益后，用同一批路由和相同核数复核 |
 | P3 | 八路，真实权重，仅同布局对照与入围候选 | 只在本页点名时执行。精度和吞吐须由这一层确认 |
+
+### P0 · 优先补齐八路确定性归约对照
+
+若相同环境已做过此项，直接导出已有的 `comm.json`。在八路已授权、空闲、单机对称组网且已安装 0.35 openEuler 基础镜像的机器上执行。用数字轮号设置 `ROUND`，用 `a2` 或 `a3` 设置 `FAMILY`。请勿与设备测试同时运行。
+
+```bash
+: "${ROUND:?set a numeric round}" "${FAMILY:?set a2 or a3}"
+COMM_OUT="runs/comm-det-$(git rev-parse --short HEAD)-$(date +%Y%m%d-%H%M%S)"
+env -u MODEL_DIR ./bench8.sh comm-check --soc "$FAMILY" --version 0.35 --offline \
+  --hccl-mode deterministic --output "$COMM_OUT" &&
+  python3 deploy/ascend/feedback.py --comm "$COMM_OUT/comm.json" --soc "$FAMILY" --round "$ROUND"
+```
+
+保留 `inherit, deterministic, deterministic, inherit` 四次的完整对照。先看 `fp_ranks_equal` 和 `fp_replay_stable`，再比较 `added_ms`。任一模式在任一轮出现 rank 不一致，暂不把该模式用于完整引擎。测试期间不改机器的全局环境变量。
 
 ### P0 · 复用任务 02A
 
@@ -23,7 +37,7 @@ COMM_OUT="runs/comm-$(git rev-parse --short HEAD)-$(date +%Y%m%d-%H%M%S)"
 env -u MODEL_DIR ./bench8.sh comm-check --version 0.35 --offline --output "$COMM_OUT"
 ```
 
-按下节导出通信数据。比较 ABBA 两次的方向、均值、P95、`added_ms` 和 BF16 重放一致性。[判读方法](agent-bench8.md#无权重八路通信对照)说明了两种通信模式。八路当前不方便时，直接做 P1。只有在需要排查贪心漂移时，才另开新输出目录，在这条通信命令中加 `--hccl-mode deterministic`。请保留对照的两份数据。
+按下节导出通信数据。比较 ABBA 两次的方向、均值、P95、`added_ms` 和 BF16 重放一致性。[判读方法](agent-bench8.md#无权重八路通信对照)说明了两种通信模式。八路当前不方便时，直接做 P1。请分别保留两份通信对照。
 
 ### P1 · 单卡快速筛选
 
@@ -35,29 +49,35 @@ run_micro() {
   local suite="$1"
   shift
   local out="runs/micro-${suite}-$(git rev-parse --short HEAD)-$(date +%Y%m%d-%H%M%S)"
+  local status=0 file
   env -u MODEL_DIR ./bench8.sh micro --micro-suite "$suite" --version 0.35 \
-    --offline --devices "$DEVICE" --kernel-cores auto --output "$out" "$@" || return
-  python3 deploy/ascend/feedback.py --micro "$out/micro.json" --round "$ROUND"
+    --offline --devices "$DEVICE" --kernel-cores auto --output "$out" "$@" || status=$?
+  for file in "$out/micro.json" "$out/micro40.json"; do
+    if [[ -f "$file" ]]; then
+      python3 deploy/ascend/feedback.py --micro "$file" --round "$ROUND" || return 1
+    fi
+  done
+  return "$status"
 }
 run_micro tail
-run_micro tp --micro-layers 4 --micro-samples 32
-run_micro ep --micro-layers 4 --micro-samples 32
+run_micro tp --micro-promote overlap
+run_micro ep --micro-promote serial
 ```
 
-1. 每项独立落盘，跑完一项就先反馈一项。优先看 T6 的 `routed_vs_cann`、`overlap_vs_serial` 和 `overlap_vs_cann_shared`。TP8 测 W2 物理 K=320，EP8 默认逐层把触及最多不同专家的分片映射到本地。两者均包含三层 T5 对照。
+1. 新命令把同一布局的 P1 和 P2 合在一次编译中。各阶段各生成一个文件，`micro.json` 为初筛，`micro40.json` 为通过后才执行的独立四十层复测。已做过 02B 的组合不用重复。若仅有旧的四层短图且 TP8 双流方向不明确，优先补 `run_micro tp --micro-promote overlap`。优先看 T6 的 `routed_vs_cann`、`overlap_vs_serial` 和 `overlap_vs_cann_shared`。TP8 测 W2 物理 K=320，EP8 默认逐层把触及最多不同专家的分片映射到本地。两者均包含三层 T5 对照。
 2. 任一路出现逐值错误，停止该路升级，保留错误位置与失败组，其他独立组可继续。若只有共享分支可疑，单独执行 `run_micro shared`。若 EP8 双流变慢，可加测 `run_micro ep --micro-owner 0`，用固定分片对照逐层最忙负载。
 3. 上述三项建立一次基线。之后只补受改动影响的项，任务编号、源码和环境都没变化时跳过。测试范围和判读见[单卡微基准](micro-910.md)。
 
 ### P2 · 仅复测入围项
 
-逐值通过后，查看 `micro.json` 中 `summary.results.t6.comparisons`。只有相关比较的 `promising` 为真，才把该布局升级至 40 层主干。若路由专家有收益而双流变慢，保留串行候选，不把双流标为通过。下列两条只执行符合条件的行。
+已生成 `micro40.json` 的组合直接回传该文件的导出包，跳过以下手工命令。手工筛选时，逐值通过后查看 `micro.json` 中 `summary.results.t6.comparisons`。只有相关比较的 `promising` 为真，才把该布局升级至 40 层主干。若路由专家有收益而双流变慢，保留串行候选，不把双流标为通过。下列两条只执行符合条件的行。
 
 ```bash
 run_micro tp --micro-layers 40 --micro-samples 64
 run_micro ep --micro-layers 40 --micro-samples 64
 ```
 
-同一轮里检查 T5 的方向。主干四十层和草稿三层的局部变化分别保留，避免用四层时间直接乘十。结果有争议时用 `--micro-length 2048` 复核另一批路由。此阶段不验证模型接受长度或准确率。完成反馈后停止，等待新的任务编号。
+初筛仅使用四份独立的 W4 权重，轮换执行 40 层的不同路由。复测使用 40 份。两种模式都记录三层 T5。同一轮里检查 T5 的方向。主干四十层和草稿三层的局部变化分别保留，避免用四层时间直接乘十。结果有争议时用 `--micro-length 2048` 复核另一批路由。此阶段不验证模型接受长度或准确率。完成反馈后停止，等待新的任务编号。
 
 ### P3 · 本轮不启动
 

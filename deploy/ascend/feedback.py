@@ -160,7 +160,10 @@ def write(packet,dest,round_id,assessment):
     digest=hashlib.sha256(data).hexdigest()
     label=body['kind']
     if label=='micro':
-        label+='-'+body['micro']['config']['suite']
+        cfg=body['micro']['config']
+        label+='-'+cfg['suite']
+        if 'layers' in cfg:
+            label+='-l'+str(cfg['layers'])
     file=dest/f'dsv41-910-{body["soc"]}-r{round_id}-{label}-{date}-{digest[:12]}.json'
     dest.mkdir(parents=True,exist_ok=True)
     with os.fdopen(os.open(file,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'wb') as stream:

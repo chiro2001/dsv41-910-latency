@@ -15,12 +15,12 @@ import torch_npu as n
 from moe.fast_moe import _w4, load_custom
 
 
-def model(method, moe, rank, seed):
+def model(method, moe, rank, seed, pack=None):
     from vllm.model_executor.layers.fused_moe.activation import MoEActivation
     e = moe.num_local_experts
     gen = torch.Generator(device='npu').manual_seed(seed)
-    up = _w4(e, 5120, 4608, 'npu', gen)
-    down = _w4(e, 2304, 5120, 'npu', gen)
+    up = _w4(e, 5120, 4608, 'npu', gen, pack=pack)
+    down = _w4(e, 2304, 5120, 'npu', gen, pack=pack)
     def w(t):
         return torch.nn.Parameter(n.npu_format_cast(t.view(torch.int8), 2).transpose(1, 2).contiguous(),
                                   requires_grad=False)

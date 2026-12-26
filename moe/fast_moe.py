@@ -14,7 +14,7 @@ def load_custom():
         torch.ops.load_library(glob.glob(os.path.join(base, 'vllm_ascend_C.*so'))[0])
 
 
-def _w4(e, k, out, device, gen):
+def _w4(e, k, out, device, gen, pack=None):
     # [E,K,N/8] INT32 NZ, scale stored as float32 bits in low 32 bits of INT64.
     s = (torch.rand(e, out, generator=gen, device=device) * .4 + .8) / (4.61 * k**.5)
     packed = torch.empty((e, k, out//2), device=device, dtype=torch.int8)
@@ -23,7 +23,7 @@ def _w4(e, k, out, device, gen):
         sl = slice(start,start+4)
         w = torch.randint(-8,8,(min(e-start,4), k, out), generator=gen, device=device, dtype=torch.int8)
         b[sl] = 8.0 * w.float().sum(1) * s[sl]
-        pi = n.npu_convert_weight_to_int4pack(w.view(-1,out).int())
+        pi = n.npu_convert_weight_to_int4pack(w.view(-1,out).int()) if pack is None else pack(w)
         packed[sl].copy_(pi.view(torch.int8).view(-1,k,out//2))
     w = n.npu_format_cast(packed,29).view(torch.int32).contiguous()
     return w, s.contiguous().view(torch.int32).long().unsqueeze(1), b
