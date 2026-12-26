@@ -19,6 +19,8 @@ def measure(args,stages,stream,inputs,banks,packed):
     qb={}
     inverse={}
     publish={}
+    short={}
+    ends={}
     packed_w2=set()
     tail={}
     for name in args.modes:
@@ -53,6 +55,14 @@ def measure(args,stages,stream,inputs,banks,packed):
                     if op.width:
                         assert op.width==args.w2_width
                         packed_w2.add(name)
+                elif flag.startswith('end'):
+                    from flatend import End
+                    assert name in flat and name not in downs
+                    ends[name]=End(stream,int(flag[3:]))
+                elif flag.startswith('sa'):
+                    from shortkv import Short
+                    short[name]=Short(stream,int(flag[2:]))
+                    short[name].bind(stages[0].pos)
                 elif flag.startswith('cmp'):
                     from compressed import Publish
                     target=stages[0].side if 'kv' in name.split('+') else stream
@@ -136,6 +146,7 @@ def measure(args,stages,stream,inputs,banks,packed):
             return torch.ops.lx_a3_stream.gemm(q,tags,w,sc,tile,a if k==5120 else b)
         out=[]
         for stage in stages:
+            stage.short=short.get(name) if stage.main else None
             stage.publisher=publish.get(name) if stage.main else None
             stage.inverse=inverse.get(name)
             stage.qb_fused=qb.get(name)
@@ -147,7 +158,7 @@ def measure(args,stages,stream,inputs,banks,packed):
             stage.wait_down=stage.main and ('wait' in name.split('+') or stage.down is not None)
             stage.front=fronts.get(name)
             stage.roll=rolls.get(name)
-            stage.finish=tail.get(name)
+            stage.finish=ends[name] if stage.main and name in ends else tail.get(name)
             stage.merge=vec.get(name,torch.ops.lx_a3_sparse.merge)
             stage.mm=packed if layout=='packed' else slots.get(name,mm)
             out.extend(stage.run(f'{mode}@{up}x{down}'))

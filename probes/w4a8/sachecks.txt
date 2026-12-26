@@ -1,0 +1,91 @@
+short checked 0 1 49152
+short checked 8 1 442368
+short checked 16 1 835584
+short checked 32 1 1622016
+short checked 63 1 3145728
+end checked 0 24 29491200
+end checked 8 24 265420800
+end checked 16 24 501350400
+end checked 31 24 943718400
+sarank831
+mirrored 32 up channels into gate padding
+initial GiB 7.667028903961182
+banks 8 GiB 11.300391674041748
+banks 16 GiB 18.56736135482788
+banks 24 GiB 25.83448886871338
+banks 32 GiB 33.10180616378784
+banks 40 GiB 40.368823528289795
+S4 staged 144 40 47815065600
+staged W2 640 40 25165824000
+checked nz direct [0, 48, 95]
+checked nz narrow192x2 [0, 48, 95]
+switch s4d 0.6 seconds
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+end20 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+end20 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+end17 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+end12 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+end12+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+end17+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+end20+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+end20+b [0, 48, 95]
+switch nz 0.64 seconds
+completed 16
+switch s4d 0.6 seconds
+completed 32
+switch nz 0.64 seconds
+completed 48
+switch s4d 0.59 seconds
+completed 64
+switch nz 0.64 seconds
+completed 80
+switch s4d 0.59 seconds
+completed 96
+switch nz 0.64 seconds
+checked nz direct [0, 48, 95]
+switch s4d 0.59 seconds
+all outputs 96 43 125337600 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+end20 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+end20 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+end12 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+end17
+sarank2479
+mirrored 32 up channels into gate padding
+initial GiB 7.667028903961182
+banks 8 GiB 11.300391674041748
+banks 16 GiB 18.56736135482788
+banks 24 GiB 25.83448886871338
+banks 32 GiB 33.10180616378784
+banks 40 GiB 40.368823528289795
+S4 staged 144 40 47815065600
+staged W2 640 40 25165824000
+checked nz direct [0, 48, 95]
+checked nz narrow192x2 [0, 48, 95]
+switch s4d 0.6 seconds
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+end12 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+end17 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+end20 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+end20 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+end20+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+end20+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+end17+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+end12+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+b [0, 48, 95]
+switch nz 0.64 seconds
+completed 16
+switch s4d 0.6 seconds
+completed 32
+switch nz 0.64 seconds
+completed 48
+switch s4d 0.6 seconds
+completed 64
+switch nz 0.64 seconds
+completed 80
+switch s4d 0.6 seconds
+completed 96
+switch nz 0.64 seconds
+checked nz direct [0, 48, 95]
+switch s4d 0.6 seconds
+all outputs 96 43 125337600 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+end20 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+end20 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+end12 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa0+end17

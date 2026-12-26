@@ -135,6 +135,24 @@ case "${1:-confirm}" in
         python3 extract_timeline.py "$out/slimtrace" | tr -d '\r' > "$out/slimkernels.csv"
         python3 verify_projection.py "$out" converted
         ;;
+    sa)
+        build_tp8
+        bash compbuild.sh
+        bash shortbuild.sh
+        bash endbuild.sh
+        python3 shortkv.py > "$out/shortkv.log" 2>&1
+        python3 flatend.py > "$out/flatend.log" 2>&1
+        grep '^{' "$out/shortkv.log" > "$out/sascreen.jsonl"
+        grep '^{' "$out/flatend.log" > "$out/endscreen.jsonl"
+        grep '^short checked' "$out/shortkv.log" > "$out/sachecks.txt"
+        grep '^end checked' "$out/flatend.log" >> "$out/sachecks.txt"
+        b=s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4
+        tag=sa
+        keys=("$b" "$b+sa0" "$b+end20" "$b+sa0+end20" "$b+sa0+end12" "$b+sa0+end17")
+        indices=(3 2 1 5 4 0)
+        paired_tp8
+        python3 verify_short.py "$out"
+        ;;
     cp)
         build_tp8
         bash compbuild.sh
@@ -316,5 +334,5 @@ case "${1:-confirm}" in
         done
         python3 verify_ep.py "$out"
         ;;
-    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp or slots' >&2; exit 2 ;;
+    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp, sa or slots' >&2; exit 2 ;;
 esac
