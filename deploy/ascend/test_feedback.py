@@ -1,6 +1,7 @@
 """Exercise the local export with real report code and a synthetic benchmark."""
 import io
 import json
+from copy import deepcopy
 from contextlib import redirect_stdout
 import unittest
 
@@ -125,6 +126,40 @@ class FeedbackTests(unittest.TestCase):
         row[0]=row[1]
         with self.assertRaisesRegex(ValueError,'Repeated expert'):
             route_data.aliases(raw,'target')
+
+    def test_precision_passes(self):
+        results=[]
+        for mode in comm910.PRECISION+comm910.PRECISION[::-1]:
+            ranks=[dict(rank=i,env=dict(HCCL_OP_EXPANSION_MODE='AIV',HCCL_DETERMINISTIC=None),
+                        device='private',ms=[1.0]*64,compute_ms=[8.]*64,combined_ms=[10.]*64,
+                        fp_hashes=['redacted']*6,fp_max_abs=.02,exact_elements=comm910.ELEMENTS*15,
+                        method=comm910.METHOD.get(mode,'bf16'),spaced_fp_hashes=['redacted']*6,
+                        spaced_fp_max_abs=.02,fp_ref_mismatches=0,spaced_fp_ref_mismatches=0)
+                   for i in range(8)]
+            if mode=='aiv' and results:
+                ranks[3]['spaced_fp_hashes'][2]='different'
+            if mode=='aiv-fp32' and len(results)>3:
+                for r in ranks:
+                    r.update(fp_hashes=['changed']*6,spaced_fp_hashes=['changed']*6)
+            results.append(comm910.summarize(ranks,8,64,mode))
+        file=self.root/'comm.json'
+        file.write_text(json.dumps(results))
+        packet=feedback.communication(file)
+        self.assertEqual([r['consistent_across_passes'] for r in packet],[False,False,True,True,False,False])
+        self.assertTrue(packet[-1]['fp_ranks_equal'])
+        self.assertFalse(packet[-1]['spaced_fp_ranks_equal'])
+        self.assertFalse(packet[-1]['spaced_fp_replay_stable'])
+        self.assertEqual(packet[1]['fp_ref_mismatches'],0)
+        self.assertNotIn('redacted',json.dumps(packet))
+        self.assertNotIn('private',json.dumps(packet))
+        for bad in (results[:-1],results[1:]+results[:1],results[:3]+results[:3]):
+            file.write_text(json.dumps(bad))
+            with self.assertRaises(ValueError):feedback.communication(file)
+        for k,v in [('method','fp32'),('spaced_fp_hashes',[]),('fp_ref_mismatches',-1)]:
+            altered=deepcopy(results)
+            altered[2]['ranks'][0][k]=v
+            file.write_text(json.dumps(altered))
+            with self.assertRaises(ValueError):feedback.communication(file)
 
     def test_collective(self):
         result=[]

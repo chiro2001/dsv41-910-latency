@@ -41,3 +41,18 @@ python3 probes/engine8/verify_comm.py
 ```
 
 最后一条命令在 CPU 上复算已归档数据。
+
+
+## 归约精度对照
+
+用同一组 BF16 部分和，比较直接 BF16 SUM、转 FP32 后 SUM、AllGather 后按 rank 递增顺序用 FP32 累加。最后两种方法只在输出时舍入到 BF16。[固定顺序内核](../runner/ranksum910.py)每个程序处理连续 1024 个元素，归约占用 25 或 30 个程序。AllGather 按 rank 数增加暂存量，八路 T6 的局部暂存约 480 KiB。两路结果无法代替八路网络测量。
+
+在相同双 DIE 环境运行 `python3 deploy/ascend/comm910.py --world 2 --compare precision`，需将 `runner` 加入 `PYTHONPATH`。测试请求 AIV，不断言每个算子都选用相同的通信内核。每个进程组执行一个方向，分别为 ABC 和 CBA。表内均值取自[两次记录](../probes/engine8/comm/precision.json)，单位为 ms。P95 一列是每次的 P95 再取平均。
+
+| 88 次通信与本地转换 | 连续通信 | P95 | 穿插计算后的增量 | 两轮所有输出相同 |
+|---|---:|---:|---:|---|
+| A · BF16 SUM | 0.529 | 0.532 | 0.508 | 是 |
+| B · FP32 SUM | 1.130 | 1.133 | 1.109 | 是 |
+| C · BF16 AllGather 与本地 FP32 求和 | 0.795 | 0.798 | 0.822 | 是 |
+
+每个方法使用同一组整数先逐值检查，再额外用固定随机 BF16 输入分别在连续图和穿插单位投影的图中各复测 6 次。`consistent_across_passes` 在反馈中表示同一方法、所有 rank、重放、图形和两轮结果的摘要全部相等。`fp_ref_mismatches` 和 `spaced_fp_ref_mismatches` 是两种图各自相对于 CPU 逐 rank FP32 加法再转 BF16 的逐元素不等数，取该轮所有 rank 和重放的最大值。两个加数时三种方法都得到零差异。多加数时 FP32 也有舍入顺序的影响。判断加速前仍须复核真实八路输出和精度。

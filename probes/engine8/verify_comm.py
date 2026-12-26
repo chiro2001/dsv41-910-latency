@@ -27,6 +27,15 @@ def graphs():
               *[round(mean(x[k] for x in rows if x['mode']==mode),4) for k in ('mean_ms','added_ms')])
 
 
+def precision():
+    rows=json.loads((DATA/'precision.json').read_text())
+    assert all(comm910.check_precision(rows,world=2))
+    assert all(r['fp_ref_mismatches']==r['spaced_fp_ref_mismatches']==0 for r in rows)
+    for mode in comm910.PRECISION:
+        print('2 ranks',mode,'reduce and projection increment, ms',
+              *[round(mean(r[k] for r in rows if r['mode']==mode),4) for k in ('mean_ms','added_ms')])
+
+
 def check(name,mode):
     p=DATA/(name+'.jsonl')
     rows=records(p)
@@ -51,6 +60,7 @@ def check(name,mode):
 if __name__=='__main__':
     if not __debug__:raise RuntimeError('Enable assertions')
     graphs()
+    precision()
     a=check('commDef','default')
     b=check('commAiv','aiv')
     print('Dual rank step difference',*[round(a[n]-b[n],6) for n in (128,2048)])

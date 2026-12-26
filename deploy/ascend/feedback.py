@@ -18,7 +18,9 @@ SCHEMA='dsv41-910-feedback-v1'
 SETTINGS=('lengths','context','memory','repeat','tokens','temperature','seed','diagnose','operators','rank_trace','record_routes')
 GRID=('physical','effective','grid','w1_blocks','w2_blocks','shared_up_blocks','shared_down_blocks')
 COMMS=('world','repeats','reduces','mean_ms','p50_ms','p95_ms','us_per_call','compute_ms','combined_ms',
-       'added_ms','exact_elements','fp_replay_stable','fp_ranks_equal','fp_max_abs')
+       'added_ms','exact_elements','fp_replay_stable','fp_ranks_equal','fp_max_abs',
+       'spaced_fp_replay_stable','spaced_fp_ranks_equal','same_result_with_compute','spaced_fp_max_abs',
+       'fp_ref_mismatches','spaced_fp_ref_mismatches')
 
 
 def numbers(obj):
@@ -40,8 +42,11 @@ def fields(obj,keys):
 
 
 def communication(path):
-    from comm910 import summarize
+    from comm910 import check_precision, summarize
     rows=json.loads(path.read_text())
+    if len(rows)==6:
+        return [dict(mode=r['mode'],consistent_across_passes=ok,**fields(r,COMMS))
+                for r,ok in zip(rows,check_precision(rows))]
     require(len(rows) in (2,4),'Missing communication passes')
     result=[]
     for row in rows:

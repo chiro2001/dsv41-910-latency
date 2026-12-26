@@ -37,6 +37,8 @@ OUT="runs/comm-$(date +%Y%m%d-%H%M%S)"
 ./bench8.sh comm-check --soc a2 --version 0.35 --offline --output "$OUT"
 ```
 
+需要隔离求和顺序时，用独立输出目录为 `comm-check` 加 `--comm-precision`。前提与上述 AIV 诊断相同。它会为两次方向相反的测试分别启动新进程组，三种方法共享一次进程初始化。给定相同 BF16 输入，第二种方法转换成 FP32 再归约，第三种使用 BF16 AllGather 和一个固定顺序的 Triton 求和内核，两者最后均转回 BF16。计时包含所有转换。不能与 `--hccl-mode deterministic` 组合。输出说明见[归约精度对照](comm-graph.md#归约精度对照)。此选项不改变模型的归约方法。
+
 可另传 `--hccl-mode deterministic`，比较继承配置与 `HCCL_DETERMINISTIC=true`，保留其余环境变量。参考 [CANN 确定性配置](https://www.hiascend.com/doc_center/source/zh/canncommercial/900/API/hcclug/hcclenvref_07_0010.html)。已经打开该设置的镜像没有可比较的变化。此选项仅用于定位数值不稳，不能保证模型输出一致。下列 ABBA 说明适用于默认展开模式对照。
 
 1. 保留输出的四行 `HCCL_GRAPH` 和本地 `$OUT/comm.json`。采用 ABBA 顺序，每次用独立的 torchrun 启动。A 保留镜像环境，B 显式请求 AIV。如果镜像本身设置了 AIV，B 会清除展开模式以测默认行为。不会清除确定性设置。检查每个结果中的 `env`。

@@ -65,6 +65,34 @@ class HostTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 comm910.summarize(rows,8,64,'inherit')
 
+    def test_precision_check(self):
+        with TemporaryDirectory() as tmp:
+            dest=Path(tmp)/'results'
+            argv=['host','comm-check','--soc','a2','--offline','--runtime','ascend',
+                  '--comm-precision','--output',str(dest)]
+            def fake(cmd,**kwargs):
+                self.assertIn('DSV41_COMM_COMPARE=precision',cmd)
+                self.assertNotIn('/weights',' '.join(cmd))
+                source=Path(next(x.split(':')[0] for x in cmd if x.endswith(':/source:ro')))
+                self.assertTrue((source/'runner/ranksum910.py').is_file())
+                summary=[]
+                for mode in comm910.PRECISION+comm910.PRECISION[::-1]:
+                    rows=[dict(rank=i,env=comm910.settings(comm910.configured(mode)),
+                               method=comm910.METHOD.get(mode,'bf16'),ms=[1.]*64,
+                               compute_ms=[8.]*64,combined_ms=[9.]*64,fp_hashes=['fp']*6,
+                               spaced_fp_hashes=['fp']*6,fp_max_abs=.01,spaced_fp_max_abs=.01,
+                               fp_ref_mismatches=0,spaced_fp_ref_mismatches=0,
+                               exact_elements=comm910.ELEMENTS*15) for i in range(8)]
+                    summary.append(comm910.summarize(rows,8,64,mode))
+                (dest/'comm.json').write_text(json.dumps(summary))
+            with patch.object(sys,'argv',argv),patch.object(host.subprocess,'run',side_effect=fake), \
+                 patch.dict(os.environ,{'HCCL_DETERMINISTIC':'false'}):
+                host.main()
+            for cmd in (['micro','--comm-precision'],['all','--comm-precision'],
+                        ['comm-check','--hccl-mode','deterministic','--comm-precision']):
+                with patch.object(sys,'argv',['host',*cmd]),self.assertRaises(SystemExit):
+                    host.main()
+
     def test_wo_fallback(self):
         layers = dict(layouts={'2/29':43}, a6=0, a5=3, b6=39, b5=3,
                       paths=dict(a6={'native':40},a5={'e':3},b6={'native':1,'f':39},b5={'f':3}),

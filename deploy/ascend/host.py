@@ -91,7 +91,7 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
            'runner/meta910.py','runner/engram910.py','runner/scan910.py','runner/dynamic910.py','runner/short910.py',
            'probes/w4a8/wogen.py','attention/woa910.asc','deploy/ascend/Dockerfile','deploy/ascend/inside.sh','deploy/ascend/build910.py',
            'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py','deploy/ascend/diagnostics.py',
-           'deploy/ascend/operators.py','deploy/ascend/rank_trace.py','deploy/ascend/route_data.py','runner/routes910.py','deploy/ascend/stages910.py','deploy/ascend/comm910.py']
+           'deploy/ascend/operators.py','deploy/ascend/rank_trace.py','deploy/ascend/route_data.py','runner/routes910.py','deploy/ascend/stages910.py','deploy/ascend/comm910.py','runner/ranksum910.py']
     for directory,names in (
         ('mhc','__init__.py adapter.py mhc910.py build.sh csrc/binding.cpp csrc/mhc910.asc'),
         ('mhc/exact','__init__.py prepare.py binding.cpp build.sh experiment.asc cube.h vector.h'),
@@ -247,7 +247,9 @@ def standalone(a, base):
                         '--samples',str(a.micro_samples),'--jobs',str(a.micro_jobs)]
             if a.micro_promote:
                 parameters+=['--promote',a.micro_promote]
-        if a.hccl_mode=='deterministic':
+        if a.comm_precision:
+            extra+=['-e','DSV41_COMM_COMPARE=precision']
+        elif a.hccl_mode=='deterministic':
             extra+=['-e','DSV41_COMM_COMPARE=deterministic']
     with tempfile.TemporaryDirectory(prefix='dsv41-probe-') as tmp:
         context(Path(tmp),paged=a.action=='paged-check',micro=micro,
@@ -291,8 +293,14 @@ def standalone(a, base):
                 raise ValueError('Reused T5 data changed')
             print('Verified',deeper)
     if a.action=='comm-check':
-        from comm910 import summarize
+        from comm910 import check_precision, summarize
         rows=json.loads((dest/'comm.json').read_text())
+        if a.comm_precision:
+            stable=check_precision(rows)
+            for row,ok in zip(rows,stable):
+                print('COMM_PRECISION',row['mode'],'consistent',ok,
+                      'added_ms',round(row['added_ms'],4),'fp_ref_mismatches',row['fp_ref_mismatches'])
+            return
         alternatives=('deterministic',) if a.hccl_mode=='deterministic' else ('aiv','default')
         if len(rows)!=4 or [r['mode'] for r in rows] not in (['inherit',k,k,'inherit'] for k in alternatives):
             raise ValueError('Incomplete HCCL comparison')
@@ -360,6 +368,8 @@ def main():
     p.add_argument('--micro-jobs',type=int,choices=build910.JOBS,help='micro alias of --build-jobs')
     p.add_argument('--micro-owner',choices=micro910.OWNERS,help='EP8 local owner, default busiest at each layer')
     p.add_argument('--native-only',action='store_true',help='omit local extensions and test only the native engine')
+    p.add_argument('--comm-precision',action='store_true',
+                   help='comm-check only: AIV BF16, FP32 AllReduce and fixed-order AllGather')
     p.add_argument('--hccl-mode',choices=('inherit','default','aiv','deterministic'),default='inherit',
                    help='inherit the image, reset expansion, request AIV, or set HCCL_DETERMINISTIC=true')
     select=p.add_mutually_exclusive_group()
@@ -391,6 +401,8 @@ def main():
             p.error('--rank-trace is for a real model run')
         a.operators=True
     expert_options=(a.micro_layers,a.micro_samples,a.micro_length,a.micro_owner,a.micro_promote,a.micro_routes)
+    if a.comm_precision and (a.action!='comm-check' or a.hccl_mode!='inherit'):
+        p.error('Use --comm-precision only with comm-check and no HCCL override')
     if a.build_jobs is not None and (a.action not in ('micro','build','all') or a.micro_jobs is not None):
         p.error('Use --build-jobs with micro, build or all, without --micro-jobs')
     a.build_jobs=a.build_jobs or build910.DEFAULT_JOBS
