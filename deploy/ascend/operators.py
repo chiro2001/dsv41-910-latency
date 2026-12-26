@@ -58,10 +58,12 @@ def read_csv(path):
 def windows(rows):
     # Align on the first target attention after each three-layer draft,
     # regardless of how many pieces were needed for the initial prefill.
+    def attention(name):
+        return name=='SparseFlashMlaVllm' or 'lx_paged_swa' in name or 'lx_paged_prefix' in name
     mids = [i for i, (_, key, _) in enumerate(rows) if key == 'prepare_dflash_inputs']
     starts = []
     for a,b in zip(mids, mids[1:]):
-        points = [i for i in range(a,b) if rows[i][1]=='SparseFlashMlaVllm']
+        points = [i for i in range(a,b) if attention(rows[i][1])]
         starts.append(points[3] if len(points)==43 else None)
     out = []
     for a,b in zip(starts, starts[1:]):
@@ -69,7 +71,7 @@ def windows(rows):
             continue
         part = rows[a:b]
         c = Counter(key for _,key,_ in part)
-        if c['SparseFlashMlaVllm']==43 and c['prepare_dflash_inputs']==1:
+        if sum(cnt for key,cnt in c.items() if attention(key))==43 and c['prepare_dflash_inputs']==1:
             out.append((rows[b][0]-rows[a][0], part))
     require(len(out)>=6,'Too few complete 40 + 3 attention cycles')
     return out
@@ -205,7 +207,9 @@ def feedback(root, plan, profiles):
                         ('reduce','hcom_allReduce'),
                         ('mhc_fast','lxr_mhc910_fast'),
                         ('mhc_qakv','^lx_roll$'),
-                        ('mhc_gate','^lxr_ffn_gate$'),
+                        ('mhc_gate',r'^lxr_ffn_gate$|lx_dual_gate'),
+                        ('paged_swa','lx_paged_swa'),
+                        ('paged_prefix','lx_paged_prefix'),
                         ('query','lx_qb8'),
                         ('smla','^SparseFlashMlaVllm$'),
                         ('plans','Metadata|plan_lookup'),

@@ -18,6 +18,7 @@ _shapes = {
 _validated = {}
 _seen = set()
 _graphs = set()
+_from_gate=None
 
 
 def coverage(e=384):
@@ -53,8 +54,11 @@ def _run(layer, x, ids, p, e, k, record):
     ops = torch.ops.lxr_nz8 if e == 384 else torch.ops.lxr_nz5
     qmode, umode, dmode = _shapes[e][2][k]
     first = record()
+    inputs=_from_gate(x,'routed') if _from_gate is not None else None
+    if inputs is not None and (qmode!=1 or e!=384 or k!=320):
+        raise ValueError('Unexpected routed input for T6 W4A8 quantization')
     mid, sm = ops.up(x, ids, layer.w13_weight, layer.w13_weight_scale, layer.w13_scale_bias,
-                     qmode, umode)
+                     qmode, umode,*(inputs or ()))
     second = record()
     raw = ops.down(mid, ids, layer.w2_weight, layer.w2_weight_scale, dmode)
     third = record()

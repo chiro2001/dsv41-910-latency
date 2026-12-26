@@ -1,0 +1,127 @@
+// Included by shortkv.asc. One T6 query and eight local heads per Cube.
+// When every compressed key is visible the logical order is [0, end / ratio).
+namespace {
+template<int Ratio>
+__aicore__ inline void read_cmp(const LocalTensor<B>& dst, GM_ADDR cache, GM_ADDR table,
+                               int rows, int k, int channels, int stride, int pages) {
+    constexpr int Page=128/Ratio;
+    for(int i=0;i<rows;i+=Page){
+        int page=gm<int32_t>(table).GetValue(i/Page);
+        if(page<0 || page>=pages)page=0;
+        int count=rows-i;
+        if(count>Page)count=Page;
+        Nd2NzParams cp{1,(uint16_t)count,(uint16_t)channels,0,H,(uint16_t)width(rows),1,0};
+        DataCopy(dst[i*16],gm<B>(cache)[int64_t(page)*stride+k],cp);
+    }
+}
+template<bool PV,int D>
+__aicore__ inline void gemm_tile(const LocalTensor<B>& a,const LocalTensor<B>& b,const LocalTensor<float>& c,
+                                 const LocalTensor<B>& tile,int first,int span,int rows) {
+    int n=width(rows);
+    for(int k=0;k<span;k+=D) {
+        int j=(k/D)%2;
+        if(k>=2*D) WaitFlag<HardEvent::M_MTE1>(j);
+        auto part=b[16384*j];
+        if constexpr(PV)tx(part,tile[k*n],n,D);
+        else ld(part,tile[k*n],n*D);
+        fence<HardEvent::MTE1_M>(j);
+        if constexpr(PV)mm(c[(first+k)*M],a,part,D,rows,true);
+        else mm(c,a[(first+k)*M],part,n,D,(first+k)==0);
+        PipeBarrier<PIPE_M>();
+        SetFlag<HardEvent::M_MTE1>(j);
+    }
+    WaitFlag<HardEvent::M_MTE1>(0);
+    WaitFlag<HardEvent::M_MTE1>(1);
+}
+template<int Ratio>
+__aicore__ inline void prefix_cube(GM_ADDR query, GM_ADDR swa, GM_ADDR cmp, GM_ADDR score,
+                                   GM_ADDR prob, GM_ADDR pv, int end, int t, GM_ADDR ot, GM_ADDR ct,
+                                   int pages, int windowStride, int cpages, int stride){
+    // 64 KiB reserved for Q and P, 128 KiB for SWA, 320 KiB for the prefix.
+    auto q=LocalTensor<B>(TPosition::A1,0,M*H);
+    auto p=LocalTensor<B>(TPosition::A1,16384,M*MaxRows*2);
+    auto win=LocalTensor<B>(TPosition::B1,65536,128*H);
+    auto cm=LocalTensor<B>(TPosition::B1,196608,320*H);
+    auto a=LocalTensor<B>(TPosition::A2,0,M*(H+2*MaxRows));
+    auto b=LocalTensor<B>(TPosition::B2,0,32768);
+    auto c=LocalTensor<float>(TPosition::CO1,0,2*M*(MaxRows+H));
+    int rows=len(end,Ratio,0), count=end/Ratio;
+    int span=count>320 ? 256 : H;
+    read(q,gm<B>(query)[t*Heads*H],Heads,H,M);
+    SetFlag<HardEvent::MTE2_MTE1>(2);
+    read_pages<128>(win,swa,ot,end-rows,rows,pages,windowStride);
+    SetFlag<HardEvent::MTE2_MTE1>(0);
+    if(count) {
+        read_cmp<Ratio>(cm,cmp,ct,count,0,span,stride,cpages);
+        SetFlag<HardEvent::MTE2_MTE1>(1);
+    }
+    WaitFlag<HardEvent::MTE2_MTE1>(2);
+    ld(a,q,M*H);
+    WaitFlag<HardEvent::MTE2_MTE1>(0);
+    gemm_tile<false,64>(a,b,c,win,0,H,rows);
+    fence<HardEvent::M_FIX>(0);
+    store(gm<float>(score)[t*2*MaxRows*Heads],c,width(rows));
+    CrossCoreSetFlag<2,PIPE_FIX>(1);
+    if(count) {
+        auto right=c[M*MaxRows];
+        WaitFlag<HardEvent::MTE2_MTE1>(1);
+        if(count<=256)gemm_tile<false,64>(a,b,right,cm,0,span,count);
+        else gemm_tile<false,32>(a,b,right,cm,0,span,count);
+        if(span<H) {
+            fence<HardEvent::MTE1_MTE2>();
+            read_cmp<Ratio>(cm,cmp,ct,count,span,span,stride,cpages);
+            fence<HardEvent::MTE2_MTE1>();
+            gemm_tile<false,32>(a,b,right,cm,span,span,count);
+        }
+        fence<HardEvent::M_FIX>(1);
+        store(gm<float>(score)[(t*2+1)*MaxRows*Heads],right,width(count));
+        CrossCoreSetFlag<2,PIPE_FIX>(2);
+    }
+    for(int i=0;i<(count?2:1);i++){
+        int actual=i?count:rows, n=width(actual);
+        auto pa=a[M*(H+i*MaxRows)];
+        auto dest=c[2*M*MaxRows+i*M*H];
+        CrossCoreWaitFlag(3+i);
+        read(p[i*M*MaxRows],gm<B>(prob)[(t*2+i)*MaxRows*Heads],Heads,n,M);
+        fence<HardEvent::MTE2_MTE1>();
+        ld(pa,p[i*M*MaxRows],M*n);
+        if(!i)gemm_tile<true,64>(pa,b,dest,win,0,H,actual);
+        else if(count<=256)gemm_tile<true,64>(pa,b,dest,cm,0,H,count);
+        else {
+            // For a wide prefix keep the latter 256 channels from QK.
+            gemm_tile<true,32>(pa,b,dest,cm,H-span,span,count);
+            if(span<H){
+                fence<HardEvent::MTE1_MTE2>();
+                read_cmp<Ratio>(cm,cmp,ct,count,0,span,stride,cpages);
+                fence<HardEvent::MTE2_MTE1>();
+                gemm_tile<true,32>(pa,b,dest,cm,0,span,count);
+            }
+        }
+        fence<HardEvent::M_FIX>(i);
+        store(gm<float>(pv)[(t*2+i)*H*Heads],dest,H);
+        CrossCoreSetFlag<2,PIPE_FIX>(5+i);
+    }
+}
+}
+template<int Ratio>
+__global__ __aicore__ void lx_paged_prefix(GM_ADDR q,GM_ADDR swa,GM_ADDR sink,GM_ADDR seq,
+        GM_ADDR score,GM_ADDR prob,GM_ADDR pv,GM_ADDR out,GM_ADDR table,GM_ADDR cmp,GM_ADDR ct,
+        int capacity,int pages,int windowStride,int cpages,int stride){
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
+    int i=GetBlockIdx();
+    int t=i;
+    if ASCEND_IS_AIV t=i/2;
+    int total=gm<int32_t>(seq).GetValue(0);
+    if(total<6 || total>capacity || total/Ratio>512)total=6;
+    int end=total-5+t;
+    if ASCEND_IS_AIC prefix_cube<Ratio>(q,swa,cmp,score,prob,pv,end,t,table,ct,pages,windowStride,cpages,stride);
+    if ASCEND_IS_AIV {
+        if(end/Ratio>0)vector<0,2>(sink,score,prob,pv,out,end,Ratio,t,i%2,nullptr,nullptr,nullptr);
+        else vector<0,1>(sink,score,prob,pv,out,end,Ratio,t,i%2,nullptr,nullptr,nullptr);
+    }
+}
+#define LX_PREFIX_CALL(R) lx_paged_prefix<R><<<6,nullptr,stream>>>(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[9],a[10],capacity,pages,windowStride,cpages,stride)
+extern "C" void lx_prefix(void *stream,int ratio,int capacity,int pages,int windowStride,int cpages,int stride,uint8_t** a){
+    if(ratio==1){LX_PREFIX_CALL(1);}
+    if(ratio==2){LX_PREFIX_CALL(2);}
+}

@@ -36,16 +36,38 @@ Ptr arg(const Tensor& x,const Tensor& a,at::ScalarType type,int64_t count) {
     return ptr(a);
 }
 
+std::tuple<Tensor,Tensor> quantize(const Tensor& x,int64_t qmode) {
+    TORCH_CHECK(qmode>=0 && qmode<3);
+    auto i=arg(x,x,at::kBFloat16,Tokens*5120);
+    auto q=at::empty({Tokens,5120},x.options().dtype(at::kChar));
+    auto sx=at::empty({Tokens},x.options().dtype(at::kFloat));
+    auto a=ptr(q), z=ptr(sx);
+    auto stream=c10_npu::getCurrentNPUStream().stream();
+    at_npu::native::OpCommand cmd;
+    cmd.Name(LX_NAME "reference_quant").SetCustomHandler([=](){
+        nz8_quant(stream,i,a,z,qmode);
+        return 0;
+    });
+    cmd.Run();
+    return {q,sx};
+}
 std::tuple<Tensor,Tensor> up(const Tensor& x,const Tensor& ids,const Tensor& w,
-                            const Tensor& sc,const Tensor& bias,int64_t qmode,int64_t mode) {
+                            const Tensor& sc,const Tensor& bias,int64_t qmode,int64_t mode,
+                            const std::optional<Tensor>& bits,const std::optional<Tensor>& scale) {
     TORCH_CHECK(qmode>=0 && qmode<3 && mode>=0 && mode<32);
     TORCH_CHECK(w.sizes()==at::IntArrayRef({Experts,5120,72}));
     TORCH_CHECK(x.sizes()==at::IntArrayRef({Tokens,5120}));
     auto i=arg(x,x,at::kBFloat16,Tokens*5120), tags=arg(x,ids,at::kInt,Slots);
     auto weight=arg(x,w,at::kInt,Experts*5120*72), scales=arg(x,sc,at::kLong,Experts*576);
     auto b=arg(x,bias,at::kFloat,Experts*576);
-    auto q=at::empty({Tokens,5120},x.options().dtype(at::kChar));
-    auto sx=at::empty({Tokens},x.options().dtype(at::kFloat));
+    TORCH_CHECK(bits.has_value()==scale.has_value());
+    const bool ready=bits.has_value();
+    TORCH_CHECK(!ready || (Tokens==6 && qmode==1 &&
+                bits->sizes()==at::IntArrayRef({Tokens,5120}) && scale->sizes()==at::IntArrayRef({Tokens})));
+    auto q=ready ? *bits : at::empty({Tokens,5120},x.options().dtype(at::kChar));
+    auto sx=ready ? *scale : at::empty({Tokens},x.options().dtype(at::kFloat));
+    arg(x,q,at::kChar,Tokens*5120);
+    arg(x,sx,at::kFloat,Tokens);
     auto raw=at::empty({2*Slots,576},x.options().dtype(at::kHalf));
     auto mid=at::empty({Slots,320},q.options());
     auto sm=at::empty({Slots},sx.options());
@@ -53,7 +75,7 @@ std::tuple<Tensor,Tensor> up(const Tensor& x,const Tensor& ids,const Tensor& w,
     auto stream=c10_npu::getCurrentNPUStream().stream();
     at_npu::native::OpCommand cmd;
     cmd.Name(LX_NAME "up").SetCustomHandler([=](){
-        nz8_quant(stream,i,a,z,qmode);
+        if(!ready) nz8_quant(stream,i,a,z,qmode);
         nz8_up(stream,a,tags,weight,scales,r,mode);
         nz8_act(stream,r,tags,b,z,m,s);
         return 0;
@@ -102,7 +124,9 @@ TORCH_LIBRARY(lxr_nz5,m) {
 #else
 TORCH_LIBRARY(lxr_nz8,m) {
 #endif
-    m.def("up(Tensor x, Tensor ids, Tensor w, Tensor sc, Tensor bias, int qmode, int mode) -> (Tensor, Tensor)");
+    m.def("up(Tensor x, Tensor ids, Tensor w, Tensor sc, Tensor bias, int qmode, int mode, Tensor? bits=None, Tensor? scale=None) -> (Tensor, Tensor)");
+    m.def("quantize(Tensor x, int qmode) -> (Tensor, Tensor)");
+    m.impl("quantize",c10::DispatchKey::PrivateUse1,&quantize);
     m.def("down(Tensor mid, Tensor ids, Tensor w, Tensor sc, int mode) -> Tensor");
     m.def("combine(Tensor raw, Tensor bias, Tensor scales, Tensor ids, Tensor weights) -> Tensor");
     m.impl("up",c10::DispatchKey::PrivateUse1,&up);

@@ -8,6 +8,7 @@ import torch_npu as n
 _ready={}
 _active=set()
 _captured=set()
+_from_gate=None
 
 
 def coverage():
@@ -31,7 +32,8 @@ def _swiglu(self,raw,sx):
 def _forward(self,x,state,verify=False):
     u,d,up,down=state
     a,b=self.layer.gate_up_proj,self.layer.down_proj
-    q,s=n.npu_dynamic_quant(x)
+    prior=_from_gate(x,'shared') if _from_gate is not None else None
+    q,s=n.npu_dynamic_quant(x) if prior is None else prior
     raw=torch.ops.lxr_share8.up(q,up,u)
     act,scale=_swiglu(self,raw,s)
     out=torch.ops.lxr_share8.down(act,down,b.weight_scale,scale,d)

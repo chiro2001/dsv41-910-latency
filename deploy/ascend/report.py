@@ -16,14 +16,20 @@ FUSED_TP = 'fast-qb-wo-fused'
 FUSED_EP = FUSED_TP + '-ep'
 FUSED_WKV_TP = FUSED_TP + '-wkv'
 FUSED_WKV_EP = FUSED_WKV_TP + '-ep'
-BOUNDARY_PROFILES = (FUSED_TP, FUSED_EP, FUSED_WKV_TP, FUSED_WKV_EP)
-WKV_PROFILES = (WKV_TP, WKV_EP, FUSED_WKV_TP, FUSED_WKV_EP)
+PAGED_TP = 'fast-qb-wo-paged'
+PAGED_EP = PAGED_TP + '-ep'
+DUAL_TP = PAGED_TP + '-dq'
+PAGED_PROFILES = (PAGED_TP, PAGED_EP, DUAL_TP)
+PAGED_CHECKS = (40*6+3*5)*8*512*4
+BOUNDARY_PROFILES = (FUSED_TP, FUSED_EP, FUSED_WKV_TP, FUSED_WKV_EP, *PAGED_PROFILES)
+WKV_PROFILES = (WKV_TP, WKV_EP, FUSED_WKV_TP, FUSED_WKV_EP, *PAGED_PROFILES)
 W8_PROFILES = (W8_TP, W8_EP, *WKV_PROFILES, FUSED_TP, FUSED_EP)
 AUX_PROFILES = (AUX_TP, AUX_EP, *W8_PROFILES)
-NZ_DRAFT = ('nz-draft', 'fast-qb-wo-nz-draft', AUX_TP, W8_TP, WKV_TP, FUSED_TP, FUSED_WKV_TP)
+NZ_DRAFT = ('nz-draft', 'fast-qb-wo-nz-draft', AUX_TP, W8_TP, WKV_TP, FUSED_TP, FUSED_WKV_TP,
+            PAGED_TP, DUAL_TP)
 NZ_PROFILES = ('nz', 'fast-qb-wo-nz', *NZ_DRAFT)
 STREAM_PROFILES = ('stream-ep', 'fast-qb-stream-ep', 'fast-qb-wo-stream-ep', AUX_EP, W8_EP, WKV_EP,
-                   FUSED_EP, FUSED_WKV_EP)
+                   FUSED_EP, FUSED_WKV_EP, PAGED_EP)
 PROFILES = (*NZ_PROFILES, *STREAM_PROFILES, 'native', 'fast', 'fast-qb', 'fast-qb-wo', 'native-ep', 'fast-ep', 'fast-qb-ep', 'fast-qb-wo-ep')
 DRAFTS = 'vllm:spec_decode_num_drafts'
 PROPOSED = 'vllm:spec_decode_num_draft_tokens'
@@ -95,11 +101,30 @@ def check_inspection(inspection, profile, soc, w2_k=None):
                         f'expected {dims} int32')
 
 
-def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=False, probe_boundary=None):
+def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=False, probe_boundary=None,
+                probe_paged=None, probe_dual=None):
+    paged = item['hooks'].get('paged910')
+    if profile in PAGED_PROFILES or probe_paged:
+        expected = dict(t5=3, t6=2)
+        if profile in PAGED_PROFILES or probe_paged=='prefix':
+            expected.update(c1=20, c2=18, checked=PAGED_CHECKS)
+        if probe_paged=='legacy-prefix' and profile not in PAGED_PROFILES:
+            expected.update(c1=20, c2=18)
+        require(paged==expected, f'Incomplete paged attention on rank {item["rank"]}: {paged}')
+    else:
+        require(paged is None, f'Unexpected paged attention on rank {item["rank"]}')
     if profile in BOUNDARY_PROFILES:
         require(probe_boundary is None, 'Already using both mHC projections')
         probe_boundary='both'
     boundary = item['hooks'].get('boundary910')
+    dual = (boundary or {}).get('dual')
+    if profile==DUAL_TP or probe_dual is not None:
+        mode=4 if profile==DUAL_TP else probe_dual
+        require(dual==dict(mode=mode, routed=40, shared=40)
+                and item['hooks'].get('nz8',{}).get('widths')==[320],
+                f'Incomplete dual quantization on rank {item["rank"]}: {dual}')
+    else:
+        require(dual is None, f'Unexpected dual quantization on rank {item["rank"]}')
     if probe_boundary:
         for key,total in [('qa',39),('gate',43)]:
             expected=total if probe_boundary in ('both',key) else 0
@@ -333,6 +358,8 @@ def report(root, requested=None, *, audit=False):
         require(done.get('nz8', False) is (profile in NZ_PROFILES), 'Unexpected NZ expert configuration')
         require(done.get('nz5', False) is (profile in NZ_DRAFT), 'Unexpected NZ draft configuration')
         require(done.get('aux', False) is (profile in AUX_PROFILES), 'Unexpected auxiliary configuration')
+        require(done.get('paged', False) is (profile in PAGED_PROFILES), 'Unexpected paged attention')
+        require(done.get('dual') == ('4' if profile==DUAL_TP else None), 'Unexpected dual quantization')
         require(done.get('share8') == ('1,1' if profile in W8_PROFILES else None),
                 'Unexpected shared W8A8 configuration')
         require(done.get('wkv') == ('nd' if profile in WKV_PROFILES else None),
@@ -403,6 +430,9 @@ def report(root, requested=None, *, audit=False):
     pairs += [('native', WKV_TP), (W8_TP, WKV_TP), (W8_EP, WKV_EP),
               (AUX_TP, WKV_TP), (AUX_EP, WKV_EP)]
     pairs += [('native', FUSED_TP), ('native', FUSED_WKV_TP)]
+    pairs += [('native', PAGED_TP), ('native', DUAL_TP), (PAGED_TP, DUAL_TP),
+              (FUSED_WKV_TP, PAGED_TP), (FUSED_WKV_TP, DUAL_TP), (FUSED_WKV_EP, PAGED_EP),
+              ('fast-qb', PAGED_TP), ('fast-qb', DUAL_TP), ('fast-qb-ep', PAGED_EP)]
     for base, w8, wkv, fused, full in [('fast-qb', W8_TP, WKV_TP, FUSED_TP, FUSED_WKV_TP),
                                       ('fast-qb-ep', W8_EP, WKV_EP, FUSED_EP, FUSED_WKV_EP)]:
         pairs += [(w8, fused), (wkv, full), (fused, full), (base, full), (base, fused)]

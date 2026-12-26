@@ -14,7 +14,7 @@ import uuid
 
 from weights import validate
 from report import (PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES,
-                    W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES)
+                    W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES, DUAL_TP)
 from board import classify, detect
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -49,7 +49,7 @@ def devices(value):
     return ids
 
 
-def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False):
+def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged=False, dual=False):
     # Do not send weights, unrelated untracked files, logs or credentials to Docker.
     files=['LICENSE','env/base.sh','moe/vendor.sh','runner/trace910.py','runner/slot910.py',
            'runner/kv910.py','runner/qkv910.py','runner/wo910.py','runner/w2pad910.py',
@@ -82,6 +82,13 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False):
     if boundary:
         files.extend(['runner/boundary910.py','qkv/boundary_binding.cpp','qkv/build_boundary.sh',
                       'mhc/quant/quant.h','probes/w4a8/mix.asc','probes/w4a8/gate.asc'])
+    if paged:
+        files.extend(['runner/paged910.py','runner/paged_reference.py',
+                      'qkv/paged_binding.cpp','qkv/build_paged.sh',
+                      'probes/w4a8/shortkv.asc','probes/w4a8/paged_prefix.h'])
+    if dual:
+        files.extend('probes/w4a8/'+x for x in
+                     ('dualgen.py','dualbuild.sh','splitgen.py','gate_split.h'))
     files=list(dict.fromkeys(files))
     for name in files:
         src=ROOT/name
@@ -100,12 +107,13 @@ def revision():
 
 def build(a,base,rev):
     with tempfile.TemporaryDirectory(prefix='dsv41-build-') as d:
-        context(Path(d), a.nz8, a.stream_ep, a.share8, a.boundary)
+        context(Path(d), a.nz8, a.stream_ep, a.share8, a.boundary, a.paged, a.dual)
         cmd=[a.docker,'build','-f',d+'/deploy/ascend/Dockerfile','-t',a.image,
              '--build-arg','BASE_IMAGE='+base,'--build-arg','SOC='+a.soc,'--build-arg','REVISION='+rev,
              '--build-arg','KERNELS='+str(int(a.build_fast)),'--build-arg','NZ8='+str(int(a.nz8)),
              '--build-arg','NZ5='+str(int(a.nz5)),'--build-arg','STREAM_EP='+str(int(a.stream_ep)),
-             '--build-arg','SHARE8='+str(int(a.share8)),'--build-arg','BOUNDARY='+str(int(a.boundary))]
+             '--build-arg','SHARE8='+str(int(a.share8)),'--build-arg','BOUNDARY='+str(int(a.boundary)),
+             '--build-arg','PAGED='+str(int(a.paged)),'--build-arg','DUAL='+str(int(a.dual))]
         if a.offline:
             subprocess.run([a.docker,'image','inspect',base],stdout=subprocess.DEVNULL,check=True)
             cmd+=['--pull=false','--network=none']
@@ -202,6 +210,8 @@ def main():
     a.share8=any(k in W8_PROFILES for k in profiles)
     a.wkv=any(k in WKV_PROFILES for k in profiles)
     a.boundary=any(k in BOUNDARY_PROFILES for k in profiles)
+    a.paged=any(k in PAGED_PROFILES for k in profiles)
+    a.dual=DUAL_TP in profiles
     if a.aux and (a.draft!='graph' or not 1026<=a.context<=16384):
         p.error('aux requires --draft graph and --context from 1026 to 16384')
     needs_fast=any(k.startswith('fast') for k in profiles)
@@ -224,6 +234,8 @@ def main():
         suffix+='-stream-ep'
     if a.share8:suffix+='-w8'
     if a.boundary:suffix+='-fused'
+    if a.paged:suffix+='-paged'
+    if a.dual:suffix+='-dq'
     a.image=a.image or 'dsv41-8rank:'+a.soc+'-openeuler'+suffix
     if base==a.image or a.image.startswith('-'):p.error('choose a distinct target image')
     rev=revision()
@@ -252,6 +264,10 @@ def main():
         raise ValueError('rebuild the image with a WKV profile')
     if a.action!='check' and a.boundary and labels.get('io.dsv41.boundary')!='1':
         raise ValueError('rebuild the image with a fused profile')
+    if a.action!='check' and a.paged and labels.get('io.dsv41.paged')!='1':
+        raise ValueError('rebuild the image with paged attention')
+    if a.action!='check' and a.dual and labels.get('io.dsv41.dual')!='1':
+        raise ValueError('rebuild the image with dual quantization')
     if a.operators and labels.get('io.dsv41.operators')!='1':
         raise ValueError('rebuild this image before using --operators')
     if a.diagnose and labels.get('io.dsv41.diagnose')!='1':
@@ -289,6 +305,8 @@ def main():
             if a.tp8_w2_k not in (288,320):
                 raise RuntimeError('Missing TP8 W4A8 W2 probe result. Rebuild the benchmark image.')
             print('TP8 W4A8 W2 physical K',a.tp8_w2_k,flush=True)
+            if a.dual and a.tp8_w2_k!=320:
+                raise ValueError('Dual quantization requires TP8 W2 physical K=320. Use fast-qb-wo-paged for K=288.')
     if a.action!='check':
         from report import report
         report(dest)

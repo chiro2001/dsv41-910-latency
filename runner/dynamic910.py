@@ -117,6 +117,9 @@ def install():
 
     Impl._prepare_indexer_inputs=prep
     Impl._select_sparse_indices=select
+    # Consult exactly the same policy when a paged attention kernel replaces
+    # the sorted, fully visible prefix. No host read of device lengths.
+    Impl._lx_visible_prefix=applies
     G.capture=capture
     G.run_fullgraph=run
     G._lx_dynamic=True

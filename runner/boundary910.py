@@ -7,12 +7,30 @@ import torch_npu as npu
 _ready = {'qa':set(),'gate':set()}
 _seen = {'qa':set(),'gate':set()}
 _pending = {}
+_dual_mode = None
+_quantized = {}
+_reused = {'routed':set(),'shared':set()}
 
 
 def coverage():
-    if _pending:
+    if _pending or _quantized:
         raise RuntimeError('Missing mHC projection consumer')
-    return {s:dict(ready=len(_ready[s]), captured=len(_seen[s])) for s in _ready}
+    stats={s:dict(ready=len(_ready[s]), captured=len(_seen[s])) for s in _ready}
+    if _dual_mode is not None:
+        stats['dual']=dict(mode=_dual_mode,**{s:len(v) for s,v in _reused.items()})
+    return stats
+
+
+def consume_quant(x,branch):
+    payload=_quantized.pop(branch,None)
+    if payload is None:
+        return None
+    owner,y,q,scale=payload
+    if (x.data_ptr()!=y.data_ptr() or x.shape!=y.shape or x.dtype!=y.dtype or
+            not x.is_contiguous() or not torch.npu.is_current_stream_capturing()):
+        raise RuntimeError('Wrong mHC quantized consumer for '+branch)
+    _reused[branch].add(owner)
+    return q,scale
 
 
 def consume(module,x,op):
@@ -72,7 +90,12 @@ def _prepare(layer,t,op,index):
             ref.extend([q,s,npu.npu_quant_matmul(q,weight,ws,pertoken_scale=s,output_dtype=torch.bfloat16)])
         else:
             ref.append(consumer(ref[1]))
-        out=torch.ops.lxr_boundary.run(inp,packed,ws)
+        if _dual_mode is not None and op=='gate' and t==6:
+            ref.extend(torch.ops.lxr_nz8.quantize(ref[1],1))
+            ref.extend(npu.npu_dynamic_quant(ref[1]))
+            out=torch.ops.lxr_boundary.dual(inp,packed,_dual_mode)
+        else:
+            out=torch.ops.lxr_boundary.run(inp,packed,ws)
         if len(out)!=len(ref):
             raise RuntimeError('Unexpected number of mHC outputs')
         for i,(a,b) in enumerate(zip(ref,out)):
@@ -100,17 +123,36 @@ def _boundary(layer,x,residual,mixes,op):
         return None
     if id(consumer) in _pending:
         raise RuntimeError('Unused projection before next mHC boundary')
-    nr,y,post,comb,pre,*extra=torch.ops.lxr_boundary.run(inputs,packed,ws)
-    _pending[id(consumer)]=(y,extra[-1])
+    if _dual_mode is not None and op=='gate' and state[1]==6:
+        if _quantized:
+            raise RuntimeError('Unused quantized activations')
+        nr,y,post,comb,pre,value,q,s,sq,ss=torch.ops.lxr_boundary.dual(inputs,packed,_dual_mode)
+        _quantized['routed']=(id(consumer),y,q,s)
+        _quantized['shared']=(id(consumer),y,sq,ss)
+    else:
+        nr,y,post,comb,pre,*extra=torch.ops.lxr_boundary.run(inputs,packed,ws)
+        value=extra[-1]
+    _pending[id(consumer)]=(y,value)
     return nr,y,post,comb,pre
 
 
 def install():
+    global _dual_mode
     from vllm_ascend.models.deepseek_v41.model import DeepseekV41DecoderLayer as Layer, MHCMixes
     from vllm_ascend.worker.v2.model_runner import NPUModelRunner as Runner
     import qkv910
     qkv910._boundary_qa=consume
-    torch.ops.load_library(str(Path(__file__).resolve().parents[1]/'qkv/build/boundary.so'))
+    lib='boundary.so'
+    if 'LX_DUAL_MODE' in os.environ:
+        if (os.getenv('LX_NZ8')!='1' or os.getenv('LX_BOUNDARY')!='both' or
+                os.getenv('LX_TP8_W2_PAD')!='1' or os.getenv('LX_SHARE_MODE')!='1,1'):
+            raise ValueError('Dual quantization needs TP8, W2 K=320, W8 shared MLP and mHC projections')
+        _dual_mode=int(os.environ['LX_DUAL_MODE'])
+        if _dual_mode not in range(6):
+            raise ValueError('Invalid dual quantizer mode')
+        import nz8910,share8
+        nz8910._from_gate=share8._from_gate=consume_quant
+    torch.ops.load_library(str(Path(__file__).resolve().parents[1]/'qkv/build'/lib))
     load=Runner.load_model
     attn=Layer._try_fuse_attention_input
     ffn=Layer._forward_ffn
@@ -145,6 +187,8 @@ def install():
         y=layer.mlp(y,input_ids=input_ids,already_sequence_parallel=False)
         if id(layer.mlp.gate) in _pending:
             raise RuntimeError('The MoE module bypassed the fused gate')
+        if _quantized:
+            raise RuntimeError('Unused quantized data after mHC')
         return r,y,MHCMixes(pre=pre,post=post,comb=comb)
     Runner.load_model=loaded
     Layer._try_fuse_attention_input=attention

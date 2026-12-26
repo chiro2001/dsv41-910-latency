@@ -1,0 +1,103 @@
+"""Single-request BF16 paged SWA in the T6 verification and T5 draft graphs."""
+import os
+from pathlib import Path
+import torch
+
+_seen={6:set(),5:set()}
+_compressed={1:set(),2:set()}
+_checked=0
+
+
+def coverage():
+    stats={f't{k}':len(v) for k,v in _seen.items()}
+    if any(_compressed.values()):stats.update({f'c{k}':len(v) for k,v in _compressed.items()})
+    if _checked:stats['checked']=_checked
+    return stats
+
+
+def validate_sinks():
+    from vllm_ascend.models.deepseek_v41.model import DeepseekV41DecoderLayer as Layer
+    from vllm_ascend.worker.v2.model_runner import NPUModelRunner as Runner
+    from paged_reference import case
+    load=Runner.load_model
+    @torch.inference_mode()
+    def loaded(self,*args,**kwargs):
+        global _checked
+        result=load(self,*args,**kwargs)
+        groups={(6,0):[],(5,0):[],(6,1):[],(6,2):[]}
+        for model,t in ((self.model,6),(self.speculator.model,5)):
+            for m in model.modules():
+                if isinstance(m,Layer):
+                    attn=m.self_attn
+                    role=getattr(attn,'role',None)
+                    ratio=role.compress_ratio if role and role.has_long_context else 0
+                    groups[t,ratio].append(attn.attn_sink)
+        if [len(v) for v in groups.values()]!=[2,3,20,18]:
+            raise ValueError('Unexpected paged layer counts')
+        _checked=sum(case(t,sinks[0].device,torch.npu.current_stream(),ratio=r,sinks=sinks)
+                     for (t,r),sinks in groups.items())
+        print('LX_PAGED checked',_checked,'BF16 outputs using loaded attention sinks',flush=True)
+        return result
+    Runner.load_model=loaded
+
+
+def install():
+    from vllm.config import get_current_vllm_config
+    from vllm.forward_context import get_forward_context
+    from vllm_ascend.attention.dsa_v41 import AscendDSAV41Impl as Impl, wait_for_device_metadata, DeviceMetadataStage
+    cfg=get_current_vllm_config()
+    pc=cfg.parallel_config
+    if (cfg.scheduler_config.max_num_seqs!=1 or pc.prefill_context_parallel_size!=1
+        or pc.decode_context_parallel_size!=1 or cfg.speculative_config.num_speculative_tokens!=5
+        or cfg.cache_config.swa_bounded_replay):
+        raise ValueError('Expected BS1, unsharded, non-rebased T6/T5 SWA')
+    torch.ops.load_library(str(Path(__file__).resolve().parents[1]/'qkv/build/paged.so'))
+    orig=Impl._forward_attention
+    use_prefix=os.getenv('LX_PAGED_PREFIX')=='1'
+    if use_prefix and not hasattr(Impl,'_lx_visible_prefix'):
+        raise ValueError('Paged prefixes require length-specialized graphs')
+    if use_prefix:
+        validate_sinks()
+
+    def run(self,attn,q,metadata,compressed_indices,*,source_cache=None):
+        if not torch.npu.is_current_stream_capturing() or q.shape[0] not in (5,6):
+            return orig(self,attn,q,metadata,compressed_indices,source_cache=source_cache)
+        t=q.size(0)
+        ratio=self.role.compress_ratio if self.role.has_long_context else 0
+        if ratio and not (use_prefix and t==6 and self._lx_visible_prefix()):
+            return orig(self,attn,q,metadata,compressed_indices,source_cache=source_cache)
+        swa=metadata.swa
+        cache=attn.dsa_attn.swa_cache_layer.kv_cache
+        table=swa.block_table[:1]
+        seq=swa.seq_lens[:1]
+        sink=attn.attn_sink
+        if not _seen[t]:
+            print('LX_PAGED',t,swa.num_reqs,swa.num_actual_tokens,swa.num_input_tokens,
+                  swa.ori_mask_mode,swa.ori_win_left,swa.ori_win_right,swa.causal,
+                  [(list(x.shape),list(x.stride()),str(x.dtype)) if x is not None else None
+                   for x in (q,cache,sink,seq,table,swa.ori_sparse_indices,swa.ori_topk_length)],flush=True)
+        if (swa.num_reqs!=1 or swa.num_actual_tokens!=t or swa.num_input_tokens!=t
+                or swa.ori_mask_mode!=(4 if t==6 else 0) or swa.ori_win_left!=127 or swa.ori_win_right!=0
+                or bool(swa.causal)!=(t==6) or swa.replay_block_table is not None
+                or (swa.ori_topk_length is not None)!=(t==5) or (swa.ori_sparse_indices is not None)!=(t==5)
+                or getattr(attn,'packed_cache_ops',None) is not None
+                or q.shape!=(t,8,512) or attn.window_size!=128 or abs(attn.softmax_scale-512**-.5)>1.e-8):
+            raise ValueError('Unsupported paged SWA graph')
+        if ratio:
+            if source_cache is None:
+                source_cache=get_forward_context().no_compile_layers[self.long_kv_source_prefix].kv_cache
+            ct=metadata.attention.block_table[:1]
+            if not _compressed[ratio]:
+                print('LX_PREFIX',ratio,tuple(source_cache.shape),source_cache.stride(),
+                      tuple(ct.shape),ct.stride(),tuple(cache.shape),cache.stride(),flush=True)
+            wait_for_device_metadata(DeviceMetadataStage.ATTENTION,id(metadata.attention.smla_metadata))
+            out=torch.ops.lxr_paged.window(q,cache,sink,seq,table,source_cache,ct,ratio)
+            _compressed[ratio].add(id(attn))
+            return out
+        if source_cache is not None or self.role.compress_ratio in (1,2):
+            raise ValueError('Unexpected compressed context in the window-only path')
+        wait_for_device_metadata(DeviceMetadataStage.ATTENTION,id(swa.smla_metadata))
+        out=torch.ops.lxr_paged.window(q,cache,sink,seq,table)
+        _seen[t].add(id(attn))
+        return out
+    Impl._forward_attention=run

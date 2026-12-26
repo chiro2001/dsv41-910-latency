@@ -138,6 +138,49 @@ L128 的独立时间线中，[EP8](../probes/engine8/epbrej1kernels.csv) 有 11 
 
 按逻辑层号，从主干 2、8、14、20、24、28、32、36 的注意力起点到下一组 QKV 前，13 和 39 到 HcPost 前，另加草稿首个 QKV 到末层 HcPost 前。组首前处理、主干 0 和 1、Engram、验证、采样等均有部分留在组外。两次词表区间从 HcPost 到投影完成。边界为近似映射。Yuan 使用 8×950DT、MXFP8/FP4、专用多层核、真实拒绝判定，按 Markov 切窗。硬件、分片数、算法、负载和统计窗口均有差异，不能据此估计单个算子的硬件倍率。
 
+## 分页注意力和双量化
+
+基于上述 mHC 和 Engram 分列配置继续。下表均为八路尺寸，双 DIE 保留两路实际通信和合成接受判定。主表来自正式的 512 输出请求。表内各候选都用本布局原生组核对了 7 个输出摘要和 6 组接受计数。
+
+| A3 双 DIE | L128 平均 / P95 ms | L2048 平均 / P95 ms | L128 / L2048 折算 token/s |
+|---|---:|---:|---:|
+| [EP8 分列和融合](../probes/engine8/epb2.jsonl) | 14.360 / 15.725 | 15.428 / 16.713 | 324.6 / 302.1 |
+| [EP8 加分页注意力](../probes/engine8/eppg2.jsonl) | 13.137 / 14.903 | 15.040 / 16.339 | 354.8 / 309.9 |
+| [TP8 分列和融合复跑](../probes/engine8/tpfull2.jsonl) | 14.390 / 14.908 | 15.453 / 15.610 | 323.9 / 301.6 |
+| [TP8 加双量化](../probes/engine8/tpdual2.jsonl) | 14.178 / 14.732 | 15.052 / 15.232 | 328.8 / 309.7 |
+| [TP8 双量化与 5 层 SWA](../probes/engine8/tppd2.jsonl) | 14.039 / 14.586 | 14.922 / 15.106 | 332.0 / 312.4 |
+| [TP8 双量化再加 C1 和 C2](../probes/engine8/tpfx2.jsonl) | 13.175 / 14.136 | 14.892 / 15.077 | 353.8 / 313.0 |
+| [TP8 分页注意力，未开双量化](../probes/engine8/tppg2.jsonl) | 13.175 / 14.120 | 15.014 / 15.163 | 353.8 / 310.5 |
+| [TP8 双量化和分页注意力复跑](../probes/engine8/tpdq2.jsonl) | 13.161 / 14.105 | 14.836 / 15.030 | 354.1 / 314.2 |
+
+EP8 与 TP8 双量化的短输入平均只差 0.024 ms。长输入中 TP8 少 0.204 ms，且 P95 较低。两组 TP8 分页的差值仅 0.013 / 0.178 ms，双量化在短输入尚无稳定收益。EP8 各 rank 的路由负载与真实模型有差异，八卡需要独立验证。单 DIE 的 [TP8 双量化](../probes/engine8/tpdual1.jsonl) 和[只换 5 层 SWA](../probes/engine8/tppage1.jsonl) 对照分别为 13.253 / 14.203 和 13.034 / 14.060 ms。
+
+| A3 单 DIE，EP8，原生拒绝采样和 dummy logits | L128 平均 / P95 ms | L2048 平均 / P95 ms | L128 / L2048 折算 token/s |
+|---|---:|---:|---:|
+| [分列与融合](../probes/engine8/epbrej1.jsonl) | 12.719 / 13.921 | 13.710 / 14.905 | 366.5 / 340.0 |
+| [只换 5 层 SWA](../probes/engine8/eppr1.jsonl) | 12.524 / 13.725 | 13.493 / 14.703 | 372.2 / 345.4 |
+| [再加 C1 和 C2](../probes/engine8/epfxr1.jsonl) | 11.610 / 13.082 | 13.561 / 14.747 | 401.5 / 343.7 |
+| [命名配置复跑](../probes/engine8/eppgrej1.jsonl) | 11.785 / 13.279 | 13.744 / 14.945 | 395.5 / 339.1 |
+
+单 DIE 的短输入改善可复现，长输入差值在两次测量中改变符号。该测试保留拒绝采样计算，但没有真实路由、八路通信和实际有效输出。首测通过独立算子对照，命名配置额外验证了加载后的每层注意力 sink。
+
+单 DIE 的[纯 TP8 双量化与分页](../probes/engine8/tpdqrej1.jsonl)也使用原生拒绝采样。相对[融合分列组](../probes/engine8/tpbrej1.jsonl)，短输入从 13.445 降至 12.027 ms，长输入从 14.395 降至 13.831 ms，折算 387.6 / 337.0 token/s。与同布局原生组的 7 个输出摘要和 6 组接受计数一致。该组运行期间另有低优先级 CPU 编译，没有其他 NPU 测试并发。
+
+[分页内核](../runner/paged910.py)在图内从设备 seq_lens 和块表取数，保留各层实际页面跨度。T6 对每行只读当前可见的 128 行，T5 非因果窗口含最多 133 行。主干两处及草稿三处纯窗口层使用 [SWA](../probes/w4a8/shortkv.asc)。短请求额外启用 [C1、C2](../probes/w4a8/paged_prefix.h)，每个 Cube 处理 1 行的 8 个本地头，两个 Vector 核分担 softmax 和输出。压缩键不超过 320 行时在 L1 复用整份 KV，超过时按 256 个通道分块，先用 QK 最后读入的一半做 PV。可见压缩键超过 512 时按原生顺序筛选与读取，分档上界由 [dynamic910](../runner/dynamic910.py) 决定。
+
+[独立逐值检查](../probes/engine8/pagedcheck.jsonl)使用打乱的物理页、不同页面跨度及 4 种查询幅度，每种形状 192 次直接运行和 68 次图回放。计入回放原生与直接原生对照，共检查 30,900,224 个 BF16 元素。T6 的 C1、C2、SWA 及 T5 SWA 分别由 31.35、29.90、27.79、72.31 降到 12.85、12.05、10.68、10.26 µs。每次回放 32 次算子，去掉前 4 轮，取后 64 轮每次算子的中位数。命名配置还在每个 rank 以 43 层实际加载的 sink、随机 Q/KV 和 4 种长度逐值比较 4,177,920 项。任一层失败终止该组。
+
+[双量化](../runner/boundary910.py)只用于 TP8 K=320。在每层主干 FFN 门控核产生 mHC 归一化输出时，为路由 W4A8 和共享 W8A8 分别生成各自的量化输入与尺度。两个消费者都核对 BF16 张量地址、形状和图捕获状态。启动时逐层比较两套数值，保留原生 Top-K、路由和 T5 代码。短请求中 40 个主干门控变为 `lx_dual_gate`，3 个草稿门控不变，设备记录数每周期从 1,309 降为 1,229。
+
+| 独立 64 输出采样，14 个设备周期 | 主干注意力 ms | 索引和压缩 KV ms | 主干专家区间 ms | 设备周期 ms |
+|---|---:|---:|---:|---:|
+| [EP8 L128](../probes/engine8/eppg2kernels.csv) | 0.459 | 0.346 | 4.189 | 12.739 |
+| [EP8 L2048](../probes/engine8/eppg2Lkernels.csv) | 1.392 | 1.240 | 4.277 | 14.871 |
+| [TP8 双量化 L128](../probes/engine8/tpdq2kernels.csv) | 0.487 | 0.354 | 4.048 | 12.796 |
+| [TP8 双量化 L2048](../probes/engine8/tpdq2Lkernels.csv) | 1.384 | 1.258 | 4.172 | 14.872 |
+
+每个长输入周期保留 38 个原生稀疏注意力、5 个分页 SWA。长输入相对短输入的设备周期增量中，约 86% 到 87% 位于主干注意力和索引与压缩 KV 两个区间。按上述 Yuan 的近似分组重新统计 L128，EP8 的 Track F、MIX、其余位置分别为 8.313、0.407、2.660 ms，TP8 双量化对应 8.710、0.414、2.727 ms。
+
 ## 复跑与复核
 
 在 [A3 环境](reproduce.md)中准备清单中的 1214 元数据后，按实际分配设置 `DIES`。以下在仓库根目录执行。一次只启动一组。每次在 `probes/engine8/test.XXXXXX` 下单独输出，失败时查 `log`。
@@ -147,7 +190,8 @@ source env/base.sh
 source moe/vendor.sh
 (cd conf/1214 && sha256sum -c ../../env/1214.sha256)
 python3 runner/reduce.py --source conf/1214 --output models/e384 --experts 384 --draft-experts 128
-bash deploy/ascend/inside.sh build 1 1 1 1 1 1
+bash deploy/ascend/inside.sh build 1 1 1 1 1 1 1 1
+ASCEND_RT_VISIBLE_DEVICES=0 python3 probes/engine8/check_paged.py
 DIES=0 bash probes/engine8/replay.sh --profile native-ep
 DIES=0,1 bash probes/engine8/replay.sh --profile native
 DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb
@@ -168,6 +212,11 @@ DIES=0 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-fused-wk
 DIES=0 bash probes/engine8/replay.sh --profile native --reject
 DIES=0 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-fused-wkv
 DIES=0 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-fused-wkv --reject
+DIES=0 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-paged-ep --reject
+DIES=0 TRACE_RANK0=1 TRACE_LONG=1 bash probes/engine8/replay.sh --profile fast-qb-wo-paged-dq --reject
+DIES=0,1 TRACE_RANK0=1 TRACE_LONG=1 bash probes/engine8/replay.sh --profile fast-qb-wo-paged-ep
+DIES=0,1 TRACE_RANK0=1 TRACE_LONG=1 bash probes/engine8/replay.sh --profile fast-qb-wo-paged
+DIES=0,1 TRACE_RANK0=1 TRACE_LONG=1 bash probes/engine8/replay.sh --profile fast-qb-wo-paged-dq
 ```
 
 CPU 复核与导出单算子 CSV 无需 NPU。

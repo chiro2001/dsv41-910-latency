@@ -3,13 +3,17 @@ import argparse
 import json
 import math
 from pathlib import Path
-from statistics import mean
+from statistics import mean, median
 import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'deploy/ascend'))
 from report import (AUX_TP, AUX_EP, W8_EP, W8_TP, WKV_EP, WKV_TP, WKV_PROFILES, FUSED_WKV_EP, FUSED_WKV_TP,
-                    check_hooks, DRAFTS, ACCEPTED, PROPOSED)
+                    PAGED_EP, PAGED_TP, DUAL_TP, PAGED_PROFILES, check_hooks, DRAFTS, ACCEPTED, PROPOSED)
 import operators
+
+DUAL_PROBES={'tpdual1','tpdual2','tppd2','tpfx2'}
+WINDOW_PROBES={'eppr1','tppage1','tppd2'}
+PREFIX_PROBES={'epfxr1','tpfx2'}
 
 
 def read(path, physical, profile, extras=None, *, reject=False):
@@ -22,6 +26,11 @@ def read(path, physical, profile, extras=None, *, reject=False):
     wkv = profile in WKV_PROFILES
     boundary = 'both' if path.stem in ('epb2','tpb2') else None
     assert config.get('boundary')==boundary
+    dual=4 if path.stem in DUAL_PROBES else None
+    paged='legacy-prefix' if path.stem in PREFIX_PROBES else path.stem in WINDOW_PROBES
+    assert config.get('dual')==dual
+    assert bool(config.get('paged'))==bool(paged)
+    assert bool(config.get('prefix'))==(path.stem in PREFIX_PROBES)
     assert config.get('wkv') is None
     assert config.get('share')==('1,1' if shared else None)
     assert config.get('shared_stream',False) is (path.stem=='epshared2')
@@ -64,7 +73,7 @@ def read(path, physical, profile, extras=None, *, reject=False):
                 assert len(item['hooks'])==physical
                 for rank, hooks in enumerate(item['hooks']):
                     check_hooks(dict(rank=rank,hooks=hooks),profile,probe_shared=shared,probe_wkv=wkv,
-                                probe_boundary=boundary)
+                                probe_boundary=boundary,probe_dual=dual,probe_paged=paged)
                     if wkv:
                         assert hooks['engram_tp8']['widths']==[3712]
             for values,series in zip(times,item['ms']):
@@ -95,10 +104,57 @@ def read(path, physical, profile, extras=None, *, reject=False):
     return digests,stats
 
 
+def check_paged_reference(path):
+    tests=list(map(json.loads,path.read_text().splitlines()))
+    assert [(x['t'],x['ratio']) for x in tests]==[(6,1),(6,2),(6,0),(5,0)]
+    for x in tests:
+        t,r=x['t'],x['ratio']
+        ends=x['eager_ends']
+        assert x['window_stride']==(73856 if r else 65536)
+        assert x['cap']==8192 and len(ends)==192 and min(ends)==t
+        assert max(ends)==(512*r+r-1 if r else 8192)
+        assert {127,128,129,132,133,134,255,256,257}.issubset(ends)
+        assert x['captures']==32 and x['replays']==68
+        assert x['checked']==(len(ends)+2*x['replays'])*t*8*512
+        assert len(x['us'])==2 and all(len(v)==64 for v in x['us'])
+        assert all(math.isfinite(y) and y>0 for v in x['us'] for y in v)
+        assert x['medians']==list(map(median,x['us']))
+        print('attention T',t,'ratio',r,'native / paged us',*[round(v,4) for v in x['medians']])
+    assert sum(x['checked'] for x in tests)==30900224
+
+
+def check_paged_trace(root, name, profile, physical, *, long=False):
+    path=root/(name+('L' if long else '')+'kernels.csv')
+    info=operators.summarize(path)
+    assert info['cycles']>=6 and info['fixed_order'],name
+    assert info['stage_map']=='T6K5-boundary-v1',name
+    assert len(info['stage_cycle_ms'])==(17 if physical==1 else 19)
+    assert abs(sum(info['stage_cycle_ms'].values())-info['device_cycle_ms'])<1e-5
+    assert abs(sum(info['positions_us'].values())/1000-info['sum_position_medians_ms'])<1e-5
+    calls={row['op']:row['calls_per_step'] for row in info['by_name']}
+    def count(needle):
+        return sum(v for k,v in calls.items() if needle in k)
+    dual=name in DUAL_PROBES or profile==DUAL_TP
+    prefix=(name in PREFIX_PROBES or profile in PAGED_PROFILES) and not long
+    paged=prefix or name in WINDOW_PROBES or profile in PAGED_PROFILES
+    assert calls['lx_roll']==39 and calls['lxr_ffn_gate']==(3 if dual else 43)
+    assert count('lx_dual_gate')==(40 if dual else 0)
+    assert count('lx_paged_swa')==(5 if paged else 0)
+    assert count('lx_paged_prefixILi1')==(20 if prefix else 0)
+    assert count('lx_paged_prefixILi2')==(18 if prefix else 0)
+    assert calls.get('SparseFlashMlaVllm',0)==(0 if prefix else 38 if paged else 43)
+    assert calls.get('hcom_allReduce',0)==(88 if physical==2 else 0)
+    if not long:
+        assert info['records_per_cycle']==(1210 if physical==1 else 1309)-80*dual
+    print(path.name,'cycles',info['cycles'],'records',info['records_per_cycle'],
+          'device ms',round(info['device_cycle_ms'],4),'position ms',round(info['sum_position_medians_ms'],4))
+
+
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument('root',type=Path,nargs='?',default=Path(__file__).resolve().parent)
     a=ap.parse_args()
+    check_paged_reference(a.root/'pagedcheck.jsonl')
     meta='meta910,engram910,scan910'
     dyn=meta+',dynamic910'
     groups=[
@@ -122,6 +178,26 @@ def main():
             assert out==base,(ref,name,'different dummy token sequence')
             print(ref,'to',name,'matched',len(out),'mean delta ms',
                   [round(ms[k]-base_ms[k],4) for k in ms])
+    for n,ref,layout,tests in [
+        (1,'tpnative1','native',[('tpdual1',FUSED_WKV_TP),('tppage1',FUSED_WKV_TP)]),
+        (2,'tpnative2','native',[('tpfull2',FUSED_WKV_TP),('tpdual2',FUSED_WKV_TP),
+                                 ('tppd2',FUSED_WKV_TP),('tpfx2',FUSED_WKV_TP)]),
+        (1,'eprej1','native-ep',[('eppr1',FUSED_WKV_EP),('epfxr1',FUSED_WKV_EP),('eppgrej1',PAGED_EP)]),
+        (1,'tprej1','native',[('tpdqrej1',DUAL_TP)]),
+        (2,'native2','native-ep',[('eppg2',PAGED_EP)]),
+        (2,'tpnative2','native',[('tppg2',PAGED_TP),('tpdq2',DUAL_TP)])]:
+        reject='rej' in ref
+        def check_requests(name,profile):
+            path=a.root/(name+'.jsonl')
+            h,_=read(path,n,profile,'' if name==ref else dyn,reject=reject)
+            with path.open() as f:
+                return h,[x['counters'] for x in map(json.loads,f) if x['kind']=='timing']
+        baseline=check_requests(ref,layout)
+        for name,profile in tests:
+            assert check_requests(name,profile)==baseline,(ref,name,'tokens or acceptance differ')
+            check_paged_trace(a.root,name,profile,n)
+            if name in ('eppg2','tppg2','tpdq2','tpdqrej1'):
+                check_paged_trace(a.root,name,profile,n,long=True)
     for native,baseline,fast,fused in [('eprej1','native-ep','epbrej1',FUSED_WKV_EP),
                                        ('tprej1','native','tpbrej1',FUSED_WKV_TP)]:
         def counters(name):

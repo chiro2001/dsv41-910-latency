@@ -139,6 +139,7 @@ def install():
                     raise AssertionError((kind,n,j,diff[:12]))
                 print('LX_META CHECK',kind,kw['cmp_ratio'],q,j,'diff',len(diff),diff[:16],flush=True)
             return out
+        patched.__wrapped__=op
         setattr(torch.ops._C_ascend,name,patched)
     wrap('smla','npu_sparse_flash_mla_metadata')
     wrap('qli','npu_quant_lightning_indexer_v2_metadata')

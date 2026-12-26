@@ -9,8 +9,11 @@ using T = at::Tensor;
 using U = uint8_t*;
 extern "C" void roll(void*,int,int,int,U*);
 extern "C" void launch_gate(void*,int,int,U*);
+#ifdef LX_DUAL
+extern "C" void dual_gate(void*,U*,int);
+#endif
 namespace {
-std::vector<T> forward(const at::TensorList x, const T& packed, const std::optional<T>& ws) {
+std::vector<T> project(const at::TensorList x, const T& packed, const std::optional<T>& ws, int mode) {
     TORCH_CHECK(x.size()==9 && x[0].dim()==2);
     const int n=x[0].size(0);
     TORCH_CHECK(n==5 || n==6);
@@ -55,20 +58,45 @@ std::vector<T> forward(const at::TensorList x, const T& packed, const std::optio
     } else {
         check(15,packed,at::kBFloat16,{width/32,320,32,16});
         out.push_back(alloc(16,at::kFloat,{n,width}));
+#ifdef LX_DUAL
+        if(mode>=0) {
+            TORCH_CHECK(n==6 && mode<6);
+            out.push_back(alloc(17,at::kChar,{n,5120}));
+            out.push_back(alloc(18,at::kFloat,{n}));
+            out.push_back(alloc(19,at::kChar,{n,5120}));
+            out.push_back(alloc(20,at::kFloat,{n}));
+        }
+#endif
     }
     auto stream=c10_npu::getCurrentNPUStream().stream();
     at_npu::native::OpCommand cmd;
     cmd.Name(qa ? "lxr_roll_qkv" : "lxr_roll_gate").SetCustomHandler([=]() {
         auto p=args;
         if(qa) roll(stream,n,1,7,p.data());
+#ifdef LX_DUAL
+        else if(mode>=0) dual_gate(stream,p.data(),mode);
+#endif
         else launch_gate(stream,n,width,p.data());
         return 0;
     });
     cmd.Run();
     return out;
 }
+std::vector<T> forward(const at::TensorList x, const T& packed, const std::optional<T>& ws) {
+    return project(x,packed,ws,-1);
+}
+#ifdef LX_DUAL
+std::vector<T> dual(const at::TensorList x, const T& packed, int64_t mode) {
+    TORCH_CHECK(mode>=0 && mode<6);
+    return project(x,packed,std::nullopt,mode);
+}
+#endif
 }
 TORCH_LIBRARY(lxr_boundary,m) {
     m.def("run(Tensor[] input, Tensor packed, Tensor? weight_scale) -> Tensor[]");
     m.impl("run",c10::DispatchKey::PrivateUse1,&forward);
+#ifdef LX_DUAL
+    m.def("dual(Tensor[] input, Tensor packed, int mode) -> Tensor[]");
+    m.impl("dual",c10::DispatchKey::PrivateUse1,&dual);
+#endif
 }

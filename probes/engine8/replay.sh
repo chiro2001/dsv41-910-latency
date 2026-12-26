@@ -23,9 +23,15 @@ extra=()
 if [[ ${TRACE_RANK0:-0} == 1 ]]; then
     extra+=(--profdir "$out/profile")
 fi
+if [[ ${TRACE_LONG:-0} == 1 ]]; then
+    extra+=(--profdir-long "$out/profile_long")
+fi
 timeout -k 15 640 python3 "$here/run.py" "$n" "$@" "${extra[@]}" >"$out/log" 2>&1 || { tail -40 "$out/log"; exit 1; }
 sed -n 's/^SHARD_RESULT //p' "$out/log" >"$out/data.jsonl"
 grep -E 'SHARD8 (step|events)' "$out/log"
 if [[ ${TRACE_RANK0:-0} == 1 ]]; then
     python3 "$here/export.py" "$out/profile" "$out/kernels.csv"
+fi
+if [[ ${TRACE_LONG:-0} == 1 ]]; then
+    python3 "$here/export.py" "$out/profile_long" "$out/kernels_long.csv"
 fi

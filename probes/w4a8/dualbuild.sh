@@ -1,7 +1,8 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
-m=../../mhc/exact
+m=${MHC_EXACT:-../../mhc/exact}
+mkdir -p tpbuild
 HC=${HC:-/vllm-workspace/vllm-ascend/csrc/moe/hc_pre/op_kernel}
 python3 dualgen.py
 bisheng -x asc --npu-arch=dav-2201 -O3 -fPIC -std=c++17 -shared \

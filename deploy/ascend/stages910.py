@@ -34,13 +34,14 @@ def stages(dt, records):
         tags[i:j]=[tag]*(j-i)
         parts[tag]+=t(j)-t(i)
     parts=defaultdict(float)
-    att=ids('SparseFlashMlaVllm')
+    att=[i for i in range(len(records)) if key(i)=='SparseFlashMlaVllm'
+         or 'lx_paged_swa' in key(i) or 'lx_paged_prefix' in key(i)]
     pre=ids('HcPre')
     post=ids('HcPost')
     front=ids('lxr_qkv_norm')
     native=not front
     roll=ids('lx_roll')
-    fused_gate=ids('lxr_ffn_gate')
+    fused_gate=ids('lxr_ffn_gate')+[i for i in range(len(records)) if 'lx_dual_gate' in key(i)]
     assert len(roll) in (0,39) and len(fused_gate) in (0,43)
     assert len(att)==43 and att[0]==0
     if native:
@@ -79,7 +80,7 @@ def stages(dt, records):
             put('index_kv',qend,a)
         assert key(a+1)=='InplacePartialRotaryMul'
         put('smla',a,a+1)
-        h=all_post[2*i] if native else next(j for j in range(a,att[i+1]) if key(j) in ('lxr_mhc910_fast','lxr_ffn_gate'))
+        h=all_post[2*i] if native else next(j for j in range(a,att[i+1]) if key(j)=='lxr_mhc910_fast' or j in fused_gate)
         r=[j for j in range(a,att[i+1]) if key(j)=='hcom_allReduce']
         if r:
             assert r[0]<h<r[1]
@@ -90,7 +91,7 @@ def stages(dt, records):
             assert h+1==all_pre[2*i] and key(h+2)=='RmsNorm'
             gate=h+3
         put('mhc',h,gate)
-        topk=gate if key(h)=='lxr_ffn_gate' else gate+1
+        topk=gate if h in fused_gate else gate+1
         assert (topk==gate or key(gate)=='Mm') and key(topk).startswith('MoeGating')
         put('routing',gate,topk+1)
         if i==39:
@@ -176,9 +177,9 @@ def dump_table(name,rows):
 
 
 def analyze(path, verbose=True):
-    sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'bench'))
-    from kerneltime import cycles
-    data=[stages(*cycle) for cycle in cycles(path,'SparseFlashMlaVllm')]
+    from operators import read_csv, windows
+    records,_=read_csv(path)
+    data=[stages(*cycle) for cycle in windows(records)]
     assert len(data)>=6
     def avg(field):
         return {k:mean(d[field][k] for d in data)/1000 for k in data[0][field]}
