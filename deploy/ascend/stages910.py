@@ -36,8 +36,13 @@ def stages(dt, records):
     parts=defaultdict(float)
     att=[i for i in range(len(records)) if key(i)=='SparseFlashMlaVllm'
          or 'lx_paged_swa' in key(i) or 'lx_paged_prefix' in key(i) or 'lx_paged_sparse' in key(i)]
+    sparse=sum('lx_paged_sparse' in key(i) for i in att)
+    gathers=sum('lx_sparse_gather' in key(i) for i in range(len(records)))
     def attention_start(a):
         if 'lx_paged_sparse' not in key(a):
+            return a
+        if piece and gathers<sparse and att.index(a) not in (2,8,14,20,24,28,32,36):
+            assert 'lx_sparse_gather' not in key(a-1)
             return a
         assert a>0 and 'lx_sparse_gather' in key(a-1)
         return a-1
@@ -45,7 +50,8 @@ def stages(dt, records):
     post=ids('HcPost')
     front=ids('lxr_qkv_norm')
     native=not front
-    roll=ids('lx_roll')
+    piece=ids('lx_roll_piece')
+    roll=ids('lx_roll')+piece
     fused_gate=ids('lxr_ffn_gate')+[i for i in range(len(records)) if 'lx_dual_gate' in key(i)]
     assert len(roll) in (0,39) and len(fused_gate) in (0,43)
     assert len(att)==43 and att[0]==0
@@ -70,7 +76,7 @@ def stages(dt, records):
     else:
         # Charge the entire fused projection to mHC, never to both stages.
         # Up to three optional Mean operations serve the auxiliary residuals.
-        q=[i if key(i-1-int(key(i-1)=='Mean'))=='lx_roll' else i-2 for i in front]
+        q=[i if key(i-1-int(key(i-1)=='Mean')) in ('lx_roll','lx_roll_piece') else i-2 for i in front]
         width=4
         assert sum(a==b for a,b in zip(q,front))==len(roll)
         assert all((i==j or key(i)=='DynamicQuantV2') and 'lx_qb8' in key(j+1) for i,j in zip(q,front))
@@ -113,7 +119,7 @@ def stages(dt, records):
             put('mhc',finish,q[i])
         else:
             finish=q[i]-1-int(key(q[i]-1)=='Mean')
-            assert key(finish) in ('lxr_mhc910_fast','lx_roll')
+            assert key(finish) in ('lxr_mhc910_fast','lx_roll','lx_roll_piece')
             put('mhc',finish,q[i])
         put('expert_and_shared',topk+1,r[1] if r else finish)
         if r:

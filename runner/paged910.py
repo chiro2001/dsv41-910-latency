@@ -10,6 +10,39 @@ _sparse={1:set(),2:set()}
 _sparse_checked=0
 _rotated=set()
 _inverse_table=None
+_shared=set()
+_fresh=set()
+
+
+def _key(x):
+    return (x.data_ptr(),tuple(x.size()),tuple(x.stride()),x.dtype,x.device)
+
+
+def _group(ctx,role,state,q,cache,sink,seq,table,src,pages,ratio,ids,lengths,trig):
+    # The v0.35 source layers overwrite the same top-k rows. Break the
+    # chain at every writer, on graph and stream changes and on skipped layers.
+    key=(role.kv_source_layer,role.index_source_layer,id(state),ratio,table.size(1),
+         torch.npu.current_stream().npu_stream,*map(_key,(seq,src,pages,ids,lengths)))
+    last=getattr(ctx,'_lx_selected_keys',None)
+    previous=None
+    layer=role.layer_idx
+    if (not role.is_kv_source and not role.is_index_source and last is not None
+            and last[0]+1==layer and last[1]==key):
+        previous=last[2]
+    out,created=torch.ops.lxr_paged.group(q,cache,sink,seq,table,src,pages,ratio,ids,lengths,*trig,
+                                         previous=previous)
+    if previous is None:
+        if created is None:raise RuntimeError('Missing sparse key tile')
+        previous=created
+        _fresh.add(layer)
+    else:
+        _shared.add(layer)
+    # Retain all inputs underlying the key while a consumer may use the tile.
+    ctx._lx_selected_keys=(layer,key,previous,state,seq,src,pages,ids,lengths)
+    if layer==39:
+        print('LX_REUSE',sorted(_fresh),sorted(_shared),flush=True)
+        del ctx._lx_selected_keys
+    return out
 
 
 def coverage():
@@ -19,6 +52,10 @@ def coverage():
     if _sparse_checked:
         stats.update(sparse_c1=len(_sparse[1]),sparse_c2=len(_sparse[2]),sparse_checked=_sparse_checked)
     if _rotated:stats.update(inverse=len(_rotated))
+    if _fresh or _shared:
+        if _fresh!={2,8,14,20,24,28,32,36} or _shared!=set(range(2,40))-_fresh:
+            raise RuntimeError('Unexpected V4.1 KV or top-k sharing boundaries')
+        stats.update(gathers=len(_fresh),reused=len(_shared))
     return stats
 
 
@@ -46,7 +83,8 @@ def validate_sinks(use_sparse,rotate):
                      for (t,r),sinks in groups.items())
         if use_sparse:
             _sparse_checked=sum(case(t,sinks[0].device,torch.npu.current_stream(),ratio=r,
-                                     sinks=sinks,sparse=True,rotate=rotate) for (t,r),sinks in groups.items() if r)
+                                     sinks=sinks,sparse=True,rotate=rotate,reuse=os.getenv('LX_REUSE')=='1')
+                                for (t,r),sinks in groups.items() if r)
             print('LX_SPARSE checked',_sparse_checked,'BF16 outputs using loaded sinks',flush=True)
         print('LX_PAGED checked',_checked,'BF16 outputs using loaded attention sinks',flush=True)
         return result
@@ -72,6 +110,9 @@ def install():
     if use_sparse and not use_prefix:
         raise ValueError('Sparse attention requires the paged prefix path')
     rotate=os.getenv('LX_PAGED_INVERSE')=='1'
+    reuse=os.getenv('LX_REUSE')=='1'
+    if reuse and not (rotate and use_sparse):
+        raise ValueError('Selected key reuse needs sparse attention and fused inverse rotation')
     if rotate and not use_sparse:
         raise ValueError('Fused inverse RoPE expects sparse attention')
     if use_prefix:
@@ -122,7 +163,11 @@ def install():
                 if _inverse_table is None or attn.nope_head_dim!=448 or attn.head_dim!=512:
                     raise RuntimeError('Invalid inverse RoPE projection')
                 trig=(cos,sin,_inverse_table)
-            out=torch.ops.lxr_paged.window(q,cache,sink,seq,table,src,pages,ratio,ids,lengths,*trig)
+            if reuse and ids is not None:
+                out=_group(get_forward_context(),self.role,attn.shared_state,q,cache,sink,seq,table,
+                           src,pages,ratio,ids,lengths,trig)
+            else:
+                out=torch.ops.lxr_paged.window(q,cache,sink,seq,table,src,pages,ratio,ids,lengths,*trig)
             if rotate:
                 out._lx_attn_inverse=(attn,cos.data_ptr(),sin.data_ptr(),cos.stride(),sin.stride())
             return out

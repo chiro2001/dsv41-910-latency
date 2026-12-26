@@ -153,8 +153,8 @@ __global__ __aicore__ void lx_paged_sparse(GM_ADDR q,GM_ADDR swa,GM_ADDR sink,GM
 }
 #define LX_SPARSE_CALL(R,Q) lx_paged_sparse<R,Q><<<6,nullptr,stream>>>(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[12],a[13],capacity,pages,windowStride,a[14],a[15],a[16],cs,ss)
 extern "C" void lx_sparse(void *stream,int ratio,int capacity,int pages,int windowStride,int cpages,int stride,int cs,int ss,uint8_t** a){
-    if(ratio==1){LX_G(1,36);if(a[14]){LX_SPARSE_CALL(1,2);}else{LX_SPARSE_CALL(1,0);}}
-    if(ratio==2){LX_G(2,36);if(a[14]){LX_SPARSE_CALL(2,2);}else{LX_SPARSE_CALL(2,0);}}
+    if(ratio==1){if(a[11]){LX_G(1,36);}if(a[14]){LX_SPARSE_CALL(1,2);}else{LX_SPARSE_CALL(1,0);}}
+    if(ratio==2){if(a[11]){LX_G(2,36);}if(a[14]){LX_SPARSE_CALL(2,2);}else{LX_SPARSE_CALL(2,0);}}
 }
 #define LX_PREFIX_CALL(R,Q) lx_paged_prefix<R,Q><<<6,nullptr,stream>>>(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[9],a[10],capacity,pages,windowStride,cpages,stride,a[14],a[15],a[16],cs,ss)
 extern "C" void lx_prefix(void *stream,int ratio,int capacity,int pages,int windowStride,int cpages,int stride,int cs,int ss,uint8_t** a){

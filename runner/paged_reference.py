@@ -11,7 +11,8 @@ def inverse_lut(device):
     return torch.cat([4*(idx^1),sign.view(torch.int32)]).to(device)
 
 
-def case(t,device,stream,cap=8192,ratio=0,sinks=None,sparse=False,rotate=False):
+def case(t,device,stream,cap=8192,ratio=0,sinks=None,sparse=False,rotate=False,reuse=False):
+    if reuse and not sparse:raise ValueError('Reuse requires a sparse Top-K selection')
     seed=15036+t+10*ratio
     if sparse:
         if t!=6 or ratio not in (1,2) or cap%128 or not 1152<=cap<=16384:
@@ -86,13 +87,32 @@ def case(t,device,stream,cap=8192,ratio=0,sinks=None,sparse=False,rotate=False):
         cos,sin=angles.split(64,dim=-1)
         lut=inverse_lut(device)
     meta=prepare(133)
-    def run(key):
+    if reuse:
+        # Alternate independent SWA pages, queries and head sinks. The long
+        # keys, page table and live selection are shared just as in the model.
+        other=alloc(pages+5,rows)[:,:65536].view_as(cache)
+        q2,sink2=torch.empty_like(q),torch.empty_like(sink)
+    def run(key,group=None,peer=False):
+        query,window,bias=(q2,other,sink2) if peer else (q,cache,sink)
         if key:
             keys=(ids[:,0],selected) if sparse else (None,None)
             trig=(cos,sin,lut) if rotate else ()
+            if reuse:
+                if group is None:
+                    group=[]
+                    run(1,group,True)
+                prior=group[0] if group else None
+                y,tile=torch.ops.lxr_paged.group(query,window,bias,seq,table,cmp,ctab,ratio,
+                                                 *keys,*trig,previous=prior)
+                if prior is None:
+                    if tile is None:raise RuntimeError('Missing selected keys')
+                    group.append(tile)
+                elif tile is not None:
+                    raise RuntimeError('Unexpected extra sparse gather')
+                return y
             return torch.ops.lxr_paged.window(q,cache,sink,seq,table,cmp,ctab,ratio,*keys,*trig)
         result=torch.ops._C_ascend.npu_sparse_flash_mla(
-            q,ori_kv=cache,sinks=sink,ori_block_table=table,ori_sparse_indices=slots,
+            query,ori_kv=window,sinks=bias,ori_block_table=table,ori_sparse_indices=slots,
             cmp_kv=cmp,cmp_block_table=ctab,cmp_sparse_indices=ids,
             metadata=meta,softmax_scale=512**-0.5,topk_value_mode=1,return_softmax_lse=False,**opts)[0]
         if rotate:
@@ -106,9 +126,13 @@ def case(t,device,stream,cap=8192,ratio=0,sinks=None,sparse=False,rotate=False):
             sin.copy_(phase.sin())
         if j%8==0:
             cache.normal_(generator=gen)
+            if reuse:other.normal_(generator=gen)
             if cmp is not None:cmp.normal_(generator=gen)
         q.normal_(std=(1.,.2,3.,7.)[j%4],generator=gen)
         sink.uniform_(-6.,6.,generator=gen)
+        if reuse:
+            q2.normal_(generator=gen)
+            sink2.uniform_(-6.,6.,generator=gen)
     checked=0
     def validate(a,b,end):
         nonlocal checked
@@ -159,7 +183,10 @@ def case(t,device,stream,cap=8192,ratio=0,sinks=None,sparse=False,rotate=False):
     for key in (0,1):
         graph=torch.npu.NPUGraph()
         with torch.npu.graph(graph,stream=stream):
-            ys=[run(key) for _ in range(count)]
+            ys=[]
+            for j in range(count):
+                if j%4==0:group=[]
+                ys.append(run(key,group,reuse and j%2==1))
         graphs[key]=graph,ys
     times=[[],[]]
     # The first graph replays include partial selections and short visible
@@ -182,8 +209,9 @@ def case(t,device,stream,cap=8192,ratio=0,sinks=None,sparse=False,rotate=False):
         stream.synchronize()
         for key,a,b in ev:
             if i>=(72 if sparse else 4):times[key].append(a.elapsed_time(b)*1000/count)
-        ref=run(0)
-        validate(ref,graphs[0][1][-1],end)
+        ref=run(0,peer=reuse and i%2==1)
+        validate(ref,graphs[0][1][i%count if reuse else -1],end)
         validate(ref,graphs[1][1][i%count],end)
     print("PAGED_RESULT",json.dumps(dict(t=t,ratio=ratio,sparse=sparse,rotate=rotate,seed=seed,cap=cap,window_stride=rows,eager_ends=ends,checked=checked,
-          captures=count,replays=len(bench),timed_ends=bench[-64:],us=times,medians=list(map(median,times)))),flush=True)
+          captures=count,replays=len(bench),timed_ends=bench[-64:],us=times,medians=list(map(median,times)),
+          **({'reuse_group':4,'independent_swa':2} if reuse else {}))),flush=True)

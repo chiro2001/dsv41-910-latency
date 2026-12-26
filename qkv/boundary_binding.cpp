@@ -8,6 +8,9 @@
 using T = at::Tensor;
 using U = uint8_t*;
 extern "C" void roll(void*,int,int,int,U*);
+#ifdef LX_ROLL_PIECE
+extern "C" void roll_piece(void*,int,int,int,U*);
+#endif
 extern "C" void launch_gate(void*,int,int,U*);
 #ifdef LX_DUAL
 extern "C" void dual_gate(void*,U*,int);
@@ -70,8 +73,12 @@ std::vector<T> project(const at::TensorList x, const T& packed, const std::optio
     }
     auto stream=c10_npu::getCurrentNPUStream().stream();
     at_npu::native::OpCommand cmd;
-    cmd.Name(qa ? "lxr_roll_qkv" : "lxr_roll_gate").SetCustomHandler([=]() {
+    cmd.Name(mode==-2 ? "lxr_roll_piece" : qa ? "lxr_roll_qkv" : "lxr_roll_gate").SetCustomHandler([=]() {
         auto p=args;
+#ifdef LX_ROLL_PIECE
+        if(mode==-2) roll_piece(stream,n,1,7,p.data());
+        else
+#endif
         if(qa) roll(stream,n,1,7,p.data());
 #ifdef LX_DUAL
         else if(mode>=0) dual_gate(stream,p.data(),mode);
@@ -85,6 +92,11 @@ std::vector<T> project(const at::TensorList x, const T& packed, const std::optio
 std::vector<T> forward(const at::TensorList x, const T& packed, const std::optional<T>& ws) {
     return project(x,packed,ws,-1);
 }
+#ifdef LX_ROLL_PIECE
+std::vector<T> piece(const at::TensorList x, const T& packed, const T& ws) {
+    return project(x,packed,ws,-2);
+}
+#endif
 #ifdef LX_DUAL
 std::vector<T> dual(const at::TensorList x, const T& packed, int64_t mode) {
     TORCH_CHECK(mode>=0 && mode<6);
@@ -95,6 +107,10 @@ std::vector<T> dual(const at::TensorList x, const T& packed, int64_t mode) {
 TORCH_LIBRARY(lxr_boundary,m) {
     m.def("run(Tensor[] input, Tensor packed, Tensor? weight_scale) -> Tensor[]");
     m.impl("run",c10::DispatchKey::PrivateUse1,&forward);
+#ifdef LX_ROLL_PIECE
+    m.def("piece(Tensor[] input, Tensor packed, Tensor weight_scale) -> Tensor[]");
+    m.impl("piece",c10::DispatchKey::PrivateUse1,&piece);
+#endif
 #ifdef LX_DUAL
     m.def("dual(Tensor[] input, Tensor packed, int mode) -> Tensor[]");
     m.impl("dual",c10::DispatchKey::PrivateUse1,&dual);

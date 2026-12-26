@@ -143,6 +143,10 @@ def fetch(worker, next_diag=False):
             out['hooks']['boundary910']=sys.modules['boundary910'].coverage()
         if 'paged910' in sys.modules:
             out['hooks']['paged910']=sys.modules['paged910'].coverage()
+        if 'c2meta910' in sys.modules:
+            out['hooks']['reuse']=dict(bias_steps=sys.modules['bias910'].captured_steps(),
+                                      c2_rope=sys.modules['c2meta910'].coverage(),
+                                      w1_mode=sys.modules['nz8910']._resident_mode)
         if os.getenv('LX_AUX')=='1':
             out['hooks']['aux']=dict(
                 lookups=sorted(sys.modules['meta910']._lookups),

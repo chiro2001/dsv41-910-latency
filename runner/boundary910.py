@@ -8,6 +8,7 @@ _ready = {'qa':set(),'gate':set()}
 _seen = {'qa':set(),'gate':set()}
 _pending = {}
 _dual_mode = None
+_piece = False
 _quantized = {}
 _reused = {'routed':set(),'shared':set()}
 
@@ -16,6 +17,7 @@ def coverage():
     if _pending or _quantized:
         raise RuntimeError('Missing mHC projection consumer')
     stats={s:dict(ready=len(_ready[s]), captured=len(_seen[s])) for s in _ready}
+    if _piece:stats['piece']=len(_seen['qa'])
     if _dual_mode is not None:
         stats['dual']=dict(mode=_dual_mode,**{s:len(v) for s,v in _reused.items()})
     return stats
@@ -95,7 +97,8 @@ def _prepare(layer,t,op,index):
             ref.extend(npu.npu_dynamic_quant(ref[1]))
             out=torch.ops.lxr_boundary.dual(inp,packed,_dual_mode)
         else:
-            out=torch.ops.lxr_boundary.run(inp,packed,ws)
+            run=torch.ops.lxr_boundary.piece if _piece and op=='qa' else torch.ops.lxr_boundary.run
+            out=run(inp,packed,ws)
         if len(out)!=len(ref):
             raise RuntimeError('Unexpected number of mHC outputs')
         for i,(a,b) in enumerate(zip(ref,out)):
@@ -130,14 +133,16 @@ def _boundary(layer,x,residual,mixes,op):
         _quantized['routed']=(id(consumer),y,q,s)
         _quantized['shared']=(id(consumer),y,sq,ss)
     else:
-        nr,y,post,comb,pre,*extra=torch.ops.lxr_boundary.run(inputs,packed,ws)
+        run=torch.ops.lxr_boundary.piece if _piece and op=='qa' else torch.ops.lxr_boundary.run
+        nr,y,post,comb,pre,*extra=run(inputs,packed,ws)
         value=extra[-1]
     _pending[id(consumer)]=(y,value)
     return nr,y,post,comb,pre
 
 
 def install():
-    global _dual_mode
+    global _dual_mode,_piece
+    _piece=os.getenv('LX_REUSE')=='1'
     from vllm_ascend.models.deepseek_v41.model import DeepseekV41DecoderLayer as Layer, MHCMixes
     from vllm_ascend.worker.v2.model_runner import NPUModelRunner as Runner
     import qkv910

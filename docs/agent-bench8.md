@@ -2,7 +2,7 @@
 
 本指南给持有模型和设备权限的内网 Agent。目标是在**单机八个逻辑设备**上测 DeepSeek V4.1 Flash 的真实解码速度，分别报告平均 step、P95、实际输出 TPS、接受长度和固定 4.661 的折算 TPS。入口为仓库根目录下的 [bench8.sh](../bench8.sh)。
 
-已经跑过原生和 `fast-qb` 的循环验证，建议直接使用[增量验证](#增量验证)中的 `--suite both`，或用 `--suite ep8` 先跑三组。固定的旧六组只运行到 Q_B。对比两次启动的贪心输出可用[跨轮检查](#跨轮排查贪心漂移)，无需重跑旧镜像。
+已经跑过原生和 `fast-qb` 并确认 W2 物理 K=320 时，先做[TP8 复用测试](#tp8-复用测试)。首次测试可用[增量验证](#增量验证)中的 `--suite both`，或用 `--suite ep8` 先跑三组。固定的旧六组只运行到 Q_B。对比两次启动的贪心输出可用[跨轮检查](#跨轮排查贪心漂移)，无需重跑旧镜像。
 
 ## 逐算子计时和反馈
 
@@ -189,6 +189,28 @@ OUT="$PWD/runs/stream-ep-$(date +%Y%m%d-%H%M%S)"
 - 镜像名后缀为 `-nz-draft` 或 `-full-nz-draft`。复用镜像时确认 `io.dsv41.nz5=1`。原有 `nz`、`fast-qb-wo-nz` 只替换主干，EP8 不使用这两个 NZ 实现。
 - 新组的 `done.json` 必须同时有 `nz8=true` 和 `nz5=true`。除主干检查外，在 8 个 rank 核对 `inspection.json` 的 `nz5.validated=3`。在每次请求的 `details[].hooks.nz5` 中核对 `validated=3`、`t5=3`，`widths` 与主干一致。草稿图开启时还需 `captured=3`。缺层时保留日志，不将回退结果报告为加速。
 - 对照 `comparisons.nz-draft_vs_nz` 或 `comparisons.fast-qb-wo-nz-draft_vs_fast-qb-wo-nz` 隔离草稿的变化，并与同轮 `native` 核对贪心摘要。只有组名带 `aux` 时启用分档图。
+
+### TP8 复用测试
+
+这组需 8 个逻辑设备、W4A8 每通道 1214 配置、T6 主干、T5 图草稿和 TP8 非 EP。使用第 2 节的 v0.35 openEuler 镜像与已设置的 `MODEL_DIR`、`DEVICES`。脚本按设备自动选择 A2 / A3，也可以传入 `--soc a2` 或 `--soc a3`。沿用已有 `--suite` 的选组规则，**只有显式传入新组名才会构建和运行复用路径**。
+
+```bash
+set -euo pipefail
+git rev-parse HEAD
+OUT="runs/reuse-$(git rev-parse --short HEAD)-$(date +%Y%m%d-%H%M%S)"
+args=(--offline --version 0.35 --profiles native,fast-qb,fast-qb-wo-add-dq,fast-qb-wo-reuse-dq
+      --lengths 128,2048 --tokens 512 --repeat 3 --seed 77 --context 8192 --memory 0.90
+      --diagnose --operators)
+./bench8.sh plan "${args[@]}"
+./bench8.sh all "${args[@]}" --output "$OUT"
+./bench8.sh audit --output "$OUT"
+cat "$OUT/summary.operators.md"
+```
+
+- 确认 `check/done.json` 中的 `tp8_w2_k=320`。如果原生支持 K=288，改用 `--suite tp8`，保留原生布局。旧镜像没有 `io.dsv41.reuse=1` 时用上面的 `all` 重建。
+- 在新组 `done.json` 核对 `reuse=true`。检查每个 rank 的 `requests.jsonl` 中 `details[].hooks.reuse`，应为 `w1_mode=12`、`bias_steps=[0,1,2,3,4]`、`c2_rope=[6]`。还需 `boundary910.piece=39` 和 `paged910.gathers=8, reused=30`。这些值描述图捕获和元数据命中。L128 的短前缀图不执行全部稀疏读取。
+- 在 L2048 的独立轨迹核对每步 38 次 `lx_paged_sparse`、8 次 `lx_sparse_gather`、40 次 `lx_nz_resident`、39 次 `lx_roll_piece`，并记录 HCCL 时间。与 `fast-qb-wo-add-dq` 配对隔离本轮变化，和 `fast-qb` 配对校准收益，和 `native` 配对看累计收益。报告两个长度的均值、P95、实际 TPS、平均接受长度、折算 TPS 和贪心摘要。
+- 任何组与原生组贪心不一致时保留原始结果，按下文跨轮流程排查。草稿偏置改变的是采样执行方式，还需对照相同种子请求的输出摘要与接受计数，按原精度协议复核。未通过前只报告时延观测。内核变化和独立数值检查见[复用实验](tp8-reuse.md)。
 
 ### 增量验证
 

@@ -109,7 +109,7 @@ def summarize(path):
         except (AssertionError, IndexError, KeyError, StopIteration, ValueError):
             return data
         layout='T6K5-native-v1' if native else 'T6K5-QB-v1'
-        if 'lx_roll' in seq or 'lxr_ffn_gate' in seq:
+        if 'lx_roll' in seq or 'lx_roll_piece' in seq or 'lxr_ffn_gate' in seq:
             layout='T6K5-boundary-v1'
         data.update(stage_map=layout, positions_us=table['scope_us'],
                     stage_records=table['scope_count'], by_stage=table['kernels'],
@@ -199,14 +199,14 @@ def feedback(root, plan, profiles):
                         ('ep8_w1','lx_ep8_gemmILj5120'),
                         ('ep8_w2','lx_ep8_gemmILj2304'),
                         ('ep8_act','lx_ep8_merge'),
-                        ('nz_w1',r'lx_nz[58]_up'),
+                        ('nz_w1',r'lx_nz[58]_up|lx_nz_resident'),
                         ('nz_w2',r'lx_tokdown|lx_nz5_pad'),
                         ('nz_act',r'lx_nz[58]_act'),
                         ('shared_up','lx_share_up'),
                         ('shared_down','lx_share_down'),
                         ('reduce','hcom_allReduce'),
                         ('mhc_fast','lxr_mhc910_fast'),
-                        ('mhc_qakv','^lx_roll$'),
+                        ('mhc_qakv',r'^lx_roll(_piece)?$'),
                         ('mhc_gate',r'^lxr_ffn_gate$|lx_dual_gate'),
                         ('paged_swa','lx_paged_swa'),
                         ('paged_prefix','lx_paged_prefix'),

@@ -22,12 +22,16 @@ if [[ $1 == build ]]; then
         for d in mhc mhc/exact/fast qkv; do bash "$d/build.sh"; done
         bash qkv/build_wo8.sh
         if [[ ${6:-0} == 1 ]]; then bash qkv/build_share8.sh; fi
-        if [[ ${7:-0} == 1 ]]; then bash qkv/build_boundary.sh "${9:-0}"; fi
+        if [[ ${7:-0} == 1 ]]; then bash qkv/build_boundary.sh "${9:-0}" "${10:-0}"; fi
         if [[ ${8:-0} == 1 ]]; then bash qkv/build_paged.sh; fi
     fi
     if [[ ${3:-0} == 1 ]]; then
         bash probes/w4a8/nz8build.sh
         bash probes/w4a8/nz8worker.sh
+        if [[ ${10:-0} == 1 ]]; then
+            bash probes/w4a8/nz_resident_build.sh
+            bash probes/w4a8/nz8worker.sh resident
+        fi
         if [[ ${4:-0} == 1 ]]; then
             bash probes/w4a8/nz5build.sh
             bash probes/w4a8/nz8worker.sh draft

@@ -227,6 +227,10 @@ def trace(rank, fast, count, graph):
         hooks['share8'].update(add=43)
     if os.getenv('LX_DUAL_MODE')=='4':
         hooks['boundary910']['dual']=dict(mode=4,routed=40,shared=40)
+    if os.getenv('LX_REUSE')=='1':
+        hooks['boundary910'].update(piece=39)
+        hooks['paged910'].update(gathers=8,reused=30)
+        hooks['reuse']=dict(c2_rope=[6],bias_steps=list(range(5)),w1_mode=12)
     hooks['stream_ep'] = stream_stats(rank, graph)
     if os.getenv('LX_AUX')=='1':
         hooks['aux']=dict(lookups=['qli6','qsli6','smla5','smla6'],ngram=True,
@@ -302,12 +306,12 @@ class FakeLLM:
 
 
 class FlowTests(unittest.TestCase):
-    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1', stream_label='1', diagnose_label='1', operators_label='1', aux_label='1', share_label='1', wkv_label='1', boundary_label='1', paged_label='1', dual_label='1', sparse_label='1', inverse_label='1', add_label='1'):
+    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1', stream_label='1', diagnose_label='1', operators_label='1', aux_label='1', share_label='1', wkv_label='1', boundary_label='1', paged_label='1', dual_label='1', sparse_label='1', inverse_label='1', add_label='1', reuse_label='1'):
         def docker_read(cmd):
             if 'info' in cmd:
                 return '{"ascend":{}}'
             self.assertIn('inspect', cmd)
-            labels = {'io.dsv41.shared-add':add_label,'io.dsv41.inverse':inverse_label,'io.dsv41.sparse':sparse_label,'io.dsv41.paged':paged_label,'io.dsv41.dual':dual_label,'io.dsv41.boundary':boundary_label,'io.dsv41.wkv': wkv_label, 'io.dsv41.share8': share_label, 'io.dsv41.aux': aux_label, 'io.dsv41.operators': operators_label, 'io.dsv41.diagnose': diagnose_label, 'io.dsv41.stream-ep': stream_label, 'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
+            labels = {'io.dsv41.reuse':reuse_label,'io.dsv41.shared-add':add_label,'io.dsv41.inverse':inverse_label,'io.dsv41.sparse':sparse_label,'io.dsv41.paged':paged_label,'io.dsv41.dual':dual_label,'io.dsv41.boundary':boundary_label,'io.dsv41.wkv': wkv_label, 'io.dsv41.share8': share_label, 'io.dsv41.aux': aux_label, 'io.dsv41.operators': operators_label, 'io.dsv41.diagnose': diagnose_label, 'io.dsv41.stream-ep': stream_label, 'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
                       'org.opencontainers.image.revision': 'test'}
             return json.dumps([dict(Id='sha256:test', Config=dict(Labels=labels))])
 
@@ -353,6 +357,7 @@ class FlowTests(unittest.TestCase):
         self.assertIn('BOUNDARY='+str(int(any(p in report.BOUNDARY_PROFILES for p in selected))),build)
         self.assertIn('PAGED='+str(int(any(p in report.PAGED_PROFILES for p in selected))),build)
         self.assertIn('DUAL='+str(int(any(p in report.DUAL_PROFILES for p in selected))),build)
+        self.assertIn('REUSE='+str(int(report.REUSE_DQ in selected)),build)
         stream_ep = any(p in report.STREAM_PROFILES for p in selected)
         self.assertIn('STREAM_EP='+str(int(stream_ep)), build)
         if nz or stream_ep:
@@ -723,7 +728,10 @@ class FlowTests(unittest.TestCase):
         for name in report.BOUNDARY_PROFILES:
             self.assertTrue(result['comparisons'][name]['greedy_match'])
             done=json.loads((self.root/name/'done.json').read_text())
-            self.assertEqual(done['patches'].removesuffix(',paged910').endswith(',engram_tp8,boundary910'),name in report.WKV_PROFILES)
+            patches=done['patches'].removesuffix(',bias910,c2meta910')
+            self.assertEqual(done['patches']!=patches,name==report.REUSE_DQ)
+            self.assertEqual(done['reuse'],name==report.REUSE_DQ)
+            self.assertEqual(patches.removesuffix(',paged910').endswith(',engram_tp8,boundary910'),name in report.WKV_PROFILES)
             self.assertEqual(done['boundary'],'both')
             req=json.loads((self.root/name/'requests.jsonl').read_text().splitlines()[0])
             self.assertEqual(done['sparse'],name in report.SPARSE_PROFILES)
@@ -732,7 +740,7 @@ class FlowTests(unittest.TestCase):
             self.assertEqual(done['paged'],name in report.PAGED_PROFILES)
             self.assertEqual(done['dual'],'4' if name in report.DUAL_PROFILES else None)
             if name in report.PAGED_PROFILES:
-                self.assertTrue(done['patches'].endswith(',paged910'))
+                self.assertTrue(patches.endswith(',paged910'))
                 for field in ('t6','t5','c1','c2','checked'):
                     bad=deepcopy(req)
                     bad['details'][1]['hooks']['paged910'][field]-=1
@@ -743,7 +751,7 @@ class FlowTests(unittest.TestCase):
                       report.SPARSE_DQ:report.DUAL_TP,report.INVERSE_TP:report.SPARSE_TP,
                       report.INVERSE_DQ:report.SPARSE_DQ,report.INVERSE_EP:report.SPARSE_EP,
                       report.ADD_TP:report.INVERSE_TP,report.ADD_DQ:report.INVERSE_DQ,
-                      report.ADD_EP:report.INVERSE_EP}[name]
+                      report.ADD_EP:report.INVERSE_EP,report.REUSE_DQ:report.ADD_DQ}[name]
                 self.assertTrue(result['comparisons'][name+'_vs_'+base]['greedy_match'])
                 for field in ('sparse_c1','sparse_c2','sparse_checked'):
                     bad=deepcopy(req)
@@ -800,6 +808,26 @@ class FlowTests(unittest.TestCase):
             self.launch('--profiles',report.INVERSE_EP,inverse_label='0')
         with self.assertRaisesRegex(ValueError,'dual quantization'):
             self.launch('--profiles',report.INVERSE_DQ,dual_label='0')
+    def test_reuse_guards(self):
+        self.launch('--profiles',report.REUSE_DQ,w2_k=320)
+        req=json.loads((self.root/report.REUSE_DQ/'requests.jsonl').read_text().splitlines()[0])
+        for hook,key,value in [('paged910','gathers',9),('paged910','reused',29),
+                ('boundary910','piece',38),('reuse','w1_mode',2),('reuse','c2_rope',[]),
+                ('reuse','bias_steps',[0,1,2,3])]:
+            bad=deepcopy(req)
+            bad['details'][6]['hooks'][hook][key]=value
+            with self.assertRaisesRegex(ValueError,'Incomplete (reuse|paged)'):
+                report.measure(bad,report.REUSE_DQ,'graph')
+        with TemporaryDirectory() as d:
+            files=host.context(Path(d),nz8=True,share8=True,boundary=True,paged=True,dual=True,reuse=True)
+            for name in ('runner/bias910.py','runner/c2meta910.py','probes/w4a8/nz_resident.asc',
+                         'probes/w4a8/nz_resident_build.sh','probes/w4a8/rollgen.py'):
+                self.assertIn(name,files)
+
+    def test_reuse_image(self):
+        with self.assertRaisesRegex(ValueError,'reuse profile'):
+            self.launch('--profiles',report.REUSE_DQ,reuse_label='0')
+
     def test_shared_add_image(self):
         with self.assertRaisesRegex(ValueError,'shared add'):
             self.launch('--profiles',report.ADD_EP,add_label='0')

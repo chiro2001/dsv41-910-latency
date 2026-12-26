@@ -20,6 +20,7 @@ _validated = {}
 _seen = set()
 _graphs = set()
 _from_gate=None
+_resident_mode=None
 
 
 def coverage(e=384):
@@ -147,7 +148,14 @@ def install(draft=False):
     probe = os.getenv('LX_SHARD_RESIDENT') == '1'
     if probe and (os.getenv('LX_SHARD8') != '1' or not draft or os.getenv('LX_TP8_W2_PAD') != '1'):
         raise RuntimeError('The resident probe requires dummy TP8, K320 and T5')
+    if os.getenv('LX_REUSE') == '1':
+        if os.getenv('DSV41_REAL_BENCH')!='1' or not draft or os.getenv('LX_TP8_W2_PAD')!='1':
+            raise RuntimeError('The resident T6 worker requires the TP8 K320 benchmark and T5')
+        probe=True
     torch.ops.load_library(str(libs / ('nz8_resident_op.so' if probe else 'nz8_op.so')))
+    if probe:
+        global _resident_mode
+        _resident_mode=12
     if draft:
         torch.ops.load_library(str(libs / 'nz5_op.so'))
 

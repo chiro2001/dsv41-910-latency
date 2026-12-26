@@ -82,8 +82,8 @@ def compile_sampler():
     return run
 
 def install():
-    if os.getenv('LX_SHARD8') != '1':
-        raise RuntimeError('Only use this probe in the dummy shard runner')
+    if os.getenv('LX_SHARD8')!='1' and (os.getenv('DSV41_REAL_BENCH')!='1' or os.getenv('LX_REUSE')!='1'):
+        raise RuntimeError('Enable draft bias only in the dummy runner or the reuse benchmark')
     from vllm_ascend.worker.v2.spec_decode.dspark.speculator import AscendDSparkSpeculator as Spec
     old=Spec._sample_logits
     run=compile_sampler()

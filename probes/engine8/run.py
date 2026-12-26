@@ -25,7 +25,7 @@ def launch(a):
     import engine
     from diagnostics import _spans
     from report import (AUX_PROFILES, W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES,
-                        check_hooks, check_limit)
+                        REUSE_DQ, check_hooks, check_limit)
     from vllm import LLM, SamplingParams
     for key in list(os.environ):
         if key.startswith('LX_'):
@@ -36,6 +36,8 @@ def launch(a):
         if a.w2_k==320:
             os.environ['LX_TP8_W2_PAD']='1'
     engine.configure_profile(a,prefix='shard910,')
+    if a.profile==REUSE_DQ and (not a.reject or a.shared_stream or a.validate_aux):
+        raise ValueError('Use --reject and the standard worker streams with the reuse profile')
     if a.resident_w1 or a.draft_bias:
         if (a.profile != 'fast-qb-wo-add-dq' or a.w2_k != 320 or not a.reject
                 or a.shared_stream or a.validate_aux):
@@ -103,13 +105,13 @@ def launch(a):
     inspection=sorted(llm.collective_rpc('lx_install',args=(False,)),key=lambda x:x['rank'])
     shards=sorted(llm.collective_rpc('lx_shard'),key=lambda x:x['rank'])
     assert [s['rank'] for s in inspection]==[s['rank'] for s in shards]==list(range(n))
-    if a.draft_bias and any(s.get('bias_steps') != list(range(5)) for s in shards):
+    if (a.draft_bias or a.profile==REUSE_DQ) and any(s.get('bias_steps') != list(range(5)) for s in shards):
         raise RuntimeError('Missing one or more captured draft-bias steps')
     emit(kind='config',logical=8,physical=n,profile=a.profile,engram_cpu=not a.device_engram,
          load='dummy',extras=a.extras,validate_aux=a.validate_aux,engram_vocab_size=cfg['engram_vocab_size'],
          share=a.share,wkv=a.wkv,boundary=a.boundary,dual=a.dual,paged=a.paged,prefix=a.prefix,
          synthetic=None if a.reject else 4.661,shared_stream=a.shared_stream,
-         resident_w1=a.resident_w1,draft_bias=a.draft_bias,
+         resident_w1=a.resident_w1 or a.profile==REUSE_DQ,draft_bias=a.draft_bias or a.profile==REUSE_DQ,
          memory_gib=[s['memory']/2**30 for s in inspection],shards=shards)
     tok=llm.get_tokenizer()
     warm=engine.generate(llm,SamplingParams,engine.prompt(tok,128),64,0.,77)
@@ -189,7 +191,8 @@ if __name__=='__main__':
                                         'fast-qb-wo-paged','fast-qb-wo-paged-dq','fast-qb-wo-paged-ep',
                                         'fast-qb-wo-sparse','fast-qb-wo-sparse-dq','fast-qb-wo-sparse-ep',
                                         'fast-qb-wo-inverse','fast-qb-wo-inverse-dq','fast-qb-wo-inverse-ep',
-                                        'fast-qb-wo-add','fast-qb-wo-add-dq','fast-qb-wo-add-ep'],default='native-ep')
+                                        'fast-qb-wo-add','fast-qb-wo-add-dq','fast-qb-wo-add-ep',
+                                        'fast-qb-wo-reuse-dq'],default='native-ep')
     a=p.parse_args()
     if a.profdir and a.profdir_long and a.profdir.resolve()==a.profdir_long.resolve():
         p.error('Use separate output directories for the two profiles')

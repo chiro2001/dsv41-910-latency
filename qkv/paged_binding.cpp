@@ -11,10 +11,11 @@ extern "C" void lx_sparse(void*,int,int,int,int,int,int,int,int,uint8_t**);
 extern "C" void lx_prefix(void*,int,int,int,int,int,int,int,int,uint8_t**);
 namespace {
 using T = at::Tensor;
-T window(const T& q, const T& kv, const T& sink, const T& seq, const T& pages,
+std::tuple<T,std::optional<T>> group(const T& q, const T& kv, const T& sink, const T& seq, const T& pages,
          const std::optional<T>& cmp,const std::optional<T>& cmp_pages,int64_t ratio,
          const std::optional<T>& indices,const std::optional<T>& lengths,
-         const std::optional<T>& cos,const std::optional<T>& sin,const std::optional<T>& lut) {
+         const std::optional<T>& cos,const std::optional<T>& sin,const std::optional<T>& lut,
+         const std::optional<T>& previous) {
     const int64_t tokens=q.size(0);
     TORCH_CHECK((tokens==5 || tokens==6) && q.sizes()==at::IntArrayRef({tokens,8,512}));
     TORCH_CHECK(kv.dim()==4 && kv.size(0)>0 && kv.size(0)<=INT_MAX/128 &&
@@ -57,13 +58,21 @@ T window(const T& q, const T& kv, const T& sink, const T& seq, const T& pages,
     }
     const bool sparse=indices.has_value();
     TORCH_CHECK(sparse==lengths.has_value());
+    TORCH_CHECK(sparse || !previous);
     T gathered;
     if(sparse){
         TORCH_CHECK(ratio!=0 && capacity<=16384 && indices->sizes()==at::IntArrayRef({6,512})
                     && lengths->numel()==6);
-        gathered=at::empty({6,512,512},q.options());
         args[11]=checked(*indices,at::kInt);
-        args[12]=static_cast<uint8_t*>(gathered.data_ptr());
+        if(previous){
+            TORCH_CHECK(previous->sizes()==at::IntArrayRef({6,512,512}));
+            args[12]=checked(*previous,at::kBFloat16);
+            TORCH_CHECK(reinterpret_cast<uintptr_t>(args[12])%32==0);
+            args[11]=nullptr; // Reuse only the selected keys. Scores and SWA are per layer.
+        }else{
+            gathered=at::empty({6,512,512},q.options());
+            args[12]=static_cast<uint8_t*>(gathered.data_ptr());
+        }
         args[13]=checked(*lengths,at::kInt);
         TORCH_CHECK(reinterpret_cast<uintptr_t>(args[11])%32==0);
     }
@@ -94,10 +103,18 @@ T window(const T& q, const T& kv, const T& sink, const T& seq, const T& pages,
         return 0;
     });
     cmd.Run();
-    return out;
+    return {out,gathered.defined()?std::optional<T>(gathered):std::nullopt};
+}
+T window(const T& q, const T& kv, const T& sink, const T& seq, const T& pages,
+         const std::optional<T>& cmp,const std::optional<T>& cmp_pages,int64_t ratio,
+         const std::optional<T>& indices,const std::optional<T>& lengths,
+         const std::optional<T>& cos,const std::optional<T>& sin,const std::optional<T>& lut) {
+    return std::get<0>(group(q,kv,sink,seq,pages,cmp,cmp_pages,ratio,indices,lengths,cos,sin,lut,std::nullopt));
 }
 }
 TORCH_LIBRARY(lxr_paged,m) {
     m.def("window(Tensor q, Tensor kv, Tensor sink, Tensor seq, Tensor pages, Tensor? cmp=None, Tensor? cmp_pages=None, int ratio=0, Tensor? indices=None, Tensor? lengths=None, Tensor? cos=None, Tensor? sin=None, Tensor? lut=None) -> Tensor");
     m.impl("window",c10::DispatchKey::PrivateUse1,&window);
+    m.def("group(Tensor q, Tensor kv, Tensor sink, Tensor seq, Tensor pages, Tensor? cmp, Tensor? cmp_pages, int ratio, Tensor? indices, Tensor? lengths, Tensor? cos=None, Tensor? sin=None, Tensor? lut=None, Tensor? previous=None) -> (Tensor, Tensor?)");
+    m.impl("group",c10::DispatchKey::PrivateUse1,&group);
 }
