@@ -46,14 +46,16 @@ build_tp8() {
 paired_tp8() {
     local i j seed
     local -a modes
-    for seed in 831 2479; do
+    local -a seeds=(831 2479) extra=()
+    if [[ $tag == long ]]; then seeds=(3955 4409); extra=(--count 256 --chunk 32); fi
+    for seed in "${seeds[@]}"; do
         modes=()
         for ((i=0;i<${#indices[@]};i++)); do
-            if [[ $seed == 831 ]]; then j=$i;else j=$((${#indices[@]}-1-i));fi
+            if [[ $seed == "${seeds[0]}" ]]; then j=$i;else j=$((${#indices[@]}-1-i));fi
             modes+=("${keys[indices[j]]}")
         done
         for ((i=${#indices[@]}-1;i>=0;i--)); do modes+=("${modes[i]}+b");done
-        measure "$tag" "${tag}rank$seed" --seed "$seed" --s4-width 144 --w2-width 640 --modes direct narrow192x2 "${modes[@]}" \
+        measure "$tag" "${tag}rank$seed" --seed "$seed" "${extra[@]}" --s4-width 144 --w2-width 640 --modes direct narrow192x2 "${modes[@]}" \
             --check-outputs "${keys[@]}" --profile "$out/${tag}trace$seed"
         python3 extract_timeline.py "$out/${tag}trace$seed" | tr -d '\r' > "$out/${tag}kernels$seed.csv"
     done
@@ -135,7 +137,7 @@ case "${1:-confirm}" in
         python3 extract_timeline.py "$out/slimtrace" | tr -d '\r' > "$out/slimkernels.csv"
         python3 verify_projection.py "$out" converted
         ;;
-    sh|sx|win)
+    sh|sx|win|long)
         build_tp8
         bash compbuild.sh
         bash shortbuild.sh
@@ -147,6 +149,16 @@ case "${1:-confirm}" in
         python3 cporder.py > "$out/cporder.log" 2>&1
         python3 wborder.py > "$out/wborder.log" 2>&1
         b=s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5
+        if [[ $1 == long ]]; then
+            tag=long
+            bash windowbuild.sh
+            before=${b%+cmp4*}
+            keys=("$before" "$before+cmp4" "$before+cmp4+sa0+end20" "${b%+wb5}" "$b" "$b+dg4" "$b+dg4+win2" "$b+dg4+sh11x-1+win2" "$b+dg4+dh3x1+win2")
+            indices=(6 3 8 1 7 5 2 4 0)
+            paired_tp8
+            python3 verify_long.py "$out"
+            exit 0
+        fi
         if [[ $1 == win ]]; then
             tag=win
             bash windowbuild.sh
@@ -425,5 +437,5 @@ case "${1:-confirm}" in
         done
         python3 verify_ep.py "$out"
         ;;
-    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp, sa, sr, rx, sh, sx, win or slots' >&2; exit 2 ;;
+    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp, sa, sr, rx, sh, sx, win, long or slots' >&2; exit 2 ;;
 esac
