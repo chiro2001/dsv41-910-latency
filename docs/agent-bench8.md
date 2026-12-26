@@ -2,7 +2,9 @@
 
 本指南给持有模型和设备权限的内网 Agent。目标是在**单机八个逻辑设备**上测 DeepSeek V4.1 Flash 的真实解码速度，分别报告平均 step、P95、实际输出 TPS、接受长度和固定 4.661 的折算 TPS。入口为仓库根目录下的 [bench8.sh](../bench8.sh)。
 
-已经跑过原生和 `fast-qb` 并确认 W2 物理 K=320 时，先做[TP8 复用测试](#tp8-复用测试)。首次测试可用[增量验证](#增量验证)中的 `--suite both`，或用 `--suite ep8` 先跑三组。固定的旧六组只运行到 Q_B。对比两次启动的贪心输出可用[跨轮检查](#跨轮排查贪心漂移)，无需重跑旧镜像。
+首次测试建议用[增量验证](#增量验证)中的 `--suite adaptive`，或先跑 [EP8 按核数选专家排布](#ep8-按核数选专家排布)三组。已经测完 EP8 串行组时，使用[共享专家并行](#ep8-共享专家与路由专家并行)单独验证跨流收益。固定的旧六组只运行到 Q_B。对比两次启动的贪心输出可用[跨轮检查](#跨轮排查贪心漂移)，无需重跑旧镜像。
+
+文中 L128 和 L2048 分别指 128 和 2048 个输入 token。两组默认各生成 512 个 token。每次 DSpark 给出 5 个草稿，主干一次验证 6 个位置，step 为稳定期相邻两轮的入口间隔。归一化吞吐为 `4661 / step_ms`，实际吞吐另按首尾输出时间和实际 token 数计算。
 
 ## 单设备快速排查 Wo 投影
 
@@ -245,6 +247,23 @@ args=(--offline --version 0.35 --profiles native-ep,fast-qb-ep,fast-qb-wo-core-e
 2. T6 主干和 T5 草稿的 W1、W2 分别应有 40+3 次，共 86 次 `lx_ep8_gemm`。L2048 还要检查 8 次 `lx_sparse_gather`。草稿图的五个 bias 采样位置都须覆盖。详见[选型和裁剪测试](core-grid.md)。
 3. 将 `--profiles` 和后面的组名一起换成 `--suite core-ep`，可以加测 `fast-qb-wo-add-ep`。它与新组的差别还包括稀疏索引复用、C2 和草稿采样。要单独比较专家分块，在同镜像、同通信配置下对 `fast-qb-wo-core-ep` 再跑一次 `--kernel-cores 24` 或 `20`，用不同目录保存。
 
+### EP8 共享专家与路由专家并行
+
+已完成 `fast-qb-wo-core-ep` 的机器可用 `--suite overlap-ep` 对比共享分支调度。必须重编组装镜像。原来的 `--suite adaptive` 和 `--suite core-ep` 保留串行路径。
+
+```bash
+OUT="runs/overlap-ep-$(git rev-parse --short HEAD)-$(date +%Y%m%d-%H%M%S)"
+args=(--offline --version 0.35 --suite overlap-ep --kernel-cores auto
+      --lengths 128,2048 --tokens 512 --repeat 3 --seed 77 --diagnose --operators)
+./bench8.sh plan "${args[@]}"
+./bench8.sh all "${args[@]}" --output "$OUT"
+./bench8.sh audit --output "$OUT"
+```
+
+1. 先检查所有 rank 的 `hooks.share8.overlap=43` 及 `hooks.share8.add=43`。每层的辅助流只运行本地 W8A8 分支。归并核等待两路结果，最后仍由引擎在主流上完成归约。
+2. 在 `summary.operators.md` 核对每轮 `shared_records_per_cycle=172`。辅助流累计时长 `shared_side_ms` 与主流重叠的部分 `shared_concurrent_ms` 都包含排队，不能当作 step 净收益。若采样没有识别出完整依赖，保留原始时间线复核。
+3. 对比 `fast-qb-wo-overlap-ep` 和同一轮的 `fast-qb-wo-core-ep`。如果只测这两个组，可以显式传 `--profiles fast-qb-wo-core-ep,fast-qb-wo-overlap-ep`。触发校验异常时保留原始日志并回到串行组。
+
 ### TP8 按核数选专家排布
 
 先用本机 0.35 openEuler 基础镜像运行 `wo-check`。下面的命令会重新编译镜像，本地有基础镜像时用 `--offline`。允许使用预先设置的 `SOC=a2` 或 `SOC=a3`，也可自动识别。
@@ -306,6 +325,7 @@ cat "$OUT/summary.operators.md"
 |---|---|
 | `--suite adaptive` | `native-ep,fast-qb-ep,fast-qb-wo-core-ep,native,fast-qb,fast-qb-wo-core-dq`，K=288 时仅末组改为 `fast-qb-wo-add` |
 | `--suite core-ep` | `native-ep,fast-qb-ep,fast-qb-wo-add-ep,fast-qb-wo-core-ep` |
+| `--suite overlap-ep` | `native-ep,fast-qb-ep,fast-qb-wo-core-ep,fast-qb-wo-overlap-ep` |
 | `--suite ep8` | `native-ep,fast-qb-ep,fast-qb-wo-add-ep` |
 | `--suite tp8` | `native,fast-qb,fast-qb-wo-add-dq`，探针确认原生 K=288 时第三组自动改为 `fast-qb-wo-add` |
 | `--suite both` | EP8 三组再接纯 TP8 三组。两种布局各自比较 |

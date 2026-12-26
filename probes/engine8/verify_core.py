@@ -7,7 +7,7 @@ import sys
 
 from verify import read, operators
 from verify_t6probe import check_run, records
-from report import CORE_DQ, CORE_EP
+from report import CORE_DQ, CORE_EP, OVERLAP_EP
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / 'core'
@@ -54,11 +54,40 @@ def screens():
     print('FP16 values per alternative',checked)
 
 
-def trace(name,n,grid,ep=False):
+def ep_worker():
+    rows=records(W4/'ep20worker.jsonl')
+    for layers,t,cases in [(40,6,[(5492,1),(2285,7)]),(3,5,[(4186,5),(5179,0)])]:
+        times={'native':[],'ep':[]}
+        wins=0
+        for seed,rank in cases:
+            pair={'native':[],'ep':[]}
+            for path in (['native','ep','ep-b','native-b'] if seed%2==0 else ['ep','native','native-b','ep-b']):
+                r=rows.pop(0)
+                assert (r['path'],r['layers'],r['steps'],r['seed'],r['rank'])==(path,layers,96,seed,rank)
+                assert r['busy'] and r['checked']==96*layers*t*5120
+                assert r['coverage']==dict(validated=layers,seen=layers,captured=layers,owners=[rank])
+                ms=r['ms']
+                assert len(ms)==96 and all(math.isfinite(m) and m>0 for m in ms)
+                assert mean(ms)==r['mean_ms'] and sorted(ms)[91]==r['p95_ms']
+                key=path.split('-')[0]
+                times[key].extend(ms)
+                pair[key].append(ms)
+            wins+=sum(a+b<c+d for a,b,c,d in zip(*pair['ep'],*pair['native']))
+        print('EP8 20 blocks',layers,'layers, native and EP mean ms',*(mean(x) for x in times.values()),
+              'wins',wins,'/ 192')
+    assert not rows
+
+
+def trace(name,n,grid,ep=False,overlap=False):
     for suffix in ('','L'):
         p = DATA/(name+suffix+'kernels.csv')
         stats = operators.summarize(p)
         assert stats['cycles']>=6 and stats['fixed_order'] and stats['stage_map']=='T6K5-boundary-v1'
+        if overlap:
+            assert stats['shared_records_per_cycle']==172
+            assert 0<stats['shared_concurrent_ms']<=stats['shared_side_ms']+.001
+        else:
+            assert 'shared_side_ms' not in stats
         assert abs(sum(stats['stage_cycle_ms'].values())-stats['device_cycle_ms']) < 1e-5
         def calls(needle):
             return sum(x['calls_per_step'] for x in stats['by_name'] if needle in x['op'])
@@ -83,7 +112,7 @@ def trace(name,n,grid,ep=False):
         print(name+suffix, 'cycles',stats['cycles'],'device ms',round(stats['device_cycle_ms'],5))
 
 
-def engine(name,n,grid,ep=False):
+def engine(name,n,grid,ep=False,overlap=False):
     if ep:
         path=ROOT / f'eprej{n}.jsonl'
         original=(read(path,n,'native-ep','',reject=True)[0],
@@ -94,7 +123,8 @@ def engine(name,n,grid,ep=False):
     rows = records(p)
     assert rows[0]['resident_w1'] is (not ep) and rows[0]['draft_bias']
     assert all(s['bias_steps']==list(range(5)) for s in rows[0]['shards'])
-    digests,_ = read(p,n,CORE_EP if ep else CORE_DQ,'meta910,engram910,scan910,dynamic910',reject=True)
+    profile=OVERLAP_EP if overlap else CORE_EP if ep else CORE_DQ
+    digests,_ = read(p,n,profile,'meta910,engram910,scan910,dynamic910',reject=True)
     counts = [x['counters'] for x in rows if x['kind']=='timing']
     assert len(counts)==6 and len(digests)==7 and (digests,counts)==original
     for row in rows:
@@ -104,13 +134,14 @@ def engine(name,n,grid,ep=False):
                 assert plan['physical']==plan['effective']==[24,48] and plan['grid']==grid
                 assert plan['request']==('20' if grid==20 else 'auto')
                 assert not hooks['wo8_layers']['rejected']
-    trace(name,n,grid,ep)
+    trace(name,n,grid,ep,overlap)
 
 
 if __name__=='__main__':
     if not __debug__:raise RuntimeError('Enable assertions')
     verify_static()
     screens()
+    ep_worker()
     engine('grid20a',1,20)
     engine('grid24a',1,24)
     engine('coreFull2a',2,24)
@@ -119,3 +150,7 @@ if __name__=='__main__':
     engine('epGrid24a',1,24,True)
     engine('epGrid20b',2,20,True)
     engine('epGrid24b',2,24,True)
+    engine('eaGrid20a',1,20,True,True)
+    engine('eaGrid24a',1,24,True,True)
+    engine('eaGrid20b',2,20,True,True)
+    engine('eaGrid24b',2,24,True,True)

@@ -77,7 +77,55 @@ def windows(rows):
     return out
 
 
-def main_intervals(cycles):
+def _shared_intervals(cycles):
+    """Recognize both streams by their complete dependency chains, not timestamps alone."""
+    main=('MoeGating','lx_ep8_dispatch','lx_ep8_gemmILj5120','lx_ep8_merge',
+          'lx_ep8_gemmILj2304','lx_ep8_sum')
+    side=('DynamicQuantV2','lx_share_up','DequantSwigluQuant','lx_share_down')
+    trimmed=[]
+    concurrent=[]
+    cost=[]
+    for dt,rec in cycles:
+        gates=[i for i,r in enumerate(rec) if r[1]=='lxr_ffn_gate']
+        if len(gates)!=43:
+            return cycles,{}
+        omit=set()
+        total=overlap=0.
+        for i in gates:
+            # The fused sum must be the join. No swallowing unknown operations
+            # or hiding a serial shared MLP that comes after the routed sum.
+            ordered=[]
+            shared=[]
+            if i+10>=len(rec) or 'lx_ep8_sum' not in rec[i+10][1]:
+                return cycles,{}
+            for j in range(i+1,i+11):
+                item=rec[j]
+                if len(ordered)<6 and main[len(ordered)] in item[1]:
+                    ordered.append(item)
+                elif len(shared)<4 and side[len(shared)] in item[1]:
+                    omit.add(j)
+                    shared.append(item)
+                else:
+                    return cycles,{}
+            if len(ordered)!=6 or len(shared)!=4:
+                return cycles,{}
+            # Profiler starts and durations are independently rounded to 0.01 us.
+            if any(a[0]+a[2]>b[0]+.03 for chain in (ordered,shared+[ordered[-1]])
+                   for a,b in zip(chain,chain[1:])):
+                return cycles,{}
+            total+=sum(x[2] for x in shared)
+            overlap+=sum(max(0.,min(a+u,b+v)-max(a,b))
+                         for a,_,u in shared for b,_,v in ordered[:-1])
+        if len(omit)!=172:
+            return cycles,{}
+        trimmed.append((dt,[r for j,r in enumerate(rec) if j not in omit]))
+        concurrent.append(overlap)
+        cost.append(total)
+    return trimmed,dict(shared_records_per_cycle=172,shared_side_ms=mean(cost)/1000,
+                        shared_concurrent_ms=mean(concurrent)/1000)
+
+
+def main_intervals(cycles,details=None):
     """Keep asynchronous AI CPU tasks in raw totals, outside stream order.
 
     Only omit a scheduler task from the ordered list when its HCCL interval
@@ -87,8 +135,11 @@ def main_intervals(cycles):
     names=[{key for _,key,_ in rec} for _,rec in cycles]
     skip={op for op,collective in schedulers.items()
           if any(op in n for n in names) and all(collective in n for n in names)}
-    if not skip:return cycles
-    return [(dt,[row for row in rec if row[1] not in skip]) for dt,rec in cycles]
+    if skip:
+        cycles=[(dt,[row for row in rec if row[1] not in skip]) for dt,rec in cycles]
+    cycles,shared=_shared_intervals(cycles)
+    if details is not None:details.update(shared)
+    return cycles
 
 
 def summarize(path):
@@ -105,9 +156,10 @@ def summarize(path):
     data = dict(cycles=n, duplicate_tasks_removed=duplicates,
                 device_cycle_ms=mean(dt for dt,_ in cs)/1000,
                 records_per_cycle=mean(len(rec) for _,rec in cs), by_name=by_name)
-    cs=main_intervals(cs)
+    cs=main_intervals(cs,data)
     data['main_records_per_cycle']=mean(len(rec) for _,rec in cs)
-    data['async_records_per_cycle']=data['records_per_cycle']-data['main_records_per_cycle']
+    data['async_records_per_cycle']=(data['records_per_cycle']-data['main_records_per_cycle']
+                                     -data.get('shared_records_per_cycle',0))
     seq = tuple(k for _,k,_ in cs[0][1])
     constant = all(tuple(k for _,k,_ in rec)==seq for _,rec in cs)
     data['fixed_order']=constant
@@ -196,6 +248,9 @@ def feedback(root, plan, profiles):
                   'profiled_cycle_ms':item['device_cycle_ms']}
             if item.get('async_records_per_cycle'):
                 cols['async_hccl_records']=item['async_records_per_cycle']
+            if item.get('shared_records_per_cycle'):
+                for key in ('shared_records_per_cycle','shared_side_ms','shared_concurrent_ms'):
+                    cols[key]=item[key]
             if item['fixed_order']:
                 cols['position_medians_ms']=item['sum_position_medians_ms']
             if item['stage_map'] in ('T6K5-QB-v1','T6K5-native-v1','T6K5-boundary-v1'):

@@ -17,6 +17,7 @@ _validated = {}
 _seen = set()
 _graphs = set()
 _core_plan = None
+_overlap = False
 
 
 def coverage():
@@ -60,7 +61,20 @@ def _run(layer, x, ids, p, e, rank, record):
     second = record()
     raw = ops.down(mid, tags, layer.w2_weight, layer.w2_weight_scale, down, d)
     third = record()
-    result = ops.combine(raw, layer.w2_scale_bias, sm, idx, tags, p, split)
+    args=(raw,layer.w2_scale_bias,sm,idx,tags,p,split)
+    if _overlap and torch.npu.is_current_stream_capturing():
+        import share8
+        branch=share8._overlap
+        result=ops.combine(*args,branch.join(layer,x))
+        branch.combined=result
+    else:
+        result=ops.combine(*args)
+        if _overlap and id(layer) not in _validated:
+            # Exercise the merged epilogue with independent BF16 values for
+            # every layer and all three owner patterns before capture.
+            fused=ops.combine(*args,x)
+            if not torch.equal(fused.cpu(),(result+x).cpu()):
+                raise RuntimeError('EP8 routed plus shared BF16 validation failed')
     return result, first, second, third
 
 
@@ -148,7 +162,8 @@ def install():
     load = Method.process_weights_after_loading
     if getattr(orig, '_lx_ep8', False):
         return
-    global _core_plan
+    global _core_plan,_overlap
+    _overlap=os.getenv('LX_EP_OVERLAP')=='1'
     binding = 'ep8_op.so'
     request = os.getenv('LX_KERNEL_CORES')
     if request is not None:

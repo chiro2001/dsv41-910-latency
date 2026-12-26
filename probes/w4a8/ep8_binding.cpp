@@ -14,7 +14,7 @@ constexpr int H = 5120, I = 2304;
 extern "C" void ep8_dispatch(void*,Ptr,Ptr,Ptr,Ptr,Ptr,Ptr,U,U);
 extern "C" void lx_ep8_gemm_launch(void*,Ptr,Ptr,Ptr,Ptr,Ptr,U,U,U,U,U,U);
 extern "C" void ep8_act(void*,Ptr,Ptr,Ptr,Ptr,Ptr,Ptr,U,U,U,U);
-extern "C" void ep8_sum(void*,Ptr,Ptr,Ptr,Ptr,Ptr,Ptr,Ptr,U,U);
+extern "C" void ep8_sum(void*,Ptr,Ptr,Ptr,Ptr,Ptr,Ptr,Ptr,U,U,Ptr);
 
 Ptr ptr(const Tensor& a) { return static_cast<Ptr>(a.data_ptr()); }
 Ptr arg(const Tensor& x,const Tensor& a,at::ScalarType type,at::IntArrayRef dims,bool nd=true) {
@@ -78,18 +78,19 @@ Tensor down(const Tensor& mid,const Tensor& tags,const Tensor& w,const Tensor& s
 }
 
 Tensor combine(const Tensor& raw,const Tensor& bias,const Tensor& scales,const Tensor& idx,
-               const Tensor& tags,const Tensor& weights,int64_t split) {
+               const Tensor& tags,const Tensor& weights,int64_t split,const std::optional<Tensor>& extra) {
     int64_t e=bias.size(0), t=e==48?6:5, k=e==48?6:3, m=t*k;
     TORCH_CHECK((e==48 || e==16) && (split==4 || split==5 || split==8));
     auto x=arg(raw,raw,at::kHalf,{2*m,H}), b=arg(raw,bias,at::kFloat,{e,H});
     auto s=arg(raw,scales,at::kFloat,{m}), j=arg(raw,idx,at::kInt,{m});
     auto a=arg(raw,tags,at::kInt,{m}), p=arg(raw,weights,at::kFloat,{t,k});
+    auto shared=extra ? arg(raw,*extra,at::kBFloat16,{t,H}) : nullptr;
     auto out=at::empty({t,H},raw.options().dtype(at::kBFloat16));
     auto y=ptr(out);
     auto stream=current(raw);
     at_npu::native::OpCommand cmd;
     cmd.Name("lxr_ep8_combine").SetCustomHandler([=](){
-        ep8_sum(stream,x,b,s,j,a,p,y,e,split);
+        ep8_sum(stream,x,b,s,j,a,p,y,e,split,shared);
         return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
     });
     cmd.Run();
@@ -100,7 +101,7 @@ Tensor combine(const Tensor& raw,const Tensor& bias,const Tensor& scales,const T
 TORCH_LIBRARY(lxr_ep8,m) {
     m.def("up(Tensor x, Tensor ids, Tensor w, Tensor sc, Tensor bias, int first, int block, int sched) -> (Tensor, Tensor, Tensor, Tensor)");
     m.def("down(Tensor mid, Tensor tags, Tensor w, Tensor sc, int block, int sched) -> Tensor");
-    m.def("combine(Tensor raw, Tensor bias, Tensor scales, Tensor idx, Tensor tags, Tensor weights, int split) -> Tensor");
+    m.def("combine(Tensor raw, Tensor bias, Tensor scales, Tensor idx, Tensor tags, Tensor weights, int split, Tensor? shared=None) -> Tensor");
     m.impl("up",c10::DispatchKey::PrivateUse1,&up);
     m.impl("down",c10::DispatchKey::PrivateUse1,&down);
     m.impl("combine",c10::DispatchKey::PrivateUse1,&combine);

@@ -14,7 +14,7 @@ import uuid
 
 from weights import validate
 from report import (PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES, ADD_TP, ADD_DQ, ADD_EP,
-                    REUSE_DQ, CORE_DQ, CORE_EP, CORE_PROFILES, REUSE_PROFILES,
+                    REUSE_DQ, CORE_DQ, CORE_EP, OVERLAP_EP, EP_GRIDS, CORE_PROFILES, REUSE_PROFILES,
                     W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES, DUAL_PROFILES, SPARSE_PROFILES, INVERSE_PROFILES, ADD_PROFILES)
 from board import classify, detect
 
@@ -24,8 +24,10 @@ VERSION='v0.35.0rc1'
 
 def suite_profiles(suite, k=None):
     """Build with dual quantization available, then select by the real W2 probe."""
-    if k not in (None, 288, 320) or suite not in ('ep8','tp8','both','core','core-ep','adaptive'):
+    if k not in (None, 288, 320) or suite not in ('ep8','tp8','both','core','core-ep','adaptive','overlap-ep'):
         raise ValueError('Invalid suite or W2 width')
+    if suite=='overlap-ep':
+        return ['native-ep','fast-qb-ep',CORE_EP,OVERLAP_EP]
     if suite=='core-ep':
         return ['native-ep','fast-qb-ep',ADD_EP,CORE_EP]
     if suite=='adaptive':
@@ -256,7 +258,7 @@ def main():
                    help='keep the image setting, unset HCCL_OP_EXPANSION_MODE, or explicitly request AIV')
     select=p.add_mutually_exclusive_group()
     select.add_argument('--profiles',default=None,help='comma-separated '+','.join(PROFILES))
-    select.add_argument('--suite',choices=['ep8','tp8','both','core','core-ep','adaptive'],
+    select.add_argument('--suite',choices=['ep8','tp8','both','core','core-ep','adaptive','overlap-ep'],
                         help='same-layout native, fast-qb and latest candidate, with automatic TP8 W2 selection')
     p.add_argument('--output',type=Path)
     p.add_argument('--kernel-cores',choices=['auto','20','24'],default='auto',
@@ -379,8 +381,10 @@ def main():
         raise ValueError('rebuild the image with the reuse profile')
     if a.action!='check' and a.core and labels.get('io.dsv41.core')!='1':
         raise ValueError('rebuild the image with the core profile')
-    if a.action!='check' and CORE_EP in profiles and labels.get('io.dsv41.ep-grid')!='1':
+    if a.action!='check' and any(k in EP_GRIDS for k in profiles) and labels.get('io.dsv41.ep-grid')!='1':
         raise ValueError('rebuild the image with the EP8 core profile')
+    if a.action!='check' and OVERLAP_EP in profiles and labels.get('io.dsv41.ep-overlap')!='1':
+        raise ValueError('rebuild the image with EP8 overlap support')
     if a.operators and labels.get('io.dsv41.operators')!='1':
         raise ValueError('rebuild this image before using --operators')
     if a.diagnose and labels.get('io.dsv41.diagnose')!='1':

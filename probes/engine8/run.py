@@ -200,9 +200,10 @@ if __name__=='__main__':
                                         'fast-qb-wo-sparse','fast-qb-wo-sparse-dq','fast-qb-wo-sparse-ep',
                                         'fast-qb-wo-inverse','fast-qb-wo-inverse-dq','fast-qb-wo-inverse-ep',
                                         'fast-qb-wo-add','fast-qb-wo-add-dq','fast-qb-wo-add-ep',
-                                        'fast-qb-wo-reuse-dq','fast-qb-wo-core-dq','fast-qb-wo-core-ep'],default='native-ep')
+                                        'fast-qb-wo-reuse-dq','fast-qb-wo-core-dq','fast-qb-wo-core-ep',
+                                        'fast-qb-wo-overlap-ep'],default='native-ep')
     a=p.parse_args()
-    if a.kernel_cores!='auto' and a.profile not in ('fast-qb-wo-core-dq','fast-qb-wo-core-ep'):
+    if a.kernel_cores!='auto' and a.profile not in ('fast-qb-wo-core-dq','fast-qb-wo-core-ep','fast-qb-wo-overlap-ep'):
         p.error('--kernel-cores is only used by the core profile')
     if a.profdir and a.profdir_long and a.profdir.resolve()==a.profdir_long.resolve():
         p.error('Use separate output directories for the two profiles')

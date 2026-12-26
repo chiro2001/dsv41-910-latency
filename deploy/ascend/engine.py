@@ -13,7 +13,8 @@ from time import perf_counter
 
 from board import classify
 from report import (AUX_PROFILES, W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES, SPARSE_PROFILES, DUAL_PROFILES, INVERSE_PROFILES, ADD_PROFILES, PROFILES,
-                    NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, CORE_PROFILES, REUSE_PROFILES, check_inspection, measure, save)
+                    NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, CORE_PROFILES, REUSE_PROFILES,
+                    OVERLAP_EP, check_inspection, measure, save)
 from weights import require, validate
 
 ROOT = Path('/results')
@@ -194,6 +195,8 @@ def configure_profile(a, prefix=''):
         os.environ['LX_PATCH']+=',bias910,c2meta910'
     if a.profile in CORE_PROFILES:
         os.environ['LX_KERNEL_CORES']=a.kernel_cores
+    if a.profile==OVERLAP_EP:
+        os.environ['LX_EP_OVERLAP']='1'
 
 
 def run(a):
@@ -241,6 +244,7 @@ def run(a):
                 share8=os.getenv('LX_SHARE_MODE'), wkv='nd' if os.getenv('LX_WKV_NZ')=='0' else None,
                 boundary=os.getenv('LX_BOUNDARY'),
                 shared_add=os.getenv('LX_SHARE_ADD')=='1',
+                ep_overlap=os.getenv('LX_EP_OVERLAP')=='1',
                 reuse=os.getenv('LX_REUSE')=='1',
                 kernel_cores=os.getenv('LX_KERNEL_CORES'),
                 inverse=os.getenv('LX_PAGED_INVERSE')=='1',

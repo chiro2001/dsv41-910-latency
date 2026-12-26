@@ -31,7 +31,9 @@ ADD_DQ = ADD_TP + '-dq'
 REUSE_DQ = 'fast-qb-wo-reuse-dq'
 CORE_DQ = 'fast-qb-wo-core-dq'
 CORE_EP = 'fast-qb-wo-core-ep'
-CORE_PROFILES = (CORE_DQ, CORE_EP)
+OVERLAP_EP = 'fast-qb-wo-overlap-ep'
+EP_GRIDS = (CORE_EP, OVERLAP_EP)
+CORE_PROFILES = (CORE_DQ, *EP_GRIDS)
 REUSE_PROFILES = (REUSE_DQ, *CORE_PROFILES)
 ADD_PROFILES = (ADD_TP, ADD_EP, ADD_DQ, *REUSE_PROFILES)
 INVERSE_PROFILES = (INVERSE_TP, INVERSE_EP, INVERSE_DQ, *ADD_PROFILES)
@@ -48,7 +50,7 @@ NZ_DRAFT = ('nz-draft', 'fast-qb-wo-nz-draft', AUX_TP, W8_TP, WKV_TP, FUSED_TP, 
             PAGED_TP, DUAL_TP, SPARSE_TP, SPARSE_DQ, INVERSE_TP, INVERSE_DQ, ADD_TP, ADD_DQ, REUSE_DQ, CORE_DQ)
 NZ_PROFILES = ('nz', 'fast-qb-wo-nz', *NZ_DRAFT)
 STREAM_PROFILES = ('stream-ep', 'fast-qb-stream-ep', 'fast-qb-wo-stream-ep', AUX_EP, W8_EP, WKV_EP,
-                   FUSED_EP, FUSED_WKV_EP, PAGED_EP, SPARSE_EP, INVERSE_EP, ADD_EP, CORE_EP)
+                   FUSED_EP, FUSED_WKV_EP, PAGED_EP, SPARSE_EP, INVERSE_EP, ADD_EP, *EP_GRIDS)
 PROFILES = (*NZ_PROFILES, *STREAM_PROFILES, 'native', 'fast', 'fast-qb', 'fast-qb-wo', 'native-ep', 'fast-ep', 'fast-qb-ep', 'fast-qb-wo-ep')
 DRAFTS = 'vllm:spec_decode_num_drafts'
 PROPOSED = 'vllm:spec_decode_num_draft_tokens'
@@ -197,9 +199,9 @@ def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=F
     grid = item['hooks'].get('expert_grid')
     require((grid is not None)==(profile in CORE_PROFILES),'Missing or unexpected expert grid')
     if profile in REUSE_PROFILES:
-        mode = check_expert_grid(grid,profile==CORE_EP) if grid is not None else 12
+        mode = check_expert_grid(grid,profile in EP_GRIDS) if grid is not None else 12
         reuse = dict(bias_steps=list(range(5)),c2_rope=[6])
-        if profile!=CORE_EP:reuse['w1_mode']=mode
+        if profile not in EP_GRIDS:reuse['w1_mode']=mode
         require((boundary or {}).get('piece')==39 and item['hooks'].get('reuse')==reuse,
                 f'Incomplete reuse profile on rank {item["rank"]}: {item["hooks"].get("reuse")}')
     else:
@@ -239,6 +241,8 @@ def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=F
         require(share is None, f'Unexpected TP8 W8A8 shared MLP on rank {item["rank"]}')
     require((share or {}).get('add')==(43 if profile in ADD_PROFILES else None),
             f'Unexpected shared add on rank {item["rank"]}')
+    require((share or {}).get('overlap')==(43 if profile==OVERLAP_EP else None),
+            f'Unexpected shared overlap on rank {item["rank"]}')
     aux = item['hooks'].get('aux')
     if profile in AUX_PROFILES:
         require(draft == 'graph' and aux and aux.get('ngram') is True
@@ -449,6 +453,7 @@ def report(root, requested=None, *, audit=False):
         require(done.get('aux', False) is (profile in AUX_PROFILES), 'Unexpected auxiliary configuration')
         require(done.get('paged', False) is (profile in PAGED_PROFILES), 'Unexpected paged attention')
         require(done.get('shared_add', False) is (profile in ADD_PROFILES), 'Unexpected shared add')
+        require(done.get('ep_overlap',False) is (profile==OVERLAP_EP), 'Unexpected shared overlap')
         require(done.get('reuse', False) is (profile in REUSE_PROFILES), 'Unexpected reuse selection')
         request = plan.get('kernel_cores','auto') if profile in CORE_PROFILES else None
         require(done.get('kernel_cores') == request, 'Unexpected expert grid request')
@@ -544,7 +549,8 @@ def report(root, requested=None, *, audit=False):
     pairs += [('native', WKV_TP), (W8_TP, WKV_TP), (W8_EP, WKV_EP),
               (AUX_TP, WKV_TP), (AUX_EP, WKV_EP)]
     pairs += [('native', FUSED_TP), ('native', FUSED_WKV_TP)]
-    pairs += [('fast-qb-ep', CORE_EP), (ADD_EP, CORE_EP),
+    pairs += [('fast-qb-ep', OVERLAP_EP), (CORE_EP, OVERLAP_EP), (ADD_EP, OVERLAP_EP),
+              ('fast-qb-ep', CORE_EP), (ADD_EP, CORE_EP),
               ('native', CORE_DQ), ('fast-qb', CORE_DQ), (ADD_DQ, CORE_DQ), (REUSE_DQ, CORE_DQ),
               ('native', REUSE_DQ), ('fast-qb', REUSE_DQ), (ADD_DQ, REUSE_DQ),
               ('native', ADD_TP), ('native', ADD_DQ), (ADD_TP, ADD_DQ),

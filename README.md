@@ -1,13 +1,15 @@
-# DeepSeek V4.1 Flash on Ascend 910 A3
+# DeepSeek V4.1 Flash on Ascend 910B / 910C
 
 **W4A8 低时延推理实验** · [MITNC-1.1](LICENSE) · [算子清单与 SuperKernel](docs/kernels-910.md) · [八卡验证计划](docs/tp8-plan.md) · [计时方法](docs/measurement.md)
 
-本项目研究如何降低昇腾 910 A3 上 DeepSeek V4.1 Flash 的单请求解码时延。目标配置为八卡 TP8、BS=1、DSpark K=5。仓库包含 Ascend C 算子、vLLM-Ascend worker 插件、路由回放和可离线复核的测量数据。
+本项目研究如何降低昇腾 A2 和 A3 上 DeepSeek V4.1 Flash 的单请求解码时延。目标配置为八路 TP8、BS=1、DSpark K=5，路由专家分别验证 EP8 与纯 TP8。仓库包含 Ascend C 算子、vLLM-Ascend worker 插件、路由回放和可离线复核的测量数据。
 
 **当前进度**　TP2 已跑通裁剪模型的引擎测试。TP8 和 EP8 已在 1、2 个物理分片上跑通完整引擎路径，使用裁剪配置与 dummy 权重。公开数据仅覆盖裁剪引擎与局部回放。
 
 | 实验范围 | 度量结果 | 如何解读 |
 |---|---:|---|
+| [A3 双 DIE，EP8 共享专家并行](docs/core-grid.md#ep8-共享专家并行)，128 / 2048 输入，512 输出 | **11.787 / 12.918 ms** | 自动选择 24 块，串行组 12.225 / 13.473 ms。两分片、dummy 权重、原生拒绝采样，协议见下文 |
+| [A3 双 DIE，纯 TP8 复用组](docs/tp8-reuse.md)，同负载 | **11.926 / 12.975 ms** | W2 物理 K=320。两路 HCCL 和八卡同步成本不同 |
 | [A3 双 DIE，W1 复用与草稿偏置](docs/tp8-t6-draft-probe.md)，128 / 2048 输入，512 输出 | **TP8 12.276 / 13.650 ms** | 两个物理分片，dummy 权重、原生拒绝采样，同轮基线 12.549 / 14.136 ms。仅在分片实验中显式开启 |
 | [A3 双 DIE，逆旋转和共享专家加法融合](docs/shard-engine.md#逆旋转和共享专家加法融合)，128 / 2048 输入，512 输出 | **EP8 12.707 / 14.482 ms，TP8 12.698 / 14.239 ms** | 双分片，原生拒绝采样。各布局每步各少 43 次独立逆旋转和 43 次独立加法。EP8 长输入单用逆旋转为 14.468 ms |
 | [A3 单 DIE，相同融合](docs/shard-engine.md#逆旋转和共享专家加法融合)，同负载 | **EP8 11.399 / 12.909 ms，TP8 11.651 / 13.341 ms** | 单分片，引擎含主干、草稿与采样，无跨卡通信。与下方 8.420 ms 的计算回放范围不同 |
@@ -61,7 +63,7 @@ MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1214-w4a8-Ascend ./bench8.sh
 | 1 | `native-ep,fast-qb-ep,fast-qb-stream-ep,fast-qb-wo-stream-ep,fast-qb-wo-stream-aux-ep,fast-qb-wo-stream-aux-w8-ep` | 先替换主干和草稿路由专家，再替换 Wo_A、Wo_B，再测辅助算子、分档图和共享专家投影。确认 AllGather、每个 rank 的归属与 40+3 层覆盖 |
 | 2 | `native,fast-qb,fast-qb-wo,fast-qb-wo-nz,fast-qb-wo-nz-draft,fast-qb-wo-nz-draft-aux,fast-qb-wo-nz-draft-aux-w8` | 依次确认 Wo、主干 NZ 专家、草稿 NZ 专家、辅助算子、分档图和共享专家投影的增量收益，记录 W2 实际 K |
 
-要分离每项增益，按[八卡增量验证](docs/agent-bench8.md#增量验证)增加中间组。W8 只改共享专家的两次投影，路由专家保持 W4A8。另见[分页和双量化的独立对照](docs/shard-engine.md#分页注意力和双量化)。
+要分离每项增益，按[八卡增量验证](docs/agent-bench8.md#增量验证)增加中间组。W8 只改共享专家的两次投影，路由专家保持 W4A8。运行 `--suite overlap-ep` 可[单独比较 EP8 串行和双流](docs/agent-bench8.md#ep8-共享专家与路由专家并行)，不更改默认通信设置。另见[分页和双量化的独立对照](docs/shard-engine.md#分页注意力和双量化)。
 
 使用 `--diagnose --operators` 在正式计时后额外采集设备事件和 rank 0 的算子时间，见[测试命令与反馈字段](docs/agent-bench8.md#逐算子计时和反馈)。贪心结果不一致的组单列，同轮其他组可用 `report --profiles` 独立复核。以平均 step、P95 和真实接受长度分别判断速度和稳定性。
 

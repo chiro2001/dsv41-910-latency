@@ -10,11 +10,14 @@ _active=set()
 _captured=set()
 _from_gate=None
 _merged=set()
+_overlap=None
 
 
 def coverage():
     stats=dict(ready=len(_ready),captured=len(_captured),active=len(_active))
     if _merged:stats.update(add=len(_merged))
+    if _overlap is not None:
+        stats['overlap']=_overlap.coverage()
     return stats
 
 
@@ -72,7 +75,67 @@ def _prepare(self,u,d):
     _ready[id(self)]=state
 
 
+class _SharedBranch:
+    """One captured local W8 branch per EP layer. No HCCL on the side stream."""
+    def __init__(self):
+        self.stream=None
+        self.pending=None
+        self.combined=None
+        self.seen=set()
+
+    def start(self,runner,payload,submitted):
+        shared=runner.ascend_shared_experts
+        if id(shared) not in _ready or not torch.npu.is_current_stream_capturing():
+            return
+        x=payload.hidden_states
+        if x.ndim!=2 or x.shape[0] not in (5,6):
+            return
+        state=_ready[id(shared)]
+        if (self.pending is not None or self.combined is not None or submitted is not None
+            or payload.is_gathered or not runner._shared_gate_add_enabled or _from_gate is not None
+            or shared._select_mlp_path().name!='A8_INT_FUSED' or shared.multistream_overlap
+            or x.shape[1]!=5120 or not x.is_contiguous() or x.dtype!=torch.bfloat16
+            or x.device!=state[2].device):
+            raise RuntimeError('Expected an independent local EP8 shared branch')
+        if self.stream is None:
+            self.stream=torch.npu.Stream()
+        parent=torch.npu.current_stream()
+        self.stream.wait_stream(parent)
+        with torch.npu.stream(self.stream):
+            value=_forward(shared,x,state)
+        # Keep the parent input and branch result alive until the consuming
+        # stream has enqueued the sum. A later launch waits on that same stream.
+        self.pending=(runner.routed_experts,shared,x,value,parent)
+
+    def join(self,layer,x):
+        if self.pending is None:
+            raise RuntimeError('Missing EP8 shared branch')
+        owner,_,original,value,parent=self.pending
+        if (owner is not layer or self.combined is not None or original.data_ptr()!=x.data_ptr()
+            or original.shape!=x.shape or parent!=torch.npu.current_stream()):
+            raise RuntimeError('Mismatched EP8 branch input, expert or stream')
+        parent.wait_stream(self.stream)
+        return value
+
+    def finish(self,shared,x,result):
+        if self.pending is None or self.combined is None:
+            raise RuntimeError('Missing EP8 fused shared output')
+        _,expected,original,_,parent=self.pending
+        if (shared is not expected or original.data_ptr()!=x.data_ptr()
+            or result.data_ptr()!=self.combined.data_ptr() or parent!=torch.npu.current_stream()):
+            raise RuntimeError('EP8 output changed before the shared result was consumed')
+        self.seen.add(id(shared))
+        self.pending=self.combined=None
+        return result
+
+    def coverage(self):
+        if self.pending is not None or self.combined is not None:
+            raise RuntimeError('Unconsumed shared EP8 branch')
+        return len(self.seen)
+
+
 def install():
+    global _overlap
     from vllm_ascend.ops.fused_moe.shared_experts import AscendSharedExperts as S
     from vllm_ascend.worker.v2.model_runner import NPUModelRunner as R
     u,d=map(int,os.environ.get('LX_SHARE_MODE','1,1').split(','))
@@ -97,6 +160,16 @@ def install():
                                   self._fused_output_is_reduced))
             return True
         Runner._shared_gate_add_enabled=property(gate_add)
+    if os.getenv('LX_EP_OVERLAP')=='1':
+        if not merge or os.getenv('LX_STREAM_EP')!='1' or os.getenv('LX_DUAL_MODE'):
+            raise ValueError('Shared overlap requires EP8 local experts and the fused add')
+        _overlap=_SharedBranch()
+        prepare=Runner._prepare_router_and_milestones
+        def start(self,payload,*args,**kwargs):
+            result=prepare(self,payload,*args,**kwargs)
+            _overlap.start(self,payload,result[3])
+            return result
+        Runner._prepare_router_and_milestones=start
     modules=[]
     init,orig,load=S.__init__,S.forward,R.load_model
     def construct(self,*args,**kwargs):
@@ -125,7 +198,10 @@ def install():
             and self._select_mlp_path().name=='A8_INT_FUSED'
             and x.ndim==2 and x.shape[0] in (5,6) and x.shape[1]==5120 and x.is_contiguous()
             and x.dtype==torch.bfloat16 and x.device==state[2].device):
-            out=_forward(self,x,state,routed=routed_output)
+            if _overlap is not None and add:
+                out=_overlap.finish(self,x,routed_output)
+            else:
+                out=_forward(self,x,state,routed=routed_output)
             if add:_merged.add(id(self))
             _active.add(id(self))
             if torch.npu.is_current_stream_capturing():
