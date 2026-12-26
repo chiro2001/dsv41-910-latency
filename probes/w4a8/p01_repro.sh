@@ -48,10 +48,14 @@ paired_tp8() {
     local -a modes
     local -a seeds=(831 2479) extra=()
     local -a layout=(--s4-width 144 --w2-width 640) controls=(direct narrow192x2)
+    if [[ $tag == er ]]; then seeds=(9046 7341); controls=(direct); fi
     if [[ $tag == nd ]]; then seeds=(1239 7612); layout=(--modelslim-nz); controls=(direct); fi
     if [[ $tag == nr ]]; then seeds=(5278 6349); layout=(--modelslim-nz); controls=(direct); fi
     if [[ $tag == long ]]; then seeds=(3955 4409); extra=(--count 256 --chunk 32); fi
     for seed in "${seeds[@]}"; do
+        if [[ $tag == er ]]; then
+            if [[ $seed == 9046 ]]; then layout=(--ep 8 --stream-ep 4); else layout=(--ep 8 --stream-ep 6); fi
+        fi
         modes=()
         for ((i=0;i<${#indices[@]};i++)); do
             if [[ $seed == "${seeds[0]}" ]]; then j=$i;else j=$((${#indices[@]}-1-i));fi
@@ -139,6 +143,23 @@ case "${1:-confirm}" in
         measure converted converted3955 --convert --seed 3955 --modes direct slot12 narrow320x2 narrow192x2 narrow192x2+wait narrow192x2+wait+b slot12_b narrow320x2+b narrow192x2+b --check-outputs slot12 narrow320x2 narrow192x2 narrow192x2+wait --profile "$out/slimtrace"
         python3 extract_timeline.py "$out/slimtrace" | tr -d '\r' > "$out/slimkernels.csv"
         python3 verify_projection.py "$out" converted
+        ;;
+    stream-ep)
+        bash epbuild.sh
+        bash ep8build.sh
+        bash nz8worker.sh ep8
+        bash qb8build.sh
+        bash compbuild.sh
+        bash shortbuild.sh
+        bash cp32build.sh
+        bash wobbld.sh
+        bash windowbuild.sh
+        tag=er
+        local_att=qb9+wb5+cmp4+sa2+cp9+win2
+        keys=(ep0+qb9 ep1+qb9 ep2+qb9 ep0+qb9+wb5 ep2+qb9+wb5 "ep0+$local_att" "ep2+$local_att")
+        indices=(6 2 1 5 3 4 0)
+        paired_tp8
+        python3 verify_ep8rank.py "$out"
         ;;
     sh|sx|win|long|nz|draft)
         build_tp8
@@ -469,5 +490,5 @@ case "${1:-confirm}" in
         done
         python3 verify_ep.py "$out"
         ;;
-    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp, sa, sr, rx, sh, sx, win, long, nz, draft or slots' >&2; exit 2 ;;
+    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp, sa, sr, rx, sh, sx, win, long, nz, draft, stream-ep or slots' >&2; exit 2 ;;
 esac

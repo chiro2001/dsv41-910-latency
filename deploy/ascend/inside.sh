@@ -30,6 +30,10 @@ if [[ $1 == build ]]; then
             bash probes/w4a8/nz8worker.sh draft
         fi
     fi
+    if [[ ${5:-0} == 1 ]]; then
+        bash probes/w4a8/ep8build.sh
+        bash probes/w4a8/nz8worker.sh ep8
+    fi
     exit 0
 fi
 export VLLM_USE_V2_MODEL_RUNNER=1 VLLM_WORKER_MULTIPROC_METHOD=spawn

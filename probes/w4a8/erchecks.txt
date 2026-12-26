@@ -1,0 +1,64 @@
+errank9046
+dispatch checks passed 8
+owner target128 8 7.271354166666667 7.65625
+owner draft128 8 2.3472222222222223 5.086805555555555
+initial GiB 7.129505157470703
+banks 8 GiB 10.33233118057251
+banks 16 GiB 16.739373683929443
+banks 24 GiB 23.147244453430176
+banks 32 GiB 29.554020881652832
+banks 40 GiB 35.95954704284668
+checked nz direct [0, 48, 95]
+checked nz ep2+qb9+wb5+cmp4+sa2+cp9+win2 [0, 48, 95]
+checked nz ep2+qb9 [0, 48, 95]
+checked nz ep1+qb9 [0, 48, 95]
+checked nz ep0+qb9+wb5+cmp4+sa2+cp9+win2 [0, 48, 95]
+checked nz ep0+qb9+wb5 [0, 48, 95]
+checked nz ep2+qb9+wb5 [0, 48, 95]
+checked nz ep0+qb9 [0, 48, 95]
+checked nz ep0+qb9+b [0, 48, 95]
+checked nz ep2+qb9+wb5+b [0, 48, 95]
+checked nz ep0+qb9+wb5+b [0, 48, 95]
+checked nz ep0+qb9+wb5+cmp4+sa2+cp9+win2+b [0, 48, 95]
+checked nz ep1+qb9+b [0, 48, 95]
+checked nz ep2+qb9+b [0, 48, 95]
+checked nz ep2+qb9+wb5+cmp4+sa2+cp9+win2+b [0, 48, 95]
+completed 16
+completed 32
+completed 48
+completed 64
+completed 80
+completed 96
+all outputs 96 43 125337600 ep0+qb9 ep1+qb9 ep2+qb9 ep0+qb9+wb5 ep2+qb9+wb5 ep0+qb9+wb5+cmp4+sa2+cp9+win2 ep2+qb9+wb5+cmp4+sa2+cp9+win2
+errank7341
+dispatch checks passed 8
+owner target128 8 7.271354166666667 7.65625
+owner draft128 8 2.3472222222222223 5.086805555555555
+initial GiB 7.129505157470703
+banks 8 GiB 10.33233118057251
+banks 16 GiB 16.739373683929443
+banks 24 GiB 23.147244453430176
+banks 32 GiB 29.554020881652832
+banks 40 GiB 35.95954704284668
+checked nz direct [0, 48, 95]
+checked nz ep0+qb9 [0, 48, 95]
+checked nz ep2+qb9+wb5 [0, 48, 95]
+checked nz ep0+qb9+wb5 [0, 48, 95]
+checked nz ep0+qb9+wb5+cmp4+sa2+cp9+win2 [0, 48, 95]
+checked nz ep1+qb9 [0, 48, 95]
+checked nz ep2+qb9 [0, 48, 95]
+checked nz ep2+qb9+wb5+cmp4+sa2+cp9+win2 [0, 48, 95]
+checked nz ep2+qb9+wb5+cmp4+sa2+cp9+win2+b [0, 48, 95]
+checked nz ep2+qb9+b [0, 48, 95]
+checked nz ep1+qb9+b [0, 48, 95]
+checked nz ep0+qb9+wb5+cmp4+sa2+cp9+win2+b [0, 48, 95]
+checked nz ep0+qb9+wb5+b [0, 48, 95]
+checked nz ep2+qb9+wb5+b [0, 48, 95]
+checked nz ep0+qb9+b [0, 48, 95]
+completed 16
+completed 32
+completed 48
+completed 64
+completed 80
+completed 96
+all outputs 96 43 125337600 ep0+qb9 ep1+qb9 ep2+qb9 ep0+qb9+wb5 ep2+qb9+wb5 ep0+qb9+wb5+cmp4+sa2+cp9+win2 ep2+qb9+wb5+cmp4+sa2+cp9+win2

@@ -126,6 +126,13 @@ class HostTests(unittest.TestCase):
                 weights.validate(root)
 
 
+def stream_stats(rank, graph):
+    if os.getenv('LX_STREAM_EP') != '1':
+        return {}
+    return dict(target=dict(validated=40, seen=40, captured=40, owners=[rank]),
+                draft=dict(validated=3, seen=3, captured=3 if graph else 0, owners=[rank]))
+
+
 def trace(rank, fast, count, graph):
     step_ns = (10_000_000 if fast else 12_000_000) + rank * 100
     rows = [dict(t=6, k=5, new=0, ns=j * step_ns, target_graph=6) for j in range(count + 1)]
@@ -142,6 +149,7 @@ def trace(rank, fast, count, graph):
                             widths=[320 if os.getenv('LX_TP8_W2_PAD') == '1' else 288])
     if os.getenv('LX_NZ5') == '1':
         hooks['nz5'] = dict(validated=3, t5=3, captured=3 if graph else 0, widths=hooks['nz8']['widths'])
+    hooks['stream_ep'] = stream_stats(rank, graph)
     return dict(rank=rank, hooks=hooks, rows=rows, peak=1 << 30)
 
 
@@ -178,6 +186,7 @@ class FakeLLM:
                     'w13_weight': ['w13', [e, 5120, width // 4], 'torch.int32'],
                     'w2_weight': ['w2', [e, 320 if padded else width, 640], 'torch.int32']})
             return [dict(rank=i, target=model(384), draft=model(128), chip='Ascend910B3',
+                         stream_ep=stream_stats(i,True),
                          nz8=dict(validated=40, captured=40, t6=40, widths=[320 if padded else 288])
                          if os.getenv('LX_NZ8') == '1' else {},
                          nz5=dict(validated=3, t5=3, captured=3, widths=[320 if padded else 288])
@@ -190,12 +199,12 @@ class FakeLLM:
 
 
 class FlowTests(unittest.TestCase):
-    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1'):
+    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1', stream_label='1'):
         def docker_read(cmd):
             if 'info' in cmd:
                 return '{"ascend":{}}'
             self.assertIn('inspect', cmd)
-            labels = {'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
+            labels = {'io.dsv41.stream-ep': stream_label, 'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
                       'org.opencontainers.image.revision': 'test'}
             return json.dumps([dict(Id='sha256:test', Config=dict(Labels=labels))])
 
@@ -231,7 +240,9 @@ class FlowTests(unittest.TestCase):
         need_fast = any(p.startswith('fast') for p in selected)
         self.assertIn('NZ8='+str(int(nz)), build)
         self.assertIn('NZ5='+str(int(any(p in report.NZ_DRAFT for p in selected))), build)
-        if nz:
+        stream_ep = any(p in report.STREAM_PROFILES for p in selected)
+        self.assertIn('STREAM_EP='+str(int(stream_ep)), build)
+        if nz or stream_ep:
             self.assertIn('KERNELS='+str(int(need_fast)), build)
         self.assertIn('--network=none', run.call_args_list[1].args[0])
         self.assertIn('--pull=false', run.call_args_list[1].args[0])
@@ -398,6 +409,46 @@ class FlowTests(unittest.TestCase):
                 report.measure(req, profile, 'graph')
             with self.assertRaisesRegex(ValueError, 'Unexpected wo_a'):
                 report.measure(req, 'fast-qb' + suffix, 'graph')
+
+    def test_stream_ep(self):
+        self.launch('--profiles','native-ep,fast-qb-ep,stream-ep,fast-qb-stream-ep,fast-qb-wo-stream-ep')
+        summary = json.loads((self.root / 'summary.json').read_text())
+        self.assertIsNone(summary['tp8_w2_k'])
+        for key in (*report.STREAM_PROFILES, 'fast-qb-stream-ep_vs_fast-qb-ep',
+                    'fast-qb-wo-stream-ep_vs_fast-qb-stream-ep'):
+            self.assertTrue(summary['comparisons'][key]['greedy_match'])
+        req = json.loads((self.root / 'stream-ep/requests.jsonl').read_text().splitlines()[0])
+        with self.assertRaisesRegex(ValueError, 'Unexpected local EP8'):
+            report.measure(req, 'native-ep', 'graph')
+        for role in ('target', 'draft'):
+            for field in ('validated','seen','captured','owners'):
+                item=deepcopy(req)
+                del item['details'][3]['hooks']['stream_ep'][role][field]
+                with self.assertRaisesRegex(ValueError, 'Incomplete .* EP8'):
+                    report.measure(item,'stream-ep','graph')
+        rows = json.loads((self.root / 'stream-ep/inspection.json').read_text())
+        rows[3]['stream_ep']['target']['owners'] = [0]
+        with self.assertRaisesRegex(ValueError,'wrong owner'):
+            report.check_inspection(rows,'stream-ep','a2')
+
+    def test_stream_draft_eager(self):
+        self.launch('--profiles','native-ep,stream-ep','--draft','eager')
+        plan=json.loads((self.root / 'plan.json').read_text())
+        self.assertEqual(plan['image'],'dsv41-8rank:a2-openeuler-stream-ep')
+
+    def test_stream_context(self):
+        with TemporaryDirectory() as tmp:
+            files=host.context(Path(tmp),stream_ep=True)
+            both=host.context(Path(tmp),True,True)
+            self.assertEqual(len(both), len(set(both)))
+            self.assertTrue(set(files) <= set(both))
+            self.assertNotIn('probes/pypto910/s4.hpp',files)
+            for name in ('ep8build.sh','ep8gen.py','ep8end.asc','ep8_binding.cpp','nz8worker.sh'):
+                self.assertIn('probes/w4a8/'+name,files)
+            self.assertIn('moe/a3_kernels.asc',files)
+            self.assertIn('runner/ep8910.py',files)
+        with self.assertRaisesRegex(ValueError, 'rebuild the image'):
+            self.launch('--profiles','native-ep,stream-ep',stream_label='0')
 
     def test_nz(self):
         self.launch('--profiles', 'native,nz,fast-qb-wo,fast-qb-wo-nz', w2_k=320)

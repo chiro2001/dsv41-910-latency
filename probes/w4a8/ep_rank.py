@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 
 
-def busiest(raw, experts, ep):
+def busiest(raw, experts, ep, dest=None):
     """Contiguous ownership, ties broken by slot count and then lowest owner."""
     assert ep in (4, 8) and experts in (384, 128)
     cap = experts // ep
@@ -16,6 +16,14 @@ def busiest(raw, experts, ep):
     distinct = (group & first[..., None]).sum(-2)
     owner = (distinct * 64 + slots).argmax(-1)
     local = np.where(x // cap == owner[..., None], x % cap, cap)
+    if dest is not None:
+        # Rotate the contiguous owner blocks, preserving slot order, repeated
+        # IDs, and all remote routes. Only the owner assignment has changed.
+        if not 0 <= dest < ep:
+            raise ValueError('Invalid destination owner')
+        rotated = ((x + (dest-owner[..., None])*cap) % experts).astype(np.int32)
+        assert np.array_equal(np.where(rotated//cap == dest, rotated%cap, cap), local)
+        return rotated, distinct.max(-1), (local < cap).sum(-1)
     return local.astype(np.int32), distinct.max(-1), (local < cap).sum(-1)
 
 

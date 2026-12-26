@@ -274,6 +274,8 @@ def main(args):
     else:
         assert not args.packed
         weights=ep_rank.setup(args.ep)
+        if args.stream_ep is not None:
+            torch.ops.load_library(str(Path(os.getenv('EP8_OP', 'ep8_op.so')).resolve()))
         torch.manual_seed(seed)
     mod.qkv.initialize()
     stream=torch.npu.Stream()
@@ -291,13 +293,13 @@ def main(args):
             ids=trace[tag].astype(np.int32)
             if args.ep>1:
                 stage.tile=(128,256)
-                ids,distinct,slots=ep_rank.busiest(ids,stage.gate[0].e,args.ep)
+                ids,distinct,slots=ep_rank.busiest(ids,stage.gate[0].e,args.ep,dest=args.stream_ep)
                 print('owner',tag,args.ep,distinct[:count].mean(),slots[:count].mean(),flush=True)
             stage.recorded=torch.tensor(ids).view(256,stage.count,stage.t,-1).npu()
-            if args.modelslim_nz and stage.main:
+            if (args.modelslim_nz or args.stream_ep is not None) and stage.main:
                 stage.selection=torch.empty((40,40),dtype=torch.int32,device='npu')[:,:36].view(40,6,6)
                 stage.selection.copy_(stage.recorded[0])
-            elif args.modelslim_nz and any(k.startswith(('nz3','nz4','nz5')) for k in args.modes):
+            elif args.stream_ep is not None or (args.modelslim_nz and any(k.startswith(('nz3','nz4','nz5')) for k in args.modes)):
                 stage.selection=torch.empty((3,16),dtype=torch.int32,device='npu')[:,:15].view(3,5,3)
                 stage.selection.copy_(stage.recorded[0])
             else:
@@ -343,7 +345,12 @@ if __name__=='__main__':
     ap.add_argument('--convert',action='store_true',help='check original NZ outputs before mirroring W1')
     ap.add_argument('--check-outputs',nargs='+',default=[])
     ap.add_argument('--ep',type=int,choices=(1,4,8),default=1)
+    ap.add_argument('--stream-ep',type=int,choices=range(8),help='rotate each busiest owner onto this EP8 rank')
     args=ap.parse_args()
+    if args.stream_ep is not None:
+        assert not (args.convert or args.packed or args.s4_width or args.w2_width) and args.ep==8
+        assert args.modes[0]=='direct' and all(k.startswith('ep') for k in args.modes[1:])
+        assert args.check_outputs
     if args.modelslim_nz:
         assert not (args.convert or args.packed or args.s4_width or args.w2_width) and args.ep==1
         assert args.modes[0]=='direct' and all(k.startswith('nz') for k in args.modes[1:])

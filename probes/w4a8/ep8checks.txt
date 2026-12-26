@@ -1,0 +1,44 @@
+epworker5492
+check 36 0 0.0
+check 0 0 0.0
+check 1 0 0.0
+check 18 0 0.0
+check 3 0 0.0
+native and worker eager, T5 fallback, events checked
+checked 0 1228800
+checked 32 40550400
+checked 64 79872000
+checked 95 117964800
+epworker2285
+check 36 0 0.0
+check 0 0 0.0
+check 1 0 0.0
+check 18 0 0.0
+check 3 0 0.0
+native and worker eager, T5 fallback, events checked
+checked 0 1228800
+checked 32 40550400
+checked 64 79872000
+checked 95 117964800
+epdraft4186
+check 15 0 0.0
+check 0 0 0.0
+check 1 0 0.0
+check 7 0 0.0
+check 3 0 0.0
+native and worker eager, T4 fallback, events checked
+checked 0 76800
+checked 32 2534400
+checked 64 4992000
+checked 95 7372800
+epdraft5179
+check 15 0 0.0
+check 0 0 0.0
+check 1 0 0.0
+check 7 0 0.0
+check 3 0 0.0
+native and worker eager, T4 fallback, events checked
+checked 0 76800
+checked 32 2534400
+checked 64 4992000
+checked 95 7372800

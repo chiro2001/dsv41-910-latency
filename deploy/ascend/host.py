@@ -13,7 +13,7 @@ import tempfile
 import uuid
 
 from weights import validate
-from report import PROFILES, NZ_PROFILES, NZ_DRAFT
+from report import PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES
 from board import classify, detect
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -48,7 +48,7 @@ def devices(value):
     return ids
 
 
-def context(dst, nz8=False):
+def context(dst, nz8=False, stream_ep=False):
     # Do not send weights, unrelated untracked files, logs or credentials to Docker.
     files=['LICENSE','env/base.sh','moe/vendor.sh','runner/trace910.py','runner/slot910.py',
            'runner/kv910.py','runner/qkv910.py','runner/wo910.py','runner/w2pad910.py',
@@ -67,6 +67,12 @@ def context(dst, nz8=False):
         files.extend('probes/w4a8/'+x for x in (
             'nz8gen.py nz8build.sh nz8worker.sh nz8_binding.cpp nz5gen.py nz5build.sh p1vec.py flatend.asc '
             'gate_split.h token_down.asc s4tiles.hpp').split())
+    if stream_ep:
+        files.extend(['runner/ep8910.py','moe/a3_kernels.asc','moe/a3_stream.asc',
+                      'moe/a3_vector.asc','moe/a3_nibbles.h'])
+        files.extend('probes/w4a8/'+x for x in
+                     ('ep8gen.py','ep8build.sh','ep8end.asc','ep8_binding.cpp','nz8worker.sh'))
+    files=list(dict.fromkeys(files))
     for name in files:
         src=ROOT/name
         if src.is_symlink() or not src.resolve().is_relative_to(ROOT):raise ValueError(name)
@@ -84,11 +90,11 @@ def revision():
 
 def build(a,base,rev):
     with tempfile.TemporaryDirectory(prefix='dsv41-build-') as d:
-        context(Path(d), a.nz8)
+        context(Path(d), a.nz8, a.stream_ep)
         cmd=[a.docker,'build','-f',d+'/deploy/ascend/Dockerfile','-t',a.image,
              '--build-arg','BASE_IMAGE='+base,'--build-arg','SOC='+a.soc,'--build-arg','REVISION='+rev,
              '--build-arg','KERNELS='+str(int(a.build_fast)),'--build-arg','NZ8='+str(int(a.nz8)),
-             '--build-arg','NZ5='+str(int(a.nz5))]
+             '--build-arg','NZ5='+str(int(a.nz5)),'--build-arg','STREAM_EP='+str(int(a.stream_ep))]
         if a.offline:
             subprocess.run([a.docker,'image','inspect',base],stdout=subprocess.DEVNULL,check=True)
             cmd+=['--pull=false','--network=none']
@@ -176,9 +182,10 @@ def main():
     if len(set(profiles))!=len(profiles) or not set(profiles)<=set(PROFILES):p.error('invalid profiles')
     a.nz8=any(k in NZ_PROFILES for k in profiles)
     a.nz5=any(k in NZ_DRAFT for k in profiles)
+    a.stream_ep=any(k in STREAM_PROFILES for k in profiles)
     needs_fast=any(k.startswith('fast') for k in profiles)
-    if a.native_only and (a.nz8 or needs_fast):p.error('fast and nz require kernels')
-    a.build_fast=needs_fast or (not a.nz8 and not a.native_only)
+    if a.native_only and (a.nz8 or a.stream_ep or needs_fast):p.error('fast, nz and stream-ep require kernels')
+    a.build_fast=needs_fast or (not a.nz8 and not a.stream_ep and not a.native_only)
     ids=devices(a.devices)
     lens=[int(i) for i in a.lengths.split(',')]
     if (len(lens)!=len(set(lens)) or min(lens)<16 or a.tokens<96 or a.repeat<1 or
@@ -191,6 +198,9 @@ def main():
     base=choose_base(a.soc,a.base_image,a.version)
     suffix=('-full-nz' if a.build_fast else '-nz') if a.nz8 else ''
     if a.nz5:suffix+='-draft'
+    if a.stream_ep:
+        if a.build_fast and not suffix:suffix='-full'
+        suffix+='-stream-ep'
     a.image=a.image or 'dsv41-8rank:'+a.soc+'-openeuler'+suffix
     if base==a.image or a.image.startswith('-'):p.error('choose a distinct target image')
     rev=revision()
@@ -215,6 +225,8 @@ def main():
         raise ValueError('rebuild the image with --profiles including nz or fast-qb-wo-nz')
     if a.action!='check' and a.nz5 and labels.get('io.dsv41.nz5')!='1':
         raise ValueError('rebuild the image with --profiles including nz-draft or fast-qb-wo-nz-draft')
+    if a.action!='check' and a.stream_ep and labels.get('io.dsv41.stream-ep')!='1':
+        raise ValueError('rebuild the image with a stream-ep profile')
     if a.action!='check' and needs_fast and labels.get('io.dsv41.kernels')!='1':
         raise ValueError('image was built without kernels')
     a.image_id=image['Id']

@@ -11,9 +11,12 @@ PY
 case ${1:-main} in
     main) lib=nz8; flags=() ;;
     draft) lib=nz5; flags=(-DLX_DRAFT5) ;;
-    *) echo "Expected main or draft" >&2; exit 2 ;;
+    ep8) lib=ep8; flags=() ;;
+    *) echo "Expected main, draft or ep8" >&2; exit 2 ;;
 esac
-g++ "${flags[@]}" -fPIC -O2 -std=c++20 -shared nz8_binding.cpp -o "${lib}_op.tmp" \
+binding=nz8_binding.cpp
+if [[ $lib == ep8 ]]; then binding=ep8_binding.cpp; fi
+g++ "${flags[@]}" -fPIC -O2 -std=c++20 -shared "$binding" -o "${lib}_op.tmp" \
   -I"$TORCH/include" -I"$TORCH/include/torch/csrc/api/include" \
   -I"$ASCEND_HOME_PATH/include" -I"$NPU/include" -I"$PYINC" \
   -L. -l"$lib" -L"$NPU/lib" -L"$TORCH/lib" -L"$ASCEND_HOME_PATH/lib64" \

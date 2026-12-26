@@ -101,10 +101,29 @@ OUT="$PWD/runs/tp8-$(date +%Y%m%d-%H%M%S)"
 | `fast-ep` | TP8 | EP8 | 与 fast 相同 |
 | `fast-qb-ep` | TP8 | EP8 | 与 fast-qb 相同 |
 | `fast-qb-wo-ep` | TP8 | EP8 | 与 fast-qb-wo 相同 |
+| `stream-ep` | TP8 | EP8 | 只替换 AllGather 下的 W4A8 主干和草稿本地专家 |
+| `fast-qb-stream-ep` | TP8 | EP8 | 在 fast-qb-ep 上启用 stream-ep |
+| `fast-qb-wo-stream-ep` | TP8 | EP8 | 在 fast-qb-wo-ep 上启用 stream-ep |
 
-默认测试 `native,fast`。每组独立加载完整权重。除明确选择 NZ 专家的组以外，主干和草稿路由专家均走 vLLM-Ascend W4A8。所有组都保留真实路由。每组固定 BS=1、DSpark K=5、真实拒绝采样、主干 T6 图和默认草稿 T5 图、Engram 主机内存卸载。禁用前缀缓存和反分词。输入是可复现的公开示例文本，按实际分词器生成指定长度的 token 序列，不使用业务数据。
+默认测试 `native,fast`。每组独立加载完整权重。除明确选择 NZ 或 stream-ep 专家的组以外，主干和草稿路由专家均走 vLLM-Ascend W4A8。所有组都保留真实路由。每组固定 BS=1、DSpark K=5、真实拒绝采样、主干 T6 图和默认草稿 T5 图、Engram 主机内存卸载。禁用前缀缓存和反分词。输入是可复现的公开示例文本，按实际分词器生成指定长度的 token 序列，不使用业务数据。
 
-### 建议先测路由专家
+### A2 的 EP8 路由专家对照
+
+如果已经在 0.35 A2 上跑通过 `fast-qb-ep`，优先用同一版本的模型和基础镜像复测以下三组。只替换路由专家的成对结果看 `comparisons.fast-qb-stream-ep_vs_fast-qb-ep`。相对原生的整体增益看 `comparisons.fast-qb-stream-ep`。需要测 Wo 时追加 `fast-qb-wo-stream-ep`，避免同时变更两个变量。
+
+```bash
+OUT="$PWD/runs/stream-ep-$(date +%Y%m%d-%H%M%S)"
+./bench8.sh --soc a2 --version 0.35 --offline --output "$OUT" \
+  --profiles native-ep,fast-qb-ep,fast-qb-stream-ep \
+  --lengths 128,2048 --tokens 512 --repeat 3 --seed 77
+./bench8.sh audit --output "$OUT"
+```
+
+- [EP8 专用路径](ep8-worker.md)要求 8 个连续专家分区，40 层主干各持 48 个完整专家，3 层草稿各持 16 个。A2 使用 v0.35.0rc1-openeuler。仅 `native-ep,stream-ep` 时镜像后缀为 `-stream-ep`，带 fast 时为 `-full-stream-ep`。复用镜像需有 `io.dsv41.stream-ep=1`。这些组不使用 TP8 的 K=320 补零和 PTO 扩展。
+- 只在 vLLM-Ascend 0.35 的 `AllGatherCommImpl` 下替换本地计算，通信方法不变。0.35 在 A2 单机 8 路的常规路径会选择 AllGather，启用其他融合策略时请查运行日志。A3 的小批量 EP 可能选 MC2。此时用 `native-ep,fast-qb-ep` 测原路径，或测下节纯 TP8。禁止将没有进入自研算子的回退组计为收益。
+- 组内 `done.json` 应有 `stream_ep=true`、`w2_k=2304`。所有 rank 的 `inspection.json` 需通过主干和草稿的加载验证。在 `requests.jsonl` 中核对 `details[].hooks.stream_ep.target` 与 `.draft`，`owners` 为仅含该 rank 的列表，`validated` 与 `seen` 分别等于 40 层或 3 层。图模式的 `captured` 也要覆盖全部对应层。实际启用组的任一检查失败都要留存日志。
+
+### 纯 TP8 的路由专家对照
 
 先跑下列对应机型的一行。预载第 2 节的 0.35 openEuler 基础镜像后，使用 `--offline` 保证构建过程不联网。短测只用于检查能否加载并捕图。保留 `--profiles native,nz`，删除最后三个短测参数后再测正式数据。
 

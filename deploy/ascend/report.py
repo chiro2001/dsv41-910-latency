@@ -8,7 +8,8 @@ from weights import require
 
 NZ_DRAFT = ('nz-draft', 'fast-qb-wo-nz-draft')
 NZ_PROFILES = ('nz', 'fast-qb-wo-nz', *NZ_DRAFT)
-PROFILES = (*NZ_PROFILES, 'native', 'fast', 'fast-qb', 'fast-qb-wo', 'native-ep', 'fast-ep', 'fast-qb-ep', 'fast-qb-wo-ep')
+STREAM_PROFILES = ('stream-ep', 'fast-qb-stream-ep', 'fast-qb-wo-stream-ep')
+PROFILES = (*NZ_PROFILES, *STREAM_PROFILES, 'native', 'fast', 'fast-qb', 'fast-qb-wo', 'native-ep', 'fast-ep', 'fast-qb-ep', 'fast-qb-wo-ep')
 DRAFTS = 'vllm:spec_decode_num_drafts'
 PROPOSED = 'vllm:spec_decode_num_draft_tokens'
 ACCEPTED = 'vllm:spec_decode_num_accepted_tokens'
@@ -25,12 +26,29 @@ def ranks(items):
     return sorted(items, key=lambda x: x['rank'])
 
 
+def check_stream(item, rank, profile, *, run=False, draft='graph'):
+    stats = item.get('stream_ep', {})
+    if profile not in STREAM_PROFILES:
+        require(not stats, f'Unexpected local EP8 worker on rank {rank}')
+        return
+    for role, count in (('target', 40), ('draft', 3)):
+        data = stats.get(role, {})
+        require(data.get('validated') == count and data.get('owners') == [rank],
+                f'Incomplete {role} EP8 validation or wrong owner on rank {rank}, {data}')
+        if run:
+            require(data.get('seen') == count and (role == 'draft' and draft == 'eager'
+                                                  or data.get('captured') == count),
+                    f'Incomplete {role} EP8 coverage on rank {rank}, {data}. '
+                    'The stream worker requires AllGather with contiguous EP8 ownership.')
+
+
 def check_inspection(inspection, profile, soc, w2_k=None):
     if w2_k is None:
         w2_k = 2304 if profile.endswith('-ep') else 288
     require(w2_k in ((2304,) if profile.endswith('-ep') else (288, 320)), 'Unexpected W2 physical K')
     for item in ranks(inspection):
         rank = item['rank']
+        check_stream(item, rank, profile)
         require(classify(item['chip']) == soc, f'Unexpected chip on rank {rank}')
         require('dspark' in item['speculator'].lower(), f'DSpark missing on rank {rank}')
         pad = item.get('w2_pad', {})
@@ -63,6 +81,7 @@ def check_inspection(inspection, profile, soc, w2_k=None):
 
 
 def check_hooks(item, profile, draft='graph'):
+    check_stream(item['hooks'], item['rank'], profile, run=True, draft=draft)
     nz = item['hooks'].get('nz8', {})
     if profile in NZ_PROFILES:
         require(all(nz.get(name) == 40 for name in ('validated', 't6', 'captured'))
@@ -239,6 +258,8 @@ def report(root, requested=None, *, audit=False):
         require(done.get('wo8', False) is profile.startswith('fast-qb-wo'), 'Unexpected Wo_A/Wo_B configuration')
         require(done.get('nz8', False) is (profile in NZ_PROFILES), 'Unexpected NZ expert configuration')
         require(done.get('nz5', False) is (profile in NZ_DRAFT), 'Unexpected NZ draft configuration')
+        require(done.get('stream_ep', False) is (profile in STREAM_PROFILES),
+                'Unexpected streaming EP8 expert configuration')
         validate_options(done['options'], profile, plan)
         w2_k = 2304 if profile.endswith('-ep') else check.get('tp8_w2_k', 288)
         if 'tp8_w2_k' in check:
@@ -282,6 +303,9 @@ def report(root, requested=None, *, audit=False):
               ('nz', 'fast-qb-wo-nz'), ('native', 'nz-draft'), ('nz', 'nz-draft'),
               ('native', 'fast-qb-wo-nz-draft'), ('fast-qb-wo-nz', 'fast-qb-wo-nz-draft'),
               ('nz-draft', 'fast-qb-wo-nz-draft'), ('fast-qb-wo', 'fast-qb-wo-nz-draft')]
+    pairs += [('native-ep', candidate) for candidate in STREAM_PROFILES]
+    pairs += [('fast-qb-ep', 'fast-qb-stream-ep'), ('fast-qb-wo-ep', 'fast-qb-wo-stream-ep'),
+              ('fast-qb-stream-ep', 'fast-qb-wo-stream-ep'), ('stream-ep', 'fast-qb-stream-ep')]
     for native, fast in pairs:
         key = fast if native.startswith('native') else fast + '_vs_' + native
         if fast not in canaries:

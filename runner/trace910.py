@@ -45,6 +45,8 @@ def install(worker, diagnostics=True):
         value=getattr(cache,'values',None)
         if isinstance(value,torch.Tensor):
             meta['draft_cache']=[list(value.shape),str(value.dtype)]
+    if 'ep8910' in sys.modules:
+        meta['stream_ep']=sys.modules['ep8910'].coverage()
     if 'nz8910' in sys.modules:
         meta['nz8']=sys.modules['nz8910'].coverage()
         draft_stats=sys.modules['nz8910'].coverage(128)
@@ -125,6 +127,8 @@ def fetch(worker, next_diag=False):
         for side in ('a','b'):
             out['hooks']['wo_'+side]=sorted(getattr(sys.modules.get('wo910'),'_seen_'+side,()))
             out['hooks']['wo_'+side+'_capture']=sorted(getattr(sys.modules.get('wo910'),'_captured_'+side,()))
+        if 'ep8910' in sys.modules:
+            out['hooks']['stream_ep']=sys.modules['ep8910'].coverage()
         if 'nz8910' in sys.modules:
             out['hooks']['nz8']=sys.modules['nz8910'].coverage()
             draft_stats=sys.modules['nz8910'].coverage(128)
@@ -183,6 +187,11 @@ class TimingExtension:
         if os.getenv('LX_TP8_W2_PAD')=='1':
             importlib.import_module('w2pad910').install()
             print('LX worker applied TP8 ModelSlim W2 padding 288 -> 320',flush=True)
+        if os.getenv('LX_STREAM_EP')=='1':
+            if os.getenv('LX_NZ8')=='1' or os.getenv('LX_TP8_W2_PAD')=='1':
+                raise RuntimeError('EP8 and TP8 experts cannot share the same worker')
+            importlib.import_module('ep8910').install()
+            print('LX worker applied streaming EP8 AllGather W4A8 experts',flush=True)
         if os.getenv('LX_NZ8')=='1':
             draft=os.getenv('LX_NZ5')=='1'
             importlib.import_module('nz8910').install(draft=draft)

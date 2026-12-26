@@ -91,6 +91,8 @@ bash probes/w4a8/p01_repro.sh sh   # 双量化门控和共享专家的两次投�
 bash probes/w4a8/p01_repro.sh sx   # 上下投影分开对照，另测仅替换草稿层
 bash probes/w4a8/p01_repro.sh win  # 无压缩 KV 的主干滑窗和草稿共同可见窗口
 bash probes/w4a8/p01_repro.sh nz # 576 列 W1 与 K=320 下投影的 43 层对照
+bash probes/w4a8/ep8worker.sh # 在 AllGather 本地入口筛选并核对 EP8 主干和草稿
+bash probes/w4a8/p01_repro.sh stream-ep # 逐层最忙分组，43 层交错对照
 bash probes/w4a8/p01_repro.sh draft # 对照 T5 NZ、短前缀与共享专家合并
 bash probes/w4a8/nz_worker.sh # TP8 直接读取 NZ，分别测 40 层主干和 3 层草稿的队列调用
 bash probes/w4a8/pad_worker.sh # ModelSlim W2 预检、补零和队列回放

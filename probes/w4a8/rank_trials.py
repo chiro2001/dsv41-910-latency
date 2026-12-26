@@ -33,7 +33,15 @@ def measure(args,stages,stream,inputs,banks,packed):
         from nzrank import Local
         from types import SimpleNamespace
         local['direct']=Local(stream,0)
+    if args.stream_ep is not None:
+        from ep8rank import Local as EpLocal
+        local['direct']=EpLocal(args.stream_ep,0)
     for name in args.modes:
+        if name.startswith('ep'):
+            assert args.stream_ep is not None
+            local[name]=EpLocal(args.stream_ep,int(name.split('+')[0][2:]))
+            methods[name]=methods['direct']
+            assert set(name.split('+')[1:]) <= {'qb9','wb5','cmp4','sa2','cp9','win2','b'}
         if name.startswith('nz'):
             assert args.modelslim_nz
             kind=int(name.split('+')[0][2:])
@@ -49,7 +57,7 @@ def measure(args,stages,stream,inputs,banks,packed):
             methods[name]=('tail',320,1024,2,4)
             slots[name]=S4(stream,variant,policy,args.s4_width)
             if slots[name].width:assert slots[name].width==args.s4_width
-        if name.startswith(('s4_','nz')):
+        if name.startswith(('s4_','nz','ep')):
             for flag in name.split('+')[1:]:
                 if name.startswith('nz'):
                     assert flag in ('gs0','dg4','sh11x-1','dh3x1','qb9','wb5','cmp4','sa2','cp9','win2','b','early')
@@ -188,7 +196,7 @@ def measure(args,stages,stream,inputs,banks,packed):
         if name.startswith(('avec','jvec')):
             methods[name]=methods['direct' if name[0]=='a' else 'jpace']
             vec[name]=Vector(stream,int(name[-1]))
-    if ep>1:
+    if ep>1 and args.stream_ep is None:
         from ep_rank import check_meta
         assert not tail and not vec and not packed
         methods={'direct':('tail',256,512,2,4)}
@@ -287,7 +295,7 @@ def measure(args,stages,stream,inputs,banks,packed):
             for j,(r,row) in enumerate(zip(refs[i],rows)):
                 stage=stages[int(j>=40)]
                 assert torch.equal(row[8],stage.recorded[i,j if j<40 else j-40].cpu())
-                if ep>1:
+                if ep>1 and args.stream_ep is None:
                     cap=stage.gate[0].e//ep
                     live=check_meta(row[8],cap,row[12],row[13])
                     # Check the combined output with an independent CPU gather.
@@ -308,7 +316,7 @@ def measure(args,stages,stream,inputs,banks,packed):
                     if j<40 and col==10 and name in local and local[name].end:
                         # Fused combine has no standalone weighted BF16 tensor.
                         continue
-                    if col==10 and ep>1:x,y=x[:live],y[:live]
+                    if col==10 and ep>1 and args.stream_ep is None:x,y=x[:live],y[:live]
                     if col==10 and name in tail and tail[name].mode:continue
                     if col==11 and methods[name][0]=='jpace' and j not in (39,42):continue
                     assert torch.isfinite(y).all() and torch.equal(x,y),(layout,name,i,j,col,int((x!=y).sum()))
