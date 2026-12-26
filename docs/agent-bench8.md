@@ -186,6 +186,22 @@ EP8 对照把组别换为 `native-ep,fast-ep,fast-qb-ep`。两种并行策略分
 | `mean_tokens_per_step` | 1 + 实际接受的草稿 token 总数 / 草稿轮数 |
 | `normalized_tps` | 4661 / 平均 step 毫秒。只用于统一 4.661 接受长度下的换算 |
 
+### 离线分解由哪些因素带来输出 TPS 变化
+
+用最新仓库读取旧的结果目录，兼容 `5c0ddd3` 保存的 EP8 日志。以下操作只需要 Python 标准库，完全不加载模型，不用 Docker 或 NPU。将 `OUT` 指向含 `plan.json` 的目录。按需选择已完成的组。
+
+```bash
+./bench8.sh audit --output "$OUT" --profiles native-ep,fast-qb-ep
+./bench8.sh audit --output "$OUT" --profiles native,nz
+```
+
+每次生成单独的 `audit-<组别>.json`。不传 `--profiles` 时复核计划中的全部组，输出 `audit.json`。不修改原 `summary.json`。也可将新版 `deploy/ascend/report.py` 单文件放到旧版的 `deploy/ascend/` 下，另存为 `audit.py`，使用 `python3 deploy/ascend/audit.py --output "$OUT"`。审计 JSON 不包含模型路径、提示、生成内容或摘要值。
+
+- 在 `profiles` 下按长度查看 `requests`，每个 seed 的 step、P95、接受计数和实际 TPS 都单列。`acceptance_rate` 为接受数 / 提议数，范围为 0 至 1。`mean_tokens_per_step` 包含主模型的一个 token，K=5 时上限为 6。
+- 在 `comparisons` 对应长度中查看 `step_wins` 和 `per_seed`。`output_matches` 是正式请求中输出 token 摘要完全一致的请求数。温度大于零时，该计数只用于分析不同采样轨迹。温度为零时会额外核对全部正式输出，任一不一致即屏蔽该组加速比。
+- `decode_factors` 的三项**相乘**等于实测 TPS 的新旧比值。`step_factor` 是基线平均 step 除以候选平均 step，`length_factor` 是每轮产出的新旧比，`timing_factor` 是其余比值。最后一项包含去头尾的 step 统计与首末 token 墙钟口径差、请求长度截断和聚合权重等，无法据此推断通信时长。固定 4.661 时只看 `normalized_gain_pct`。
+- 贪心不符时输出文件仍会落盘，命令返回非零，`failed_comparisons` 列出失效对照。即使两个候选互相一致，只要与本次选中的同布局原生组不符，也不输出它们之间的加速比。复核时始终带上对应原生组。完整性或图覆盖校验失败时需先补齐数据。
+
 ## 5. 失败处理
 
 - **镜像构建失败**。检查宿主架构、镜像的 CANN 环境、`bisheng`、`g++` 和 `hc_pre_cube_compute.h`。若镜像只带运行时，可单独用 `./bench8.sh --offline --native-only --image dsv41-native:local` 先做原生基线。该镜像没有 fast 算子。

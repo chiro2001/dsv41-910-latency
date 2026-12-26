@@ -270,6 +270,77 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(json.loads((self.root / 'summary.json').read_text())['comparisons']['fast'],
                          dict(greedy_match=False))
 
+    def test_audit_legacy_ep_and_ratios(self):
+        self.launch('--profiles', 'native-ep,fast-ep,fast-qb-ep')
+        # Runs before the W2 probe, Wo and NZ workers used fewer fields.
+        for profile in ('check', 'native-ep', 'fast-ep', 'fast-qb-ep'):
+            path = self.root / profile / 'done.json'
+            row = json.loads(path.read_text())
+            for name in ('tp8_w2_k', 'w2_k', 'wo8', 'nz8', 'nz5'):
+                row.pop(name, None)
+            report.save(path, row)
+        p = self.root / 'fast-qb-ep/requests.jsonl'
+        requests = [json.loads(x) for x in p.read_text().splitlines()]
+        requests[0]['counters'][report.ACCEPTED] -= 10
+        requests[0]['output_sha256'] = 'changed-sampled-output'
+        requests[1]['decode_s'] = .8
+        p.write_text(''.join(json.dumps(x) + '\n' for x in requests))
+        p = self.root / 'fast-ep/canary.json'
+        row = json.loads(p.read_text())
+        row['output_sha256'] = 'different'
+        report.save(p, row)
+        initial = (self.root / 'summary.json').read_bytes()
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, 'canary mismatch'):
+            report.report(self.root, audit=True)
+        out = json.loads((self.root / 'audit.json').read_text())
+        self.assertEqual(out['failed_comparisons'], ['fast-ep', 'fast-qb-ep_vs_fast-ep'])
+        self.assertEqual(out['comparisons']['fast-ep'], {'greedy_match': False})
+        self.assertEqual((self.root / 'summary.json').read_bytes(), initial)
+        self.assertNotIn('sha256', json.dumps(out))
+        self.assertNotIn('changed-sampled-output', json.dumps(out))
+        group = out['profiles']['fast-qb-ep']['128']
+        self.assertAlmostEqual(group['acceptance_rate'], (71 * 2 - 10) / (48 * 5))
+        self.assertEqual([x['seed'] for x in group['requests']], [77, 78])
+        comp = out['comparisons']['fast-qb-ep']['128']
+        self.assertEqual(comp['output_matches'], 1)
+        self.assertEqual(comp['step_wins'], 2)
+        self.assertEqual(comp['p95_saved_ms'], 2)
+        self.assertAlmostEqual(comp['normalized_gain_pct'], 20.)
+        f = comp['decode_factors']
+        self.assertAlmostEqual(f['step_factor'] * f['length_factor'] * f['timing_factor'],
+                               1 + comp['decode_gain_pct'] / 100)
+        with patch.object(sys, 'argv', ['host', 'audit', '--output', str(self.root),
+                                       '--profiles', 'native-ep,fast-qb-ep']), \
+             patch.object(host, 'capture', side_effect=AssertionError), redirect_stdout(io.StringIO()):
+            host.main()
+        subset = json.loads((self.root / 'audit-native-ep-fast-qb-ep.json').read_text())
+        self.assertEqual(subset['failed_comparisons'], [])
+        self.assertEqual(subset['comparisons']['fast-qb-ep']['128'], comp)
+
+    def test_audit_rejects_two_drifting_candidates(self):
+        self.launch('--profiles', 'native,fast,fast-qb')
+        for name in ('fast', 'fast-qb'):
+            path = self.root / name / 'canary.json'
+            row = json.loads(path.read_text())
+            row['output_sha256'] = 'same-non-native'
+            report.save(path, row)
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, 'canary mismatch'):
+            report.report(self.root, audit=True)
+        out = json.loads((self.root / 'audit.json').read_text())
+        self.assertEqual(out['comparisons']['fast-qb_vs_fast'],
+                         dict(greedy_match=True, native_greedy_match=False))
+
+    def test_greedy_output_check(self):
+        self.launch('--profiles', 'native,fast', '--temperature', '0')
+        p = self.root / 'fast/requests.jsonl'
+        rows = [json.loads(x) for x in p.read_text().splitlines()]
+        rows[-1]['output_sha256'] = 'changed-greedy-output'
+        p.write_text(''.join(json.dumps(x) + '\n' for x in rows))
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, 'measured greedy mismatch'):
+            report.report(self.root)
+        out = json.loads((self.root / 'summary.json').read_text())
+        self.assertEqual(out['comparisons']['fast'], dict(greedy_match=True, greedy_requests_match=False))
+
     def test_w2_layout(self):
         self.launch('--profiles', 'native,fast,native-ep,fast-ep', w2_k=320)
         summary = json.loads((self.root / 'summary.json').read_text())

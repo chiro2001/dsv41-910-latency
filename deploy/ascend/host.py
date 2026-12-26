@@ -143,7 +143,7 @@ def run_one(a,flags,path,profile):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action',choices=['plan','build','check','run','all','report'],nargs='?',default='all')
+    p.add_argument('action',choices=['plan','build','check','run','all','report','audit'],nargs='?',default='all')
     p.add_argument('--soc',type=str.lower,choices=['auto','a2','a3'],default=os.getenv('SOC','auto'))
     p.add_argument('--base-image',default=os.getenv('BASE_IMAGE'))
     p.add_argument('--version',default=VERSION,help='vLLM-Ascend openEuler version (default 0.35)')
@@ -167,10 +167,10 @@ def main():
     p.add_argument('--timeout',type=int,default=7200,help='wall time limit per container in seconds')
     p.add_argument('--trust-remote-code',action='store_true')
     a=p.parse_args()
-    if a.action=='report':
-        if not a.output:p.error('report requires --output')
+    if a.action in ('report','audit'):
+        if not a.output:p.error(a.action+' requires --output')
         from report import report
-        report(a.output,a.profiles.split(',') if a.profiles else None)
+        report(a.output,a.profiles.split(',') if a.profiles else None, audit=a.action=='audit')
         return
     profiles=(a.profiles or ('native' if a.native_only else 'native,fast')).split(',')
     if len(set(profiles))!=len(profiles) or not set(profiles)<=set(PROFILES):p.error('invalid profiles')

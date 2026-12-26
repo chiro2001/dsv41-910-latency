@@ -135,24 +135,63 @@ def measure(record, profile, draft):
     return spans
 
 
-def summarize(records, profile, draft):
+def summarize(records, profile, draft, *, audit=False):
     per_rank = [[] for _ in range(8)]
+    requests = []
     for x in records:
-        for dest, times in zip(per_rank, measure(x, profile, draft)):
+        spans = measure(x, profile, draft)
+        if audit:
+            step = mean(spans[0])
+            c = x['counters']
+            requests.append(dict(seed=x['seed'], samples=len(spans[0]), mean_ms=step,
+                                 p95_ms=sorted(spans[0])[math.ceil(.95 * len(spans[0])) - 1],
+                                 drafts=c[DRAFTS], accepted=c[ACCEPTED],
+                                 mean_tokens_per_step=1 + c[ACCEPTED] / c[DRAFTS],
+                                 decode_tps=(x['tokens']-1) / x['decode_s'],
+                                 normalized_tps=4661 / step))
+        for dest, times in zip(per_rank, spans):
             dest.extend(times)
     ms = sorted(per_rank[0])
     per_rank_mean = list(map(mean, per_rank))
     drafts = sum(x['counters'][DRAFTS] for x in records)
     accepted = sum(x['counters'][ACCEPTED] for x in records)
     tokens = sum(x['tokens'] for x in records)
-    return dict(samples=len(ms), mean_ms=mean(ms), p50_ms=median(ms), p95_ms=ms[math.ceil(.95 * len(ms)) - 1],
-                rank_means_ms=per_rank_mean, slow_rank=per_rank_mean.index(max(per_rank_mean)),
-                peak_gib=max(d['peak'] for x in records for d in x['details']) / (2**30),
-                accepted=accepted, drafts=drafts, mean_tokens_per_step=1 + accepted / drafts,
-                ttft_ms=mean(x['ttft_ms'] for x in records),
-                decode_tps=(tokens - len(records)) / sum(x['decode_s'] for x in records),
-                e2e_tps=tokens / sum(x['elapsed_s'] for x in records),
-                normalized_tps=4661 / mean(ms))
+    result = dict(samples=len(ms), mean_ms=mean(ms), p50_ms=median(ms), p95_ms=ms[math.ceil(.95 * len(ms)) - 1],
+                  rank_means_ms=per_rank_mean, slow_rank=per_rank_mean.index(max(per_rank_mean)),
+                  peak_gib=max(d['peak'] for x in records for d in x['details']) / (2**30),
+                  accepted=accepted, drafts=drafts, mean_tokens_per_step=1 + accepted / drafts,
+                  ttft_ms=mean(x['ttft_ms'] for x in records),
+                  decode_tps=(tokens - len(records)) / sum(x['decode_s'] for x in records),
+                  e2e_tps=tokens / sum(x['elapsed_s'] for x in records),
+                  normalized_tps=4661 / mean(ms))
+    if audit:
+        result.update(requests=requests, acceptance_rate=accepted / (5 * drafts),
+                      timing_factor=result['decode_tps'] * result['mean_ms'] /
+                                    (1000 * result['mean_tokens_per_step']))
+    return result
+
+
+def factors(a, b):
+    """Ratios multiply. The final ratio includes differing timing windows and end effects."""
+    return dict(step_factor=a['mean_ms'] / b['mean_ms'],
+                length_factor=b['mean_tokens_per_step'] / a['mean_tokens_per_step'],
+                timing_factor=b['timing_factor'] / a['timing_factor'])
+
+
+def audit_pair(a, b, same_output):
+    rows = []
+    require(len(a['requests']) == len(b['requests']) == len(same_output), 'Missing paired seed')
+    for x, y in zip(a['requests'], b['requests']):
+        require(x['seed'] == y['seed'], 'Mismatched paired seed')
+        rows.append(dict(seed=x['seed'], output_match=same_output[x['seed']],
+                         saved_ms=x['mean_ms'] - y['mean_ms'],
+                         tokens_per_step_change=y['mean_tokens_per_step'] - x['mean_tokens_per_step'],
+                         decode_gain_pct=100 * (y['decode_tps'] / x['decode_tps'] - 1)))
+    f = factors(a, b)
+    return dict(normalized_gain_pct=100 * (f['step_factor'] - 1),
+                saved_ms=a['mean_ms'] - b['mean_ms'], p95_saved_ms=a['p95_ms'] - b['p95_ms'],
+                decode_factors=f, per_seed=rows,
+                step_wins=sum(x['saved_ms'] > 0 for x in rows), output_matches=sum(same_output.values()))
 
 
 def validate_options(opt, profile, plan):
@@ -167,20 +206,28 @@ def validate_options(opt, profile, plan):
             f'{profile} differs from real TP8 DSpark plan')
 
 
-def report(root, requested=None):
+def report(root, requested=None, *, audit=False):
     plan = json.loads((root / 'plan.json').read_text())
     check = json.loads((root / 'check/done.json').read_text())
     require(check['hccl'] == 'passed' and len(check['chips']) == 8 and check['soc'] == plan['soc']
             and check['checkpoint'] == plan['checkpoint'], 'Incomplete device or checkpoint preflight')
     out = dict(soc=plan['soc'], base_image=plan['base_image'], image_id=plan['image_id'],
                versions=check['versions'], tp8_w2_k=check.get('tp8_w2_k'), profiles={}, comparisons={})
+    if audit:
+        # The audit is meant for local sharing. Do not include paths or hashes.
+        out = dict(soc=plan['soc'], draft=plan['draft'], tokens=plan['tokens'],
+                   temperature=plan['temperature'], tp8_w2_k=check.get('tp8_w2_k'),
+                   profiles={}, comparisons={})
     canaries = {}
+    outputs = {}
     prompts = {}
     profiles = plan['profiles'] if requested is None else requested
     require(bool(profiles) and len(profiles) == len(set(profiles))
             and set(profiles) <= set(plan['profiles']) <= set(PROFILES),
             'Choose valid, distinct profiles from the saved plan')
-    dest = root / ('summary.json' if requested is None else 'summary-' + '-'.join(profiles) + '.json')
+    name = 'audit' if audit else 'summary'
+    dest = root / (name + ('' if requested is None else '-' + '-'.join(profiles)) + '.json')
+    expected = [(n, plan['seed'] + i) for n in plan['lengths'] for i in range(plan['repeat'])]
     for profile in profiles:
         p = root / profile
         done = json.loads((p / 'done.json').read_text())
@@ -201,8 +248,8 @@ def report(root, requested=None):
         require(warm['temperature'] == 0 and warm['tokens'] == 64 and warm['seed'] == plan['seed'],
                 f'{profile} missing greedy warmup')
         canaries[profile] = (warm['prompt_sha256'], warm['output_sha256'])
+        require(all(canaries[profile]), f'{profile} missing canary digest')
         records = [json.loads(line) for line in (p / 'requests.jsonl').read_text().splitlines()]
-        expected = [(n, plan['seed'] + i) for n in plan['lengths'] for i in range(plan['repeat'])]
         require([(x['prompt'], x['seed']) for x in records] == expected, f'{profile} incomplete requests')
         for x in records:
             if profile in NZ_PROFILES:
@@ -211,15 +258,21 @@ def report(root, requested=None):
             require(x['tokens'] == plan['tokens'] and x['temperature'] == plan['temperature']
                     and prompts.setdefault(x['prompt'], x['prompt_sha256']) == x['prompt_sha256'],
                     f'{profile} mismatched sampling or prompt')
+        outputs[profile] = {(x['prompt'], x['seed']): x['output_sha256'] for x in records}
+        require(all(outputs[profile].values()), f'{profile} missing output digest')
         out['profiles'][profile] = {}
         for n in plan['lengths']:
             group = [x for x in records if x['prompt'] == n]
-            stats = summarize(group, profile, plan['draft'])
+            stats = summarize(group, profile, plan['draft'], audit=audit)
             out['profiles'][profile][n] = stats
             print(f"{profile} L={n} mean={stats['mean_ms']:.3f} ms p50={stats['p50_ms']:.3f} "
                   f"p95={stats['p95_ms']:.3f} decode={stats['decode_tps']:.2f} tok/s "
                   f"accept_length={stats['mean_tokens_per_step']:.3f} "
                   f"normalized@4.661={stats['normalized_tps']:.2f} tok/s")
+            if audit:
+                for row in stats['requests']:
+                    print(f"  seed={row['seed']} step={row['mean_ms']:.3f} ms "
+                          f"tokens/step={row['mean_tokens_per_step']:.3f} decode={row['decode_tps']:.2f}")
     failed = []
     pairs = [(base + suffix, candidate + suffix)
              for suffix in ('', '-ep')
@@ -241,8 +294,18 @@ def report(root, requested=None):
             continue
         ok = canaries[native] == canaries[fast]
         comp = out['comparisons'][key] = dict(greedy_match=ok)
-        if not ok:
+        anchor = 'native-ep' if fast.endswith('-ep') else 'native'
+        if not ok or (anchor in canaries and canaries[anchor] != canaries[fast]):
+            if ok:
+                comp['native_greedy_match'] = False
             failed.append(key)
+            print(f'SKIP {key} due to greedy canary mismatch')
+            continue
+        if plan['temperature'] == 0 and (outputs[fast] != outputs[native] or
+                                         (anchor in outputs and outputs[fast] != outputs[anchor])):
+            comp['greedy_requests_match'] = False
+            failed.append(key)
+            print(f'SKIP {key} due to a greedy measured-output mismatch')
             continue
         for n in plan['lengths']:
             a, b = (out['profiles'][k][n] for k in (native, fast))
@@ -250,7 +313,26 @@ def report(root, requested=None):
                            decode_gain_pct=100 * (b['decode_tps'] / a['decode_tps'] - 1))
             print(f"{fast} vs {native} L={n} step reduction={comp[n]['step_reduction_pct']:.2f}% "
                   f"decode gain={comp[n]['decode_gain_pct']:.2f}%")
+            if audit:
+                same = {i: outputs[native][n, i] == outputs[fast][n, i] for length, i in expected if length == n}
+                comp[n].update(audit_pair(a, b, same))
+                f = comp[n]['decode_factors']
+                print(f"  step x{f['step_factor']:.5f} * tokens/step x{f['length_factor']:.5f} "
+                      f"* timing x{f['timing_factor']:.5f}, identical outputs {sum(same.values())}/{len(same)}")
+    if audit:
+        out['failed_comparisons'] = failed
     save(dest, out)
-    print('Summary', dest)
-    require(not failed, f'Greedy canary mismatch: {failed}. Do not use these as validated speedups.')
+    print('Audit' if audit else 'Summary', dest)
+    require(not failed, f'Greedy canary mismatch or measured greedy mismatch: {failed}. Do not use these as validated speedups.')
     return out
+
+
+if __name__ == '__main__':
+    # This single file can also run against the 0.35 board.py and weights.py in older trees.
+    import argparse
+    from pathlib import Path
+    parser = argparse.ArgumentParser(description='Audit saved bench8 results without Docker or an NPU')
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--profiles', help='Only the listed completed profiles (comma-separated)')
+    args = parser.parse_args()
+    report(args.output, args.profiles.split(',') if args.profiles else None, audit=True)
