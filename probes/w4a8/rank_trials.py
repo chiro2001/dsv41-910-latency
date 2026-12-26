@@ -20,6 +20,7 @@ def measure(args,stages,stream,inputs,banks,packed):
     inverse={}
     publish={}
     short={}
+    wob={}
     ends={}
     packed_w2=set()
     tail={}
@@ -55,6 +56,16 @@ def measure(args,stages,stream,inputs,banks,packed):
                     if op.width:
                         assert op.width==args.w2_width
                         packed_w2.add(name)
+                elif flag.startswith('rx'):
+                    from rollpair import pair
+                    assert name not in rolls
+                    rolls[name]=pair(int(flag[2:]))
+                elif flag.startswith('wb'):
+                    from wob import WoB,pack
+                    wob[name]=WoB(stream,int(flag[2:]))
+                    for stage in stages:
+                        if not hasattr(stage,'b_banks'):
+                            stage.b_banks=[pack(a.ob) for a in stage.layers]
                 elif flag.startswith('end'):
                     from flatend import End
                     assert name in flat and name not in downs
@@ -154,6 +165,7 @@ def measure(args,stages,stream,inputs,banks,packed):
             return torch.ops.lx_a3_stream.gemm(q,tags,w,sc,tile,a if k==5120 else b)
         out=[]
         for stage in stages:
+            stage.wob=wob.get(name)
             stage.short=short.get(name) if stage.main else None
             stage.publisher=publish.get(name) if stage.main else None
             stage.inverse=inverse.get(name)

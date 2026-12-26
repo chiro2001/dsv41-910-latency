@@ -1,0 +1,112 @@
+WoB order checked 6 320 16 16 20
+WoB order checked 5 320 16 16 20
+WoB checked 6 0 12 14745600
+WoB checked 6 8 12 132710400
+WoB checked 6 16 12 250675200
+WoB checked 6 31 12 471859200
+WoB checked 5 0 12 12288000
+WoB checked 5 8 12 110592000
+WoB checked 5 16 12 208896000
+WoB checked 5 31 12 393216000
+pair checked 6 -4 24 197735040
+pair checked 6 0 24 197735040
+pair checked 6 8 24 197735040
+pair checked 6 16 24 197735040
+pair checked 6 24 24 197735040
+pair checked 6 31 24 197735040
+pair checked 5 -4 24 164779200
+pair checked 5 0 24 164779200
+pair checked 5 8 24 164779200
+pair checked 5 16 24 164779200
+pair checked 5 24 24 164779200
+pair checked 5 31 24 164779200
+rxrank831
+mirrored 32 up channels into gate padding
+initial GiB 7.667028903961182
+banks 8 GiB 11.300391674041748
+banks 16 GiB 18.56736135482788
+banks 24 GiB 25.83448886871338
+banks 32 GiB 33.10180616378784
+banks 40 GiB 40.368823528289795
+S4 staged 144 40 47815065600
+staged W2 640 40 25165824000
+checked nz direct [0, 48, 95]
+checked nz narrow192x2 [0, 48, 95]
+switch s4d 0.6 seconds
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5+rx11 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb1+rx19 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5+rx10 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb9+rx10 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+rx11 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb1+rx11 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb1+rx11+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+rx11+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb9+rx10+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5+rx10+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb1+rx19+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5+rx11+b [0, 48, 95]
+switch nz 0.65 seconds
+completed 16
+switch s4d 0.6 seconds
+completed 32
+switch nz 0.64 seconds
+completed 48
+switch s4d 0.6 seconds
+completed 64
+switch nz 0.67 seconds
+completed 80
+switch s4d 0.6 seconds
+completed 96
+switch nz 0.64 seconds
+checked nz direct [0, 48, 95]
+switch s4d 0.6 seconds
+all outputs 96 43 125337600 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+rx11 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5+rx11 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb1+rx11 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb9+rx10 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5+rx10 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb1+rx19
+rxrank2479
+mirrored 32 up channels into gate padding
+initial GiB 7.667028903961182
+banks 8 GiB 11.300391674041748
+banks 16 GiB 18.56736135482788
+banks 24 GiB 25.83448886871338
+banks 32 GiB 33.10180616378784
+banks 40 GiB 40.368823528289795
+S4 staged 144 40 47815065600
+staged W2 640 40 25165824000
+checked nz direct [0, 48, 95]
+checked nz narrow192x2 [0, 48, 95]
+switch s4d 0.6 seconds
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb1+rx11 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+rx11 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb9+rx10 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5+rx10 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb1+rx19 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5+rx11 [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5+rx11+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb1+rx19+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5+rx10+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb9+rx10+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+rx11+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb1+rx11+b [0, 48, 95]
+checked s4d s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+b [0, 48, 95]
+switch nz 0.65 seconds
+completed 16
+switch s4d 0.6 seconds
+completed 32
+switch nz 0.65 seconds
+completed 48
+switch s4d 0.6 seconds
+completed 64
+switch nz 0.64 seconds
+completed 80
+switch s4d 0.6 seconds
+completed 96
+switch nz 0.64 seconds
+checked nz direct [0, 48, 95]
+switch s4d 0.6 seconds
+all outputs 96 43 125337600 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+rx11 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5+rx11 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb1+rx11 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb9+rx10 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5+rx10 s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb1+rx19

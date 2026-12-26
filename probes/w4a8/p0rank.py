@@ -176,7 +176,7 @@ class LocalLayers(mod.Layers):
             else:
                 rotated=p.rotary(hidden,rope,inverse=True)
                 z=self.wo[j](rotated)
-            att=z @ a.ob
+            att=self.wob(z,self.b_banks[j]) if self.wob else z @ a.ob
             gate=self.gate[j]
             if self.flat:
                 ff,bits,xs=self.flat.gate(self.gs[j],att,r,pre,post,comb)

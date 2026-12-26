@@ -135,6 +135,30 @@ case "${1:-confirm}" in
         python3 extract_timeline.py "$out/slimtrace" | tr -d '\r' > "$out/slimkernels.csv"
         python3 verify_projection.py "$out" converted
         ;;
+    rx)
+        build_tp8
+        bash compbuild.sh
+        bash shortbuild.sh
+        bash endbuild.sh
+        bash cp32build.sh
+        bash rxbuild.sh
+        bash wobbld.sh
+        python3 cporder.py > "$out/cporder.log" 2>&1
+        python3 wborder.py > "$out/wborder.log" 2>&1
+        python3 wob.py > "$out/wob.log" 2>&1
+        python3 rollpair.py > "$out/rollpair.log" 2>&1
+        grep '^{' "$out/wob.log" > "$out/wbscreen.jsonl"
+        grep '^{' "$out/rollpair.log" > "$out/rxscreen.jsonl"
+        grep '^WoB order checked' "$out/wborder.log" > "$out/rxchecks.txt"
+        grep '^WoB checked' "$out/wob.log" >> "$out/rxchecks.txt"
+        grep '^pair checked' "$out/rollpair.log" >> "$out/rxchecks.txt"
+        b=s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9
+        tag=rx
+        keys=("$b" "$b+wb5" "$b+rx11" "$b+wb5+rx11" "$b+wb1+rx11" "$b+wb9+rx10" "$b+wb5+rx10" "$b+wb1+rx19")
+        indices=(3 7 1 6 5 2 4 0)
+        paired_tp8
+        python3 verify_pair.py "$out"
+        ;;
     sr)
         build_tp8
         bash compbuild.sh
@@ -357,5 +381,5 @@ case "${1:-confirm}" in
         done
         python3 verify_ep.py "$out"
         ;;
-    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp, sa, sr or slots' >&2; exit 2 ;;
+    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp, sa, sr, rx or slots' >&2; exit 2 ;;
 esac
