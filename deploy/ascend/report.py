@@ -237,6 +237,11 @@ def report(root, requested=None, *, audit=False):
         out = dict(soc=plan['soc'], draft=plan['draft'], tokens=plan['tokens'],
                    temperature=plan['temperature'], tp8_w2_k=check.get('tp8_w2_k'),
                    profiles={}, comparisons={})
+    diagnosed = plan.get('diagnose', False)
+    repeated = {}
+    if diagnosed:
+        from diagnostics import assess
+        out['diagnostics'] = {}
     canaries = {}
     outputs = {}
     prompts = {}
@@ -260,6 +265,7 @@ def report(root, requested=None, *, audit=False):
         require(done.get('nz5', False) is (profile in NZ_DRAFT), 'Unexpected NZ draft configuration')
         require(done.get('stream_ep', False) is (profile in STREAM_PROFILES),
                 'Unexpected streaming EP8 expert configuration')
+        require(done.get('diagnose', False) is diagnosed, f'{profile} diagnostic plan mismatch')
         validate_options(done['options'], profile, plan)
         w2_k = 2304 if profile.endswith('-ep') else check.get('tp8_w2_k', 288)
         if 'tp8_w2_k' in check:
@@ -279,6 +285,16 @@ def report(root, requested=None, *, audit=False):
             require(x['tokens'] == plan['tokens'] and x['temperature'] == plan['temperature']
                     and prompts.setdefault(x['prompt'], x['prompt_sha256']) == x['prompt_sha256'],
                     f'{profile} mismatched sampling or prompt')
+        if diagnosed:
+            diagnostic = json.loads((p / 'diagnostics.json').read_text())
+            hashes, status = assess(diagnostic, warm, plan, prompts,
+                                    lambda req:measure(req, profile, plan['draft']))
+            repeated[profile] = hashes
+            out['diagnostics'][profile] = status
+            for length, timing in status['event_times'].items():
+                row = timing['ranks'][0]
+                print(f'{profile} L={length} post-run NPU rank 0, {timing["samples"]} cycles',
+                      {k:round(v,4) for k,v in row.items() if k.endswith('_ms')})
         outputs[profile] = {(x['prompt'], x['seed']): x['output_sha256'] for x in records}
         require(all(outputs[profile].values()), f'{profile} missing output digest')
         out['profiles'][profile] = {}
@@ -294,7 +310,8 @@ def report(root, requested=None, *, audit=False):
                 for row in stats['requests']:
                     print(f"  seed={row['seed']} step={row['mean_ms']:.3f} ms "
                           f"tokens/step={row['mean_tokens_per_step']:.3f} decode={row['decode_tps']:.2f}")
-    failed = []
+    unstable = {k for k, status in out.get('diagnostics',{}).items() if status['unstable_lengths']}
+    failed = [k+'_unstable' for k in sorted(unstable)]
     pairs = [(base + suffix, candidate + suffix)
              for suffix in ('', '-ep')
              for base, candidate in (('native', 'fast'), ('native', 'fast-qb'), ('fast', 'fast-qb'),
@@ -325,6 +342,18 @@ def report(root, requested=None, *, audit=False):
             failed.append(key)
             print(f'SKIP {key} due to greedy canary mismatch')
             continue
+        if diagnosed:
+            sources = {native,fast}
+            if anchor in repeated:
+                sources.add(anchor)
+            different = [n for n in repeated[fast] if len({repeated[k][n] for k in sources}) > 1]
+            comp['greedy_replay_match'] = not different and not (sources & unstable)
+            if not comp['greedy_replay_match']:
+                comp['different_lengths'] = different
+                comp['unstable_profiles'] = sorted(sources & unstable)
+                failed.append(key)
+                print(f'SKIP {key} due to a repeated greedy mismatch')
+                continue
         if plan['temperature'] == 0 and (outputs[fast] != outputs[native] or
                                          (anchor in outputs and outputs[fast] != outputs[anchor])):
             comp['greedy_requests_match'] = False
@@ -347,7 +376,7 @@ def report(root, requested=None, *, audit=False):
         out['failed_comparisons'] = failed
     save(dest, out)
     print('Audit' if audit else 'Summary', dest)
-    require(not failed, f'Greedy canary mismatch or measured greedy mismatch: {failed}. Do not use these as validated speedups.')
+    require(not failed, f'Greedy canary mismatch, replay mismatch or measured greedy mismatch: {failed}. Do not use these as validated speedups.')
     return out
 
 

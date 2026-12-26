@@ -61,7 +61,7 @@ def install(worker, diagnostics=True):
         e.record()
         r._lx_events.append((len(r._lx_rows)-1,tag,e,perf_counter_ns()))
     def check(tag,x):
-        if r._lx_diag and isinstance(x,torch.Tensor) and tag not in r._lx_checks and len(r._lx_rows)>3:
+        if r._lx_diag is True and isinstance(x,torch.Tensor) and tag not in r._lx_checks and len(r._lx_rows)>3:
             r._lx_checks[tag] = x.detach().clone()
     prev = r.execute_model
     def execute_model(scheduler_output,*args,**kw):
@@ -204,8 +204,8 @@ class TimingExtension:
     def lx_install(self, diagnostics=True):
         return install(self,diagnostics)
 
-    def lx_fetch(self):
-        return fetch(self)
+    def lx_fetch(self, next_diag=False):
+        return fetch(self, next_diag)
 
     def lx_profile(self,path):
         import torch

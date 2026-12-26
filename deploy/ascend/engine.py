@@ -112,6 +112,9 @@ def generate(llm, sampling, ids, n, temperature, seed):
             'vLLM did not return decode timestamps. Verify disable_log_stats=False.')
     details = llm.collective_rpc('lx_fetch')
     for data in details:
+        # Keep only relative device times. Host stamps are not required in a saved trace.
+        if data.get('events'):
+            data['events'] = [v[:3] for v in data['events']]
         require(data['rows'], 'Missing execute_model trace')
         origin = data['rows'][0]['ns']
         for row in data['rows']:
@@ -120,6 +123,25 @@ def generate(llm, sampling, ids, n, temperature, seed):
                 temperature=temperature, seed=seed, counters=delta, elapsed_s=elapsed, details=details,
                 ttft_ms=metrics.first_token_latency * 1000,
                 decode_s=metrics.last_token_ts - metrics.first_token_ts)
+
+
+def diagnose(llm, sampling, tokenizer, a):
+    from diagnostics import greedy_lengths
+    lengths = list(map(int, a.lengths.split(',')))
+    greedy = []
+    timed = []
+    for n in greedy_lengths(lengths):
+        ids = prompt(tokenizer,n)
+        for _ in range(2):
+            req = generate(llm, sampling, ids, 64, 0., a.seed)
+            greedy.append({k:req[k] for k in ('prompt','prompt_sha256','tokens','output_sha256','temperature','seed')})
+    for n in lengths:
+        ids = prompt(tokenizer,n)
+        llm.collective_rpc('lx_fetch', args=('events',))
+        req = generate(llm, sampling, ids, 96, a.temperature, a.seed)
+        measure(req, a.profile, a.draft)
+        timed.append(req)
+    save(ROOT / 'diagnostics.json', dict(greedy=greedy, timed=timed))
 
 
 def run(a):
@@ -165,7 +187,10 @@ def run(a):
                 spans = measure(request, a.profile, a.draft)
                 print('Measured', length, i, 'step_ms', sum(spans[0]) / len(spans[0]),
                       'decode_tps', (a.tokens - 1) / request['decode_s'], flush=True)
-    return dict(options=options, w2_k=a.w2_k, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''),
+    if a.diagnose:
+        print('Starting untimed greedy repeats and separate device event diagnostics', flush=True)
+        diagnose(llm, SamplingParams, tokenizer, a)
+    return dict(options=options, diagnose=a.diagnose, w2_k=a.w2_k, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''),
                 qb_mode=int(os.environ.get('LX_QB_ROPE', -1)), wo8=os.getenv('LX_WO8') == '1',
                 stream_ep=os.getenv('LX_STREAM_EP') == '1',
                 nz8=os.getenv('LX_NZ8') == '1', nz5=os.getenv('LX_NZ5') == '1')
@@ -183,6 +208,7 @@ def main():
         p.add_argument('--' + name, type=float, required=True)
     p.add_argument('--draft', choices=['graph', 'eager'], required=True)
     p.add_argument('--trust-remote-code', action='store_true')
+    p.add_argument('--diagnose', action='store_true')
     a = p.parse_args()
     checkpoint = validate(MODEL)
     info = dict(profile=a.profile, soc=a.soc, versions=versions(), checkpoint=checkpoint)

@@ -205,6 +205,23 @@ EP8 对照把组别换为 `native-ep,fast-ep,fast-qb-ep`。两种并行策略分
 | `mean_tokens_per_step` | 1 + 实际接受的草稿 token 总数 / 草稿轮数 |
 | `normalized_tps` | 4661 / 平均 step 毫秒。只用于统一 4.661 接受长度下的换算 |
 
+### 可选的重复贪心校验与主干、草稿分段计时
+
+需要定位时延或排查贪心输出差异时，在**新一轮**测量加上 `--diagnose`。A2、A3 通用，默认关闭。使用本版脚本构建镜像，复用旧镜像时需要 `io.dsv41.diagnose=1`。每组正式计时结束后，在同一引擎卸载前单独执行诊断请求，无需再次加载权重。以下示例使用第 1 节的 `MODEL_DIR`。
+
+```bash
+OUT="$PWD/runs/ep-diag-$(date +%Y%m%d-%H%M%S)"
+./bench8.sh --soc a2 --version 0.35 --offline --diagnose --output "$OUT" \
+  --profiles native-ep,fast-qb-ep,fast-qb-stream-ep \
+  --lengths 128,2048 --tokens 512 --repeat 3 --seed 77
+./bench8.sh audit --output "$OUT"
+```
+
+1. 每个输入长度用同一 seed 重复两次 64 token 的贪心请求，另对照 128 输入的预热请求。各组内结果不稳定时看 `diagnostics.<组>.unstable_lengths`。同一并行方案组间不匹配时看 `comparisons.<对照>.different_lengths`。有差异的对照不报告加速比。通过这些检查仍需独立评估模型精度。
+2. 每个正式输入长度再跑一次 96 token 的请求，使用正式温度和起始 seed。只有这次采集 NPU 事件。正式的 step、P95、接受长度、TPS 均不含这些请求。每组原始诊断存放在 `diagnostics.json`，汇总见 `summary.json` 或审计文件的 `diagnostics.<组>.event_times.<长度>`。旧结果不能补算缺失的设备事件。
+3. 优先回传各组每个长度的 `samples` 和 `ranks[0]`。五个连续区间依次为本轮开始到主干图、主干图回放、两图间隔、草稿图回放、草稿图结束到下一轮开始，字段为 `before_target_ms`、`target_graph_ms`、`between_ms`、`draft_graph_ms`、`after_draft_ms`。若使用 `--draft eager`，第 4 段为完整的 `draft_propose_ms`。五段之和为该 rank 诊断请求的 `cycle_ms`。
+4. 这些时间由当前 NPU 流上的事件界定，可能含其他流的等待。图内可包含集合通信，图外也有投影、采样及调度工作。请勿将图外时间当成通信耗时，也不要将各 rank 结果相加。正式时延只看 `profiles` 下的 `mean_ms`。
+
 ### 离线分解由哪些因素带来输出 TPS 变化
 
 用最新仓库读取旧的结果目录，兼容 `5c0ddd3` 保存的 EP8 日志。以下操作只需要 Python 标准库，完全不加载模型，不用 Docker 或 NPU。将 `OUT` 指向含 `plan.json` 的目录。按需选择已完成的组。

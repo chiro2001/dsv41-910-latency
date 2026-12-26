@@ -53,7 +53,7 @@ def context(dst, nz8=False, stream_ep=False):
     files=['LICENSE','env/base.sh','moe/vendor.sh','runner/trace910.py','runner/slot910.py',
            'runner/kv910.py','runner/qkv910.py','runner/wo910.py','runner/w2pad910.py',
            'probes/w4a8/wogen.py','attention/woa910.asc','deploy/ascend/Dockerfile','deploy/ascend/inside.sh',
-           'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py']
+           'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py','deploy/ascend/diagnostics.py']
     for directory,names in (
         ('mhc','__init__.py adapter.py mhc910.py build.sh csrc/binding.cpp csrc/mhc910.asc'),
         ('mhc/exact','__init__.py prepare.py binding.cpp build.sh experiment.asc cube.h vector.h'),
@@ -134,6 +134,7 @@ def run_one(a,flags,path,profile):
     width=2304 if profile.endswith('-ep') else a.tp8_w2_k
     if width is not None:cmd+=['--w2-k',str(width)]
     if a.trust_remote_code:cmd+=['--trust-remote-code']
+    if a.diagnose:cmd+=['--diagnose']
     (path/'command.txt').write_text(shlex.join(cmd)+'\n')
     print('Running',name,profile,'log',path/'engine.log',flush=True)
     with (path/'engine.log').open('w') as log:
@@ -172,6 +173,7 @@ def main():
     p.add_argument('--temperature',type=float,default=1.)
     p.add_argument('--timeout',type=int,default=7200,help='wall time limit per container in seconds')
     p.add_argument('--trust-remote-code',action='store_true')
+    p.add_argument('--diagnose',action='store_true',help='after timing, repeat greedy requests and measure graph stages')
     a=p.parse_args()
     if a.action in ('report','audit'):
         if not a.output:p.error(a.action+' requires --output')
@@ -206,7 +208,7 @@ def main():
     rev=revision()
     plan=dict(soc=a.soc,base_image=base,image=a.image,revision=rev,devices=ids,profiles=profiles,
               lengths=lens,tokens=a.tokens,repeat=a.repeat,context=a.context,seed=a.seed,
-              temperature=a.temperature,draft=a.draft,memory=a.memory,trust_remote_code=a.trust_remote_code)
+              temperature=a.temperature,draft=a.draft,memory=a.memory,trust_remote_code=a.trust_remote_code,diagnose=a.diagnose)
     if a.action!='build' and a.model is not None:
         a.model=a.model.resolve(strict=True)
         plan['checkpoint']=validate(a.model)
@@ -221,6 +223,8 @@ def main():
     image=json.loads(capture([a.docker,'image','inspect',a.image]))[0]
     labels=image['Config']['Labels'] or {}
     if labels.get('io.dsv41.soc')!=a.soc:raise ValueError('image SoC mismatch, rebuild for this node')
+    if a.diagnose and labels.get('io.dsv41.diagnose')!='1':
+        raise ValueError('rebuild this image before using --diagnose')
     if a.action!='check' and a.nz8 and labels.get('io.dsv41.nz8')!='1':
         raise ValueError('rebuild the image with --profiles including nz or fast-qb-wo-nz')
     if a.action!='check' and a.nz5 and labels.get('io.dsv41.nz5')!='1':

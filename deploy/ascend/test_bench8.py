@@ -20,6 +20,31 @@ import weights
 
 
 class HostTests(unittest.TestCase):
+    def test_event_mode_rpc(self):
+        with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[2] / 'runner'), *sys.path]):
+            import trace910
+        worker = NS(model_runner=NS(_lx_rows=[], _lx_events=[], _lx_checks={}))
+        npu = NS(synchronize=lambda: None, max_memory_allocated=lambda: 0)
+        with patch.dict(sys.modules, {'torch': NS(npu=npu)}), patch.dict(os.environ, {}, clear=True):
+            trace910.TimingExtension.lx_fetch(worker, 'events')
+            self.assertEqual(worker.model_runner._lx_diag, 'events')
+            trace910.TimingExtension.lx_fetch(worker)
+            self.assertIs(worker.model_runner._lx_diag, False)
+
+    def test_archived_target_draft_events(self):
+        from diagnostics import _spans
+        for name in ('p1bank0', 'matched0', 'matched1'):
+            path = Path(__file__).resolve().parents[2] / 'results' / (name + '.jsonl')
+            with path.open() as f:
+                next(f)
+                warm = json.loads(next(f))
+            for rank, item in enumerate(warm['details']):
+                item['rank'] = rank
+                item['events'] = [v[:3] for v in item['events']]
+                spans = _spans(item, 'graph')
+                self.assertEqual(len(spans), 12)
+                self.assertTrue(all(len(parts) == 5 and max(parts) == parts[1] for parts in spans))
+
     def test_tp8_probe(self):
         with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[2] / 'runner'), *sys.path]):
             from w2pad910 import select_k
@@ -94,6 +119,7 @@ class HostTests(unittest.TestCase):
             self.assertNotIn('probes/w4a8/routes.npz', nz)
         self.assertIn('mhc/exact/fast/kernel.asc', names)
         self.assertIn('deploy/ascend/engine.py', names)
+        self.assertIn('deploy/ascend/diagnostics.py', names)
         for name in ('qkv/wo8_binding.cpp', 'qkv/build_wo8.sh', 'runner/wo910.py',
                      'attention/woa910.asc', 'probes/w4a8/wogen.py', 'qkv/check_wo8.py'):
             self.assertIn(name, names)
@@ -157,6 +183,7 @@ class FakeLLM:
     def __init__(self, **options):
         self.options = options
         options['speculative_config']['target_model_config'] = object()
+        self.diagnose = False
         self.fast = os.environ.get('LX_PATCH') == engine.PATCHES
         self.counts = {report.DRAFTS: 0, report.ACCEPTED: 0, report.PROPOSED: 0}
 
@@ -195,16 +222,26 @@ class FakeLLM:
                          speculator='AscendDSparkSpeculator') for i in reversed(range(8))]
         assert method == 'lx_fetch'
         graph = not self.options['speculative_config']['enforce_eager']
-        return [trace(i, self.fast, self.count, graph) for i in reversed(range(8))]
+        details = [trace(i, self.fast, self.count, graph) for i in reversed(range(8))]
+        if self.diagnose:
+            draft = 'draft_graph' if graph else 'draft'
+            for item in details:
+                item['events'] = []
+                for i in range(self.count + 1):
+                    for key, offset in [('execute',0), ('target_graph_in',1), ('target_graph_out',7),
+                                        (draft+'_in',8), (draft+'_out',9)]:
+                        item['events'].append([i, key, i*10+offset, 999999999])
+        self.diagnose = args == ('events',)
+        return details
 
 
 class FlowTests(unittest.TestCase):
-    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1', stream_label='1'):
+    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1', stream_label='1', diagnose_label='1'):
         def docker_read(cmd):
             if 'info' in cmd:
                 return '{"ascend":{}}'
             self.assertIn('inspect', cmd)
-            labels = {'io.dsv41.stream-ep': stream_label, 'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
+            labels = {'io.dsv41.diagnose': diagnose_label, 'io.dsv41.stream-ep': stream_label, 'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
                       'org.opencontainers.image.revision': 'test'}
             return json.dumps([dict(Id='sha256:test', Config=dict(Labels=labels))])
 
@@ -280,6 +317,56 @@ class FlowTests(unittest.TestCase):
             report.report(self.root)
         self.assertEqual(json.loads((self.root / 'summary.json').read_text())['comparisons']['fast'],
                          dict(greedy_match=False))
+
+    def test_diagnose(self):
+        self.launch('--profiles','native-ep,fast-qb-ep','--diagnose')
+        summary = json.loads((self.root/'summary.json').read_text())
+        self.assertTrue(summary['comparisons']['fast-qb-ep']['greedy_replay_match'])
+        fast = summary['diagnostics']['fast-qb-ep']
+        self.assertEqual(fast['unstable_lengths'], [])
+        data = fast['event_times']['256']
+        self.assertEqual(data['samples'], 18)
+        self.assertEqual(data['ranks'][7], dict(rank=7, cycle_ms=10., before_target_ms=1.,
+                        target_graph_ms=6., between_ms=1., draft_graph_ms=1., after_draft_ms=1.))
+        p = self.root/'fast-qb-ep/diagnostics.json'
+        logs = json.loads(p.read_text())
+        self.assertEqual(len(logs['greedy']),4)
+        self.assertNotIn('999999999',p.read_text())
+        formal = (self.root/'fast-qb-ep/requests.jsonl').read_text().splitlines()
+        self.assertEqual(len(formal),4)
+        self.assertNotIn('events',json.loads(formal[0])['details'][0])
+        for row in logs['greedy']:
+            if row['prompt']==256:
+                row['output_sha256']='different'
+        report.save(p,logs)
+        with self.assertRaisesRegex(ValueError,'replay mismatch'), redirect_stdout(io.StringIO()):
+            report.report(self.root,audit=True)
+        comp=json.loads((self.root/'audit.json').read_text())['comparisons']['fast-qb-ep']
+        self.assertEqual(comp['different_lengths'],[256])
+        self.assertFalse(comp['greedy_replay_match'])
+        self.assertNotIn('128',comp)
+        logs['greedy'][-1]['output_sha256']='third'
+        report.save(p,logs)
+        with self.assertRaisesRegex(ValueError,'unstable'), redirect_stdout(io.StringIO()):
+            report.report(self.root,audit=True)
+        out=json.loads((self.root/'audit.json').read_text())
+        self.assertEqual(out['diagnostics']['fast-qb-ep']['unstable_lengths'],[256])
+
+    def test_diagnose_eager_and_bad_event(self):
+        self.launch('--profiles','native,fast','--diagnose','--draft','eager')
+        data = json.loads((self.root/'summary.json').read_text())
+        self.assertEqual(data['diagnostics']['fast']['event_times']['128']['ranks'][0]['draft_propose_ms'],1)
+        p=self.root/'fast/diagnostics.json'
+        logs=json.loads(p.read_text())
+        events=logs['timed'][0]['details'][0]['events']
+        events.pop(next(i for i,x in enumerate(events) if x[:2]==[5,'target_graph_out']))
+        report.save(p,logs)
+        with self.assertRaisesRegex(ValueError,'Incomplete diagnostic events'),redirect_stdout(io.StringIO()):
+            report.report(self.root)
+
+    def test_diagnose_old_image(self):
+        with self.assertRaisesRegex(ValueError,'rebuild this image'):
+            self.launch('--diagnose',diagnose_label='0')
 
     def test_audit_legacy_ep_and_ratios(self):
         self.launch('--profiles', 'native-ep,fast-ep,fast-qb-ep')
