@@ -107,6 +107,29 @@ case "${1:-confirm}" in
         python3 extract_timeline.py "$out/slimtrace" | tr -d '\r' > "$out/slimkernels.csv"
         python3 verify_projection.py "$out" converted
         ;;
+    gs)
+        bash slotbuild.sh
+        bash narrow_build.sh
+        bash s4build.sh
+        bash w2build.sh
+        bash flatbuild.sh
+        bash qb8build.sh
+        bash splitbuild.sh
+        python3 splitgate.py > "$out/splitgate.log" 2>&1
+        grep '^{' "$out/splitgate.log" > "$out/gsscreen.jsonl"
+        grep '^split checked' "$out/splitgate.log" > "$out/gschecks.txt"
+        b=s4_13x2+flat0x0+early+qb9
+        keys=("$b" "$b+gs0" "$b+gs4" "$b+gs6")
+        for seed in 831 2479; do
+            order=("${keys[@]}")
+            if [[ $seed == 2479 ]]; then order=("$b+gs6" "$b+gs4" "$b+gs0" "$b");fi
+            for i in 3 2 1 0; do order+=("${order[i]}+b");done
+            measure gs "gsrank$seed" --seed "$seed" --s4-width 144 --modes direct narrow192x2 "${order[@]}" \
+                --check-outputs "${keys[@]}" --profile "$out/gstrace$seed"
+            python3 extract_timeline.py "$out/gstrace$seed" | tr -d '\r' > "$out/gskernels$seed.csv"
+        done
+        python3 compare_rank.py "$out"
+        ;;
     qb)
         bash slotbuild.sh
         bash narrow_build.sh
@@ -199,5 +222,5 @@ case "${1:-confirm}" in
         done
         python3 verify_ep.py "$out"
         ;;
-    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb or slots' >&2; exit 2 ;;
+    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs or slots' >&2; exit 2 ;;
 esac

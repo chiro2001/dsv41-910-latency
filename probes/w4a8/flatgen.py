@@ -15,6 +15,8 @@ def gate():
     src=src.replace('constexpr int W=32', '''template<HardEvent E>
 __aicore__ inline void barrier() { fence<E>(); }
 __aicore__ inline void split(GM_ADDR input, GM_ADDR dst, GM_ADDR scales, int token) {
+    // ReduceMax allocates event IDs from the current TPipe, including in isolated launches.
+    TPipe pipe;
     auto x=gm<B>(input);
 '''+body+'''
     auto sigma=ub<float>(288,8);

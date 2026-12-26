@@ -1,0 +1,78 @@
+split checked -1 89651520 []
+split checked 0 179303040 []
+split checked 8 268954560 []
+split checked 16 358606080 []
+split checked 24 448257600 []
+split checked 31 537909120 []
+gsrank831
+mirrored 32 up channels into gate padding
+initial GiB 7.667028903961182
+banks 8 GiB 11.300391674041748
+banks 16 GiB 18.56736135482788
+banks 24 GiB 25.83448886871338
+banks 32 GiB 33.10180616378784
+banks 40 GiB 40.368823528289795
+S4 staged 144 40 47815065600
+checked nz direct [0, 48, 95]
+checked nz narrow192x2 [0, 48, 95]
+switch s4 0.38 seconds
+checked s4 s4_13x2+flat0x0+early+qb9 [0, 48, 95]
+checked s4 s4_13x2+flat0x0+early+qb9+gs0 [0, 48, 95]
+checked s4 s4_13x2+flat0x0+early+qb9+gs4 [0, 48, 95]
+checked s4 s4_13x2+flat0x0+early+qb9+gs6 [0, 48, 95]
+checked s4 s4_13x2+flat0x0+early+qb9+gs6+b [0, 48, 95]
+checked s4 s4_13x2+flat0x0+early+qb9+gs4+b [0, 48, 95]
+checked s4 s4_13x2+flat0x0+early+qb9+gs0+b [0, 48, 95]
+checked s4 s4_13x2+flat0x0+early+qb9+b [0, 48, 95]
+switch nz 0.43 seconds
+completed 16
+switch s4 0.38 seconds
+completed 32
+switch nz 0.43 seconds
+completed 48
+switch s4 0.38 seconds
+completed 64
+switch nz 0.43 seconds
+completed 80
+switch s4 0.38 seconds
+completed 96
+switch nz 0.43 seconds
+checked nz direct [0, 48, 95]
+switch s4 0.38 seconds
+all outputs 96 43 125337600 s4_13x2+flat0x0+early+qb9 s4_13x2+flat0x0+early+qb9+gs0 s4_13x2+flat0x0+early+qb9+gs4 s4_13x2+flat0x0+early+qb9+gs6
+gsrank2479
+mirrored 32 up channels into gate padding
+initial GiB 7.667028903961182
+banks 8 GiB 11.300391674041748
+banks 16 GiB 18.56736135482788
+banks 24 GiB 25.83448886871338
+banks 32 GiB 33.10180616378784
+banks 40 GiB 40.368823528289795
+S4 staged 144 40 47815065600
+checked nz direct [0, 48, 95]
+checked nz narrow192x2 [0, 48, 95]
+switch s4 0.39 seconds
+checked s4 s4_13x2+flat0x0+early+qb9+gs6 [0, 48, 95]
+checked s4 s4_13x2+flat0x0+early+qb9+gs4 [0, 48, 95]
+checked s4 s4_13x2+flat0x0+early+qb9+gs0 [0, 48, 95]
+checked s4 s4_13x2+flat0x0+early+qb9 [0, 48, 95]
+checked s4 s4_13x2+flat0x0+early+qb9+b [0, 48, 95]
+checked s4 s4_13x2+flat0x0+early+qb9+gs0+b [0, 48, 95]
+checked s4 s4_13x2+flat0x0+early+qb9+gs4+b [0, 48, 95]
+checked s4 s4_13x2+flat0x0+early+qb9+gs6+b [0, 48, 95]
+switch nz 0.43 seconds
+completed 16
+switch s4 0.39 seconds
+completed 32
+switch nz 0.43 seconds
+completed 48
+switch s4 0.39 seconds
+completed 64
+switch nz 0.47 seconds
+completed 80
+switch s4 0.39 seconds
+completed 96
+switch nz 0.43 seconds
+checked nz direct [0, 48, 95]
+switch s4 0.38 seconds
+all outputs 96 43 125337600 s4_13x2+flat0x0+early+qb9 s4_13x2+flat0x0+early+qb9+gs0 s4_13x2+flat0x0+early+qb9+gs4 s4_13x2+flat0x0+early+qb9+gs6

@@ -39,6 +39,10 @@ def measure(args,stages,stream,inputs,banks,packed):
                         op=Tile(stream,tile,order)
                         assert not op.width
                         slots[name].w2=op
+                elif flag.startswith('gs'):
+                    from splitgate import Split
+                    assert name in flat
+                    flat[name].gate=Split(stream,int(flag[2:]))
                 elif flag.startswith('qb'):
                     from qb8 import Project,pack
                     assert name not in qb
