@@ -93,12 +93,36 @@ OUT="$PWD/runs/tp8-$(date +%Y%m%d-%H%M%S)"
 | `fast` | TP8 | TP8 | KV 写入、slot 计算、QKV 合并投影和后处理、mHC |
 | `fast-qb` | TP8 | TP8 | 在 fast 上融合 Q_B 投影与部分 RoPE |
 | `fast-qb-wo` | TP8 | TP8 | 在 fast-qb 上替换 Wo_A、Wo_B 两个 BF16 本地投影 |
+| `nz` | TP8 | TP8 | 仅替换主干 T6 的 384 个 W4A8 路由专家 |
+| `fast-qb-wo-nz` | TP8 | TP8 | 在 fast-qb-wo 上增加与 nz 相同的主干路由专家 |
 | `native-ep` | TP8 | EP8 | 无 |
 | `fast-ep` | TP8 | EP8 | 与 fast 相同 |
 | `fast-qb-ep` | TP8 | EP8 | 与 fast-qb 相同 |
 | `fast-qb-wo-ep` | TP8 | EP8 | 与 fast-qb-wo 相同 |
 
-默认测试 `native,fast`。每组独立加载完整权重，主干和草稿路由专家均走 vLLM-Ascend W4A8。PTO S4、单分片回放和 TP2 专用优化均未接入此入口。每组固定 BS=1、DSpark K=5、真实拒绝采样、主干 T6 图和默认草稿 T5 图、Engram 主机内存卸载。禁用前缀缓存和反分词。输入是可复现的公开示例文本，按实际分词器生成指定长度的 token 序列，不使用业务数据。
+默认测试 `native,fast`。每组独立加载完整权重。除明确选择 NZ 专家的组以外，主干和草稿路由专家均走 vLLM-Ascend W4A8。所有组都保留真实路由。每组固定 BS=1、DSpark K=5、真实拒绝采样、主干 T6 图和默认草稿 T5 图、Engram 主机内存卸载。禁用前缀缓存和反分词。输入是可复现的公开示例文本，按实际分词器生成指定长度的 token 序列，不使用业务数据。
+
+### 建议先测路由专家
+
+先跑下列对应机型的一行。预载第 2 节的 0.35 openEuler 基础镜像后，使用 `--offline` 保证构建过程不联网。短测只用于检查能否加载并捕图。保留 `--profiles native,nz`，删除最后三个短测参数后再测正式数据。
+
+```bash
+# A2，v0.35.0rc1-openeuler
+./bench8.sh --soc a2 --version 0.35 --offline --profiles native,nz --lengths 128 --tokens 128 --repeat 1
+# A3，v0.35.0rc1-a3-openeuler
+./bench8.sh --soc a3 --version 0.35 --offline --profiles native,nz --lengths 128 --tokens 128 --repeat 1
+```
+
+如果两组贪心输出相同、8 个 rank 的 40 层全部通过检查，再跑组合对照。脚本会自动识别 A2 / A3。
+
+```bash
+./bench8.sh --version 0.35 --offline --profiles native,nz,fast-qb-wo,fast-qb-wo-nz
+```
+
+- 单测 `native,nz` 时组装镜像名在第 2 节默认名后加 `-nz`，仅编译路由专家。含 fast 系列和 NZ 的镜像加 `-full-nz`，可以复用到其他组。分开 `build` 和 `run` 必须使用相同的 `--profiles` 或显式指定含所需组件的 `--image`。旧镜像缺少 `io.dsv41.nz8=1` 时需重新构建。默认两组不依赖 PTO 头文件。
+- [NZ 路由专家](tp8-nz-worker.md)要求 CANN 中存在 `pto/pto-inst.hpp`、支持 dav-2201 的 bisheng 和匹配的 torch_npu 头文件。只接管 TP8 的 T6、Top6、384 专家、SiLU 上限 10、ModelSlim 逐通道量化。草稿和其他形状走原始实现。每个 rank 加载时对每层做两组逐值检查，无需常驻第二份专家权重。
+- 核对 `done.json` 的 `nz8` 为 true。8 个 rank 的 `inspection.json` 和 `requests.jsonl` 中分别看 `nz8`、`details[].hooks.nz8`。每次实测的 `validated`、`t6`、`captured` 都必须为 40，`widths` 必须与本机 `tp8_w2_k` 相同。若不满足，保留日志，勿将结果标为加速成功。
+- 先看 `comparisons.nz` 和 `comparisons.fast-qb-wo-nz_vs_fast-qb-wo`，再看相对 native 的 `comparisons.fast-qb-wo-nz`。A3 单 DIE 路由专家结果不包含共享专家、通信或调度，A2 和八路完整引擎需要分别实测。
 
 ### 可选的 Q_B 融合对照
 

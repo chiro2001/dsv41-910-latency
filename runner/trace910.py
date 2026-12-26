@@ -45,6 +45,8 @@ def install(worker, diagnostics=True):
         value=getattr(cache,'values',None)
         if isinstance(value,torch.Tensor):
             meta['draft_cache']=[list(value.shape),str(value.dtype)]
+    if 'nz8910' in sys.modules:
+        meta['nz8']=sys.modules['nz8910'].coverage()
     if 'w2pad910' in sys.modules:
         meta['w2_pad']=sys.modules['w2pad910'].coverage()
     meta['chip']=str(torch.npu.get_device_name())
@@ -121,6 +123,8 @@ def fetch(worker, next_diag=False):
         for side in ('a','b'):
             out['hooks']['wo_'+side]=sorted(getattr(sys.modules.get('wo910'),'_seen_'+side,()))
             out['hooks']['wo_'+side+'_capture']=sorted(getattr(sys.modules.get('wo910'),'_captured_'+side,()))
+        if 'nz8910' in sys.modules:
+            out['hooks']['nz8']=sys.modules['nz8910'].coverage()
         if 'wo910' in sys.modules:
             out['hooks']['wo8_layers']=sys.modules['wo910'].coverage()
         out['hooks']['mhc']=sorted(t for t,ok in getattr(sys.modules.get('mhc.adapter'),'_SEEN',()) if ok)
@@ -175,6 +179,9 @@ class TimingExtension:
         if os.getenv('LX_TP8_W2_PAD')=='1':
             importlib.import_module('w2pad910').install()
             print('LX worker applied TP8 ModelSlim W2 padding 288 -> 320',flush=True)
+        if os.getenv('LX_NZ8')=='1':
+            importlib.import_module('nz8910').install()
+            print('LX worker applied TP8 W4A8 T6 NZ experts',flush=True)
         for mod in os.getenv('LX_PATCH','').split(','):
             if mod.strip():
                 importlib.import_module(mod.strip()).install()

@@ -86,6 +86,12 @@ class HostTests(unittest.TestCase):
     def test_context(self):
         with TemporaryDirectory() as tmp:
             names = host.context(Path(tmp))
+            self.assertNotIn('runner/nz8910.py', names)
+            nz = host.context(Path(tmp), nz8=True)
+            for entry in ('runner/nz8910.py', 'probes/w4a8/nz8_binding.cpp', 'probes/pypto910/s4.hpp',
+                          'moe/a3_stream.asc', 'moe/a3_nibbles.h', 'probes/w4a8/token_down.asc'):
+                self.assertIn(entry, nz)
+            self.assertNotIn('probes/w4a8/routes.npz', nz)
         self.assertIn('mhc/exact/fast/kernel.asc', names)
         self.assertIn('deploy/ascend/engine.py', names)
         for name in ('qkv/wo8_binding.cpp', 'qkv/build_wo8.sh', 'runner/wo910.py',
@@ -131,6 +137,9 @@ def trace(rank, fast, count, graph):
     if os.getenv('LX_WO8') == '1':
         hooks.update(wo_a=[5, 6], wo_b=[5, 6], wo_a_capture=[6], wo_b_capture=[6],
                      wo8_layers=dict(layouts={'2/29': 43}, a6=40, b6=40, a5=3, b5=3))
+    if os.getenv('LX_NZ8') == '1':
+        hooks['nz8'] = dict(validated=40, captured=40, t6=40,
+                            widths=[320 if os.getenv('LX_TP8_W2_PAD') == '1' else 288])
     return dict(rank=rank, hooks=hooks, rows=rows, peak=1 << 30)
 
 
@@ -167,6 +176,8 @@ class FakeLLM:
                     'w13_weight': ['w13', [e, 5120, width // 4], 'torch.int32'],
                     'w2_weight': ['w2', [e, 320 if padded else width, 640], 'torch.int32']})
             return [dict(rank=i, target=model(384), draft=model(128), chip='Ascend910B3',
+                         nz8=dict(validated=40, captured=40, t6=40, widths=[320 if padded else 288])
+                         if os.getenv('LX_NZ8') == '1' else {},
                          w2_pad=dict(layers=43, rows=[15,36]) if padded else {},
                          speculator='AscendDSparkSpeculator') for i in reversed(range(8))]
         assert method == 'lx_fetch'
@@ -175,12 +186,12 @@ class FakeLLM:
 
 
 class FlowTests(unittest.TestCase):
-    def launch(self, *flags, w2_k=288):
+    def launch(self, *flags, w2_k=288, nz_label='1'):
         def docker_read(cmd):
             if 'info' in cmd:
                 return '{"ascend":{}}'
             self.assertIn('inspect', cmd)
-            labels = {'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
+            labels = {'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
                       'org.opencontainers.image.revision': 'test'}
             return json.dumps([dict(Id='sha256:test', Config=dict(Labels=labels))])
 
@@ -210,6 +221,13 @@ class FlowTests(unittest.TestCase):
             host.main()
         self.assertEqual(run.call_count, 3)
         self.assertIn('inspect', run.call_args_list[0].args[0])
+        build = run.call_args_list[1].args[0]
+        selected = json.loads((self.root / 'plan.json').read_text())['profiles']
+        nz = any(p in report.NZ_PROFILES for p in selected)
+        need_fast = any(p.startswith('fast') for p in selected)
+        self.assertIn('NZ8='+str(int(nz)), build)
+        if nz:
+            self.assertIn('KERNELS='+str(int(need_fast)), build)
         self.assertIn('--network=none', run.call_args_list[1].args[0])
         self.assertIn('--pull=false', run.call_args_list[1].args[0])
         self.assertIn('--nproc-per-node=8', run.call_args_list[2].args[0])
@@ -304,6 +322,35 @@ class FlowTests(unittest.TestCase):
                 report.measure(req, profile, 'graph')
             with self.assertRaisesRegex(ValueError, 'Unexpected wo_a'):
                 report.measure(req, 'fast-qb' + suffix, 'graph')
+
+    def test_nz(self):
+        self.launch('--profiles', 'native,nz,fast-qb-wo,fast-qb-wo-nz', w2_k=320)
+        data = json.loads((self.root / 'summary.json').read_text())
+        for key in ('nz', 'fast-qb-wo-nz', 'fast-qb-wo-nz_vs_nz', 'fast-qb-wo-nz_vs_fast-qb-wo'):
+            self.assertTrue(data['comparisons'][key]['greedy_match'])
+        req = json.loads((self.root / 'nz/requests.jsonl').read_text().splitlines()[0])
+        with self.assertRaisesRegex(ValueError, 'Unexpected NZ'):
+            report.measure(req, 'native', 'graph')
+        for name in ('validated', 't6', 'captured'):
+            stats = req['details'][7]['hooks']['nz8']
+            stats[name] = 39
+            with self.assertRaisesRegex(ValueError, 'Incomplete T6 NZ'):
+                report.measure(req, 'nz', 'graph')
+            stats[name] = 40
+        path = self.root / 'nz/inspection.json'
+        inspection = json.loads(path.read_text())
+        inspection[2]['nz8']['widths'] = [288]
+        with self.assertRaisesRegex(ValueError, 'Incomplete NZ validation'):
+            report.check_inspection(inspection, 'nz', 'a2', 320)
+
+    def test_nz_image_missing(self):
+        with self.assertRaisesRegex(ValueError, 'rebuild the image'):
+            self.launch('--profiles', 'native,nz', nz_label='0')
+
+    def test_nz_only_build(self):
+        self.launch('--profiles', 'native,nz')
+        self.assertEqual(json.loads((self.root / 'plan.json').read_text())['image'],
+                         'dsv41-8rank:a2-openeuler-nz')
 
     def test_eager_baseline(self):
         self.launch('--native-only', '--draft', 'eager')

@@ -1,6 +1,6 @@
 # 八卡 TP8 验证计划
 
-在[单 DIE Top-K 路由实验](tp8-flat.md)基础上，[Q_B 融合](tp8-query.md)同轮均值从 11.028 ms 降至 10.600 ms。八卡优先按[内网运行指南](agent-bench8.md)比较 `native,fast,fast-qb,fast-qb-wo`，记录融合对真实接受率、时延和显存的影响。单分片自研路由专家仍需单独接入。
+在[单 DIE Top-K 路由实验](tp8-flat.md)基础上，[Q_B 融合](tp8-query.md)同轮均值从 11.028 ms 降至 10.600 ms。八卡优先按[内网运行指南](agent-bench8.md)比较 `native,nz,fast-qb-wo,fast-qb-wo-nz`，记录融合对真实接受率、时延和显存的影响。[主干 NZ 路由专家](tp8-nz-worker.md)已接入可选组。
 
 此前已在 A3 验证 [PTO 有符号 INT4 扩展和 144 列预排布](pto-s4.md)。该组合在 TP8 单分片回放中为 11.195 ms。
 

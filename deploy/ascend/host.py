@@ -13,7 +13,7 @@ import tempfile
 import uuid
 
 from weights import validate
-from report import PROFILES
+from report import PROFILES, NZ_PROFILES
 from board import classify, detect
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -48,7 +48,7 @@ def devices(value):
     return ids
 
 
-def context(dst):
+def context(dst, nz8=False):
     # Do not send weights, unrelated untracked files, logs or credentials to Docker.
     files=['LICENSE','env/base.sh','moe/vendor.sh','runner/trace910.py','runner/slot910.py',
            'runner/kv910.py','runner/qkv910.py','runner/wo910.py','runner/w2pad910.py',
@@ -61,6 +61,12 @@ def context(dst):
         ('qkv','__init__.py build.sh binding.cpp packed.asc qb8.asc check_query.py build_wo8.sh wo8_binding.cpp check_wo8.py'),
     ):
         files.extend(directory+'/'+name for name in names.split())
+    if nz8:
+        files.extend(['runner/nz8910.py', 'probes/pypto910/s4.hpp',
+                      'moe/a3_stream.asc', 'moe/a3_vector.asc', 'moe/a3_nibbles.h'])
+        files.extend('probes/w4a8/'+x for x in (
+            'nz8gen.py nz8build.sh nz8worker.sh nz8_binding.cpp p1vec.py flatend.asc '
+            'gate_split.h token_down.asc s4tiles.hpp').split())
     for name in files:
         src=ROOT/name
         if src.is_symlink() or not src.resolve().is_relative_to(ROOT):raise ValueError(name)
@@ -78,10 +84,10 @@ def revision():
 
 def build(a,base,rev):
     with tempfile.TemporaryDirectory(prefix='dsv41-build-') as d:
-        context(Path(d))
+        context(Path(d), a.nz8)
         cmd=[a.docker,'build','-f',d+'/deploy/ascend/Dockerfile','-t',a.image,
              '--build-arg','BASE_IMAGE='+base,'--build-arg','SOC='+a.soc,'--build-arg','REVISION='+rev,
-             '--build-arg','KERNELS='+str(int(not a.native_only))]
+             '--build-arg','KERNELS='+str(int(a.build_fast)),'--build-arg','NZ8='+str(int(a.nz8))]
         if a.offline:
             subprocess.run([a.docker,'image','inspect',base],stdout=subprocess.DEVNULL,check=True)
             cmd+=['--pull=false','--network=none']
@@ -167,7 +173,10 @@ def main():
         return
     profiles=(a.profiles or ('native' if a.native_only else 'native,fast')).split(',')
     if len(set(profiles))!=len(profiles) or not set(profiles)<=set(PROFILES):p.error('invalid profiles')
-    if a.native_only and any(k.startswith('fast') for k in profiles):p.error('fast requires kernels')
+    a.nz8=any(k in NZ_PROFILES for k in profiles)
+    needs_fast=any(k.startswith('fast') for k in profiles)
+    if a.native_only and (a.nz8 or needs_fast):p.error('fast and nz require kernels')
+    a.build_fast=needs_fast or (not a.nz8 and not a.native_only)
     ids=devices(a.devices)
     lens=[int(i) for i in a.lengths.split(',')]
     if (len(lens)!=len(set(lens)) or min(lens)<16 or a.tokens<96 or a.repeat<1 or
@@ -178,7 +187,8 @@ def main():
             a.soc='a3' if '-a3' in a.base_image.rsplit('/',1)[-1] else 'a2'
         else:a.soc=detect()
     base=choose_base(a.soc,a.base_image,a.version)
-    a.image=a.image or 'dsv41-8rank:'+a.soc+'-openeuler'
+    suffix=('-full-nz' if a.build_fast else '-nz') if a.nz8 else ''
+    a.image=a.image or 'dsv41-8rank:'+a.soc+'-openeuler'+suffix
     if base==a.image or a.image.startswith('-'):p.error('choose a distinct target image')
     rev=revision()
     plan=dict(soc=a.soc,base_image=base,image=a.image,revision=rev,devices=ids,profiles=profiles,
@@ -198,7 +208,9 @@ def main():
     image=json.loads(capture([a.docker,'image','inspect',a.image]))[0]
     labels=image['Config']['Labels'] or {}
     if labels.get('io.dsv41.soc')!=a.soc:raise ValueError('image SoC mismatch, rebuild for this node')
-    if a.action!='check' and any(x.startswith('fast') for x in profiles) and labels.get('io.dsv41.kernels')!='1':
+    if a.action!='check' and a.nz8 and labels.get('io.dsv41.nz8')!='1':
+        raise ValueError('rebuild the image with --profiles including nz or fast-qb-wo-nz')
+    if a.action!='check' and needs_fast and labels.get('io.dsv41.kernels')!='1':
         raise ValueError('image was built without kernels')
     a.image_id=image['Id']
     plan.update(image_id=a.image_id,image_revision=labels['org.opencontainers.image.revision'])

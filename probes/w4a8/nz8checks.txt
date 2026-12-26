@@ -1,0 +1,17 @@
+nz8 checked 0 226632
+nz8 checked 7 1813056
+nz8 checked 15 3626112
+nz8 checked 23 5439168
+nz8 checked 31 7252224
+prepared 40 {'validated': 40, 't6': 0, 'captured': 0, 'widths': [320]}
+native and worker eager, T5 fallback, events checked
+checked 0 1228800
+checked 32 40550400
+checked 64 79872000
+checked 95 117964800
+prepared 40 {'validated': 40, 't6': 0, 'captured': 0, 'widths': [320]}
+native and worker eager, T5 fallback, events checked
+checked 0 1228800
+checked 32 40550400
+checked 64 79872000
+checked 95 117964800

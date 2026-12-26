@@ -90,6 +90,7 @@ bash probes/w4a8/p01_repro.sh rx   # Wo_B 和 Q_A/KV 预取与局部同步
 bash probes/w4a8/p01_repro.sh sh   # 双量化门控和共享专家的两次投影
 bash probes/w4a8/p01_repro.sh sx   # 上下投影分开对照，另测仅替换草稿层
 bash probes/w4a8/p01_repro.sh win  # 无压缩 KV 的主干滑窗和草稿共同可见窗口
+bash probes/w4a8/nz_worker.sh # TP8 直接读取 NZ，含 40 层独立专家权重的队列测试
 bash probes/w4a8/pad_worker.sh # ModelSlim W2 预检、补零和队列回放
 bash probes/w4a8/p01_repro.sh long # 256 条路由和两组新权重，保持短前缀
 ```

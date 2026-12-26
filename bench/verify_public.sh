@@ -30,6 +30,7 @@ python3 probes/w4a8/verify_wo_worker.py
 python3 probes/w4a8/verify_window.py
 python3 probes/w4a8/verify_long.py
 python3 probes/w4a8/verify_pad.py
+python3 probes/w4a8/verify_nz8.py
 (cd probes/w4a8 && python3 verifyfast.py)
 python3 -m unittest discover -s deploy/ascend -p test_bench8.py
 echo "PASS - archived CPU checks"

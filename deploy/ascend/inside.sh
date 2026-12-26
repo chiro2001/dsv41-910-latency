@@ -22,6 +22,10 @@ if [[ $1 == build ]]; then
         for d in mhc mhc/exact/fast qkv; do bash "$d/build.sh"; done
         bash qkv/build_wo8.sh
     fi
+    if [[ ${3:-0} == 1 ]]; then
+        bash probes/w4a8/nz8build.sh
+        bash probes/w4a8/nz8worker.sh
+    fi
     exit 0
 fi
 export VLLM_USE_V2_MODEL_RUNNER=1 VLLM_WORKER_MULTIPROC_METHOD=spawn
@@ -30,5 +34,5 @@ export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 export HCCL_BUFFSIZE=256 HCCL_CONNECT_TIMEOUT=1200 VLLM_ENGINE_READY_TIMEOUT_S=36000
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
 export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
-unset LX_PATCH LX_QB_ROPE LX_WO8
+unset LX_PATCH LX_QB_ROPE LX_WO8 LX_NZ8 LX_TP8_W2_PAD
 exec python3 -u deploy/ascend/engine.py "$@"
