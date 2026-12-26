@@ -94,8 +94,8 @@ def validate(method, layer):
             ids = torch.where(pos % k == 0, pos % 2 + first, (pos + first + e) % (8*e))
         else:
             ids = (first + e + pos) % (8*e)
-        x = torch.randn(t, 5120, generator=gen, device=w.device).bfloat16()
-        p = torch.rand(t, k, generator=gen, device=w.device)
+        x = torch.randn(t, 5120, generator=gen, device=w.device, dtype=torch.float32).bfloat16()
+        p = torch.rand(t, k, generator=gen, device=w.device, dtype=torch.float32)
         p = p / p.sum(1, keepdim=True)
         q, idx, ctx.group_list, sx = n.npu_moe_init_routing_v2(
             x, ids, active_num=t*k, expert_num=e*8, expert_tokens_num_type=1,

@@ -80,12 +80,12 @@ def validate(method, layer, draft):
     gen = torch.Generator(device=w.device).manual_seed(8200 + len(_validated))
     ctx = SimpleNamespace(layer=layer, group_list_type=1)
     for i in range(2):
-        x = torch.randn(t, 5120, generator=gen, device=w.device).bfloat16()
+        x = torch.randn(t, 5120, generator=gen, device=w.device, dtype=torch.float32).bfloat16()
         if i == 0:
             ids = torch.arange(t*top, dtype=torch.int32, device=w.device).view(t, top) * (e//(t*top)) + 1
         else:
             ids = torch.tensor([[e-1, 0, 15, 83, 41, 8][:top]] * t, device=w.device, dtype=torch.int32)
-        prob = torch.rand(t, top, generator=gen, device=w.device)
+        prob = torch.rand(t, top, generator=gen, device=w.device, dtype=torch.float32)
         prob = prob / prob.sum(1, keepdim=True)
         q, idx, ctx.group_list, sx = n.npu_moe_init_routing_v2(
             x, ids, active_num=t*top, expert_num=e, expert_tokens_num_type=1,
