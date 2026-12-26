@@ -232,6 +232,17 @@ EP8 与 TP8 双量化的短输入平均只差 0.024 ms。长输入中 TP8 少 0.
 2. [共享专家下投影](../probes/w4a8/sharegen.py)在等待 W8A8 计算时读入本地路由输出。保留共享输出的 BF16 舍入，再加路由输出。使用 [worker 检查](../runner/share8.py)约束加法的顺序、缩放和归约位置，保持跨卡归约。[独立测试](../probes/engine8/addcheck.jsonl)含两种分块和 T6、T5，22,077,440 个 BF16 元素逐值一致。所用 96 列分块在 T6 的两步合计中位数从 11.698 降至 10.171 µs，在 T5 从 11.295 降至 10.378 µs。
 3. 两项各移除每步 43 条独立设备记录。双 DIE 短输入的 [EP8](../probes/engine8/epaddrej2kernels.csv) 和 [TP8](../probes/engine8/tpaddrej2kernels.csv) 各为 1,223 和 1,143 条，长输入各为 1,344 和 1,264 条。两条路径都保留 88 次两路 AllReduce。另见[和 950DT 按位置比较](why-4ms.md#按同一组边界比较)。
 
+### 从干净目录编译后复测
+
+按部署构建清单准备新的目录，从源码编译全部扩展，再运行相同的双 DIE 拒绝采样请求，不追加 Level0 采集。首次测量的 Level0 也在正式计时结束后单独运行。两轮各自保留，不合并挑选最快的请求。
+
+| 布局 | L128 平均 / P95 ms | L2048 平均 / P95 ms | 折算 token/s | 相对首次平均变化 ms |
+|---|---:|---:|---:|---:|
+| [EP8，含共享加法](../probes/engine8/epaddrepeat2.jsonl) | 12.652 / 14.071 | 14.348 / 15.241 | 368.4 / 324.9 | −0.054 / −0.134 |
+| [TP8，双量化及共享加法](../probes/engine8/tpaddrepeat2.jsonl) | 12.437 / 13.382 | 14.081 / 14.284 | 374.8 / 331.0 | −0.260 / −0.158 |
+
+两组的 7 个输出哈希和 6 份接受计数分别与相同布局的首次全开组、原生组一致。两轮之间存在约 0.05 至 0.26 ms 的变化。不能把这次波动当作新优化带来的收益。这一复测在已有 0.35 环境内执行了镜像构建所用的编译步骤，仍需在目标机验证 Docker、真实权重和八路通信。
+
 ## 复跑与复核
 
 在 [A3 环境](reproduce.md)中准备清单中的 1214 元数据后，按实际分配设置 `DIES`。以下在仓库根目录执行。一次只启动一组。每次在 `probes/engine8/test.XXXXXX` 下单独输出，失败时查 `log`。
@@ -253,6 +264,9 @@ for profile in native-ep fast-qb-ep fast-qb-wo-paged-ep fast-qb-wo-sparse-ep fas
 done
 for profile in native-ep fast-qb-wo-add-ep native fast-qb-wo-add-dq; do
   DIES=0 TRACE_RANK0=1 TRACE_LONG=1 bash probes/engine8/replay.sh --profile "$profile" --reject || break
+done
+for profile in fast-qb-wo-add-ep fast-qb-wo-add-dq; do
+  DIES=0,1 bash probes/engine8/replay.sh --profile "$profile" --reject || break
 done
 DIES=0 bash probes/engine8/replay.sh --profile native-ep
 DIES=0,1 bash probes/engine8/replay.sh --profile native

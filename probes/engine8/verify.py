@@ -194,7 +194,8 @@ def check_rejection_pair(root, prefix, optimized, dyn):
     add=ADD_EP if ep else ADD_DQ
     for name,profile in ((prefix+'rej2','native'+suffix),(prefix+'qbrej2','fast-qb'+suffix),
                          ('eppgrej2' if ep else 'tpdqrej2',optimized),(prefix+'sprej2',sparse),
-                         (prefix+'rotrej2',inverse),(prefix+'addrej2',add)):
+                         (prefix+'rotrej2',inverse),(prefix+'addrej2',add),
+                         (prefix+'addrepeat2',add)):
         path=root/(name+'.jsonl')
         out,_=read(path,2,profile,dyn if profile in (optimized,sparse,inverse,add) else '',reject=True)
         with path.open() as f:
@@ -202,6 +203,9 @@ def check_rejection_pair(root, prefix, optimized, dyn):
         if expected is None:
             expected=out,counters
         assert len(out)==7 and len(counters)==6 and (out,counters)==expected,(prefix,name)
+        if name==prefix+'addrepeat2':
+            # Clean build repeat, no separate Level0 capture.
+            continue
         for long in (False,True):
             if profile in (optimized,sparse,inverse,add):
                 check_paged_trace(root,name,profile,2,long=long)
@@ -215,6 +219,28 @@ def check_rejection_pair(root, prefix, optimized, dyn):
             assert info['records_per_cycle']==(2466 if ep else 2337) - (0 if native else 700)
             calls={r['op']:r['calls_per_step'] for r in info['by_name']}
             assert calls['SparseFlashMlaVllm']==43 and calls['hcom_allReduce']==88
+
+
+def check_projection_scope(root):
+    """Recompute the TP8 projection comparison from duration records, excluding gaps."""
+    from stages910 import analyze
+    rows=analyze(root/'tpaddrej2kernels.csv',False)['cycles']
+    positions=[]
+    assert len(rows)>=6
+    for column in zip(*(x['positions'] for x in rows)):
+        scope,stage,op=column[0][:3]
+        assert all(x[:3]==column[0][:3] for x in column)
+        if stage=='expert_and_shared':
+            positions.append((scope,op,median(x[-1] for x in column)))
+    for layers in (38,40):
+        totals=[]
+        for kernel in ('lx_nz8_up','lx_tokdown'):
+            values=[d for s,k,d in positions if kernel in k and (layers==40 or s=='track')]
+            assert len(values)==layers and min(values)>0
+            totals.append(sum(values)/1000)
+        size=layers*36*5120*(576+320)//2
+        print('TP8 target',layers,'W1 / W2 ms',*[round(v,6) for v in totals],
+              'total',round(sum(totals),6),'INT4 bytes per step counting all slots',size)
 
 
 def main():
@@ -240,6 +266,7 @@ def main():
     dyn=meta+',dynamic910'
     check_rejection_pair(a.root,'ep',PAGED_EP,dyn)
     check_rejection_pair(a.root,'tp',DUAL_TP,dyn)
+    check_projection_scope(a.root)
     groups=[
         (1,'native1','native-ep',[('epaux1',AUX_EP,dyn),('epfull1',FUSED_WKV_EP,dyn)]),
         (1,'tpnative1','native',[('tpnz1','fast-qb-wo-nz-draft',''),('tpdyn1','fast-qb-wo-nz-draft',dyn),
