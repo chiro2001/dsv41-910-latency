@@ -406,6 +406,7 @@ cat "$OUT/summary.operators.md"
 
 | 选项 | 实际执行顺序 |
 |---|---|
+| `--suite layout` | 仅测 `fast-qb-wo-tail-dq,fast-qb-wo-tail-ep`。K=288 时第一组改为 `fast-qb-wo-add`。用于筛选，缺同布局原生组 |
 | `--suite tail-ep` | `native-ep,fast-qb-wo-overlap-ep,fast-qb-wo-tail-ep` |
 | `--suite tail-tp` | `native,fast-qb-wo-overlap-dq,fast-qb-wo-tail-dq`，K=288 改用 `native,fast-qb,fast-qb-wo-add` |
 | `--suite tail` | 先 tail-ep 后 tail-tp，详情见[位置查表和输出合并](tail-910.md) |

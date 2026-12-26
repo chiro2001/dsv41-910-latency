@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import re
+from statistics import mean
 import tempfile
 
 import report
@@ -16,7 +17,8 @@ from weights import require
 
 SCHEMA='dsv41-910-feedback-v1'
 SETTINGS=('lengths','context','memory','repeat','tokens','temperature','seed','diagnose','operators','rank_trace','record_routes')
-GRID=('physical','effective','grid','w1_blocks','w2_blocks','shared_up_blocks','shared_down_blocks')
+GRID=('physical','effective','grid','w1_blocks','w2_blocks','shared_up_blocks','shared_down_blocks',
+      'w1_mode','w2_mode','target','draft')
 COMMS=('world','repeats','reduces','mean_ms','p50_ms','p95_ms','us_per_call','compute_ms','combined_ms',
        'added_ms','exact_elements','fp_replay_stable','fp_ranks_equal','fp_max_abs',
        'spaced_fp_replay_stable','spaced_fp_ranks_equal','same_result_with_compute','spaced_fp_max_abs',
@@ -114,7 +116,7 @@ def benchmark(root,selected=None):
              profiles={},comparisons={},failed_comparisons=audit['failed_comparisons'])
     for profile in groups:
         item=dict(metrics=numbers(audit['profiles'][profile]))
-        for key in ('wo_native_fallback','paged_native_fallback','diagnostics','route_load'):
+        for key in ('loaded_s','wo_native_fallback','paged_native_fallback','diagnostics','route_load'):
             if profile in audit.get(key,{}):
                 item[key]=numbers(audit[key][profile])
         if profile in audit.get('expert_grids',{}):
@@ -141,6 +143,47 @@ def benchmark(root,selected=None):
     return out
 
 
+def brief(packet):
+    """Select comparable aggregates after the full local audit, including any failures."""
+    require(packet['kind']=='bench','Brief output requires a model benchmark')
+    out={k:v for k,v in packet.items() if k not in ('profiles','operator_table')}
+    out.update(detail='brief',profiles={})
+    for profile,src in packet['profiles'].items():
+        dst=out['profiles'][profile]=fields(src,('loaded_s','wo_native_fallback','paged_native_fallback'))
+        if 'grid' in src:
+            grids=src['grid']
+            dst['grid']=grids[:1] if all(g==grids[0] for g in grids) else grids
+        if 'diagnostics' in src:
+            diag=src['diagnostics']
+            dst['diagnostics']=fields(diag,('unstable_lengths','first_unstable_token'))
+            dst['diagnostics']['event_mean_ms']={
+                n:{key:mean(r[key] for r in row['ranks']) for key in
+                   ('cycle_ms','target_graph_ms','draft_graph_ms','draft_propose_ms') if key in row['ranks'][0]}
+                for n,row in diag['event_times'].items()}
+        dst['metrics']={}
+        for n,row in src['metrics'].items():
+            item=dst['metrics'][n]=fields(row,(
+                'samples','mean_ms','p95_ms','decode_tps','mean_tokens_per_step','normalized_tps',
+                'accepted','drafts','slow_rank','peak_gib'))
+            for key,reduce in (('min_sampled_device_free_gib',min),('peak_reserved_gib',max)):
+                if all(key in r for r in row['memory_by_rank']):
+                    item[key]=reduce(r[key] for r in row['memory_by_rank'])
+        if 'route_load' in src:
+            dst['route_load']={}
+            for n,load in src['route_load'].items():
+                stats=dst['route_load'][n]=fields(load,('steps','agreement'))
+                for tag in ('target','draft'):
+                    stats[tag]=fields(load[tag],('mean_unique_per_owner','mean_busiest_unique','mean_busiest_slots'))
+        if 'rank_trace' in src:
+            dst['rank_trace']={}
+            for n,trace in src['rank_trace'].items():
+                stats=dst['rank_trace'][n]=fields(trace,('world','cycles'))
+                stats['sections']={k:fields(trace['sections'][k],(
+                    'mean_gap_ms','spread_ms','mean_reduce_ms','longest_gap_counts'))
+                    for k in ('all','target_ffn')}
+    return out
+
+
 def accuracy(packet,results):
     """Attach operator-provided GSM8K counts. They never change the latency audit."""
     require(packet['kind']=='bench','Accuracy applies only to model benchmark packets')
@@ -160,7 +203,8 @@ def write(packet,dest,round_id,assessment):
     require(assessment in ('observe','retest','rollback','review'),'Unknown assessment')
     date=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     body=dict(schema=SCHEMA,round=round_id,created_utc=date,assessment=assessment,**packet)
-    opts=dict(separators=(',',':')) if body['kind'] in ('routes','comm','micro') else dict(indent=2)
+    compact=body['kind'] in ('routes','comm','micro') or body.get('detail')=='brief'
+    opts=dict(separators=(',',':')) if compact else dict(indent=2)
     data=(json.dumps(body,ensure_ascii=False,allow_nan=False,sort_keys=True,**opts)+'\n').encode()
     require(len(data)<16*1024*1024,'Reduce the number of profiles in this packet')
     digest=hashlib.sha256(data).hexdigest()
@@ -191,12 +235,15 @@ def main():
     p.add_argument('--route-profile',choices=report.PROFILES,
                    help='separately export reindexed load labels for one approved benchmark profile')
     p.add_argument('--profiles',help='comma-separated completed groups to export from a partial run')
+    p.add_argument('--brief',action='store_true',help='keep aggregate model metrics and audit failures only')
     p.add_argument('--round',type=int,required=True)
     p.add_argument('--gsm8k',action='append',metavar='GROUP=CORRECT/TOTAL',
                    help='optional operator-reported counts for one completed group. Repeat for each group')
     p.add_argument('--assessment',choices=('observe','retest','rollback','review'),default='observe')
     p.add_argument('--dest',type=Path,default=Path('runs/feedback'))
     a=p.parse_args()
+    if a.brief and (not a.run or a.route_profile):
+        p.error('--brief requires --run without --route-profile')
     if a.micro:
         if a.profiles or a.route_profile or a.soc or a.gsm8k:
             p.error('Use --micro without model, accuracy or communication options')
@@ -209,6 +256,8 @@ def main():
     else:
         if not a.soc or a.profiles or a.route_profile:p.error('--comm requires --soc and no --profiles')
         body=dict(soc=a.soc,kind='comm',passes=communication(a.comm))
+    if a.brief:
+        body=brief(body)
     if a.gsm8k:
         accuracy(body,a.gsm8k)
     write(body,a.dest,a.round,a.assessment)

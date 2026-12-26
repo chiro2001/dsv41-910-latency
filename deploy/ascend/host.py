@@ -25,13 +25,16 @@ ROOT=Path(__file__).resolve().parents[2]
 VERSION='v0.35.0rc1'
 
 
-SUITES = ('ep8','tp8','both','core','core-ep','adaptive','overlap-ep','overlap-tp','tail','tail-ep','tail-tp')
+SUITES = ('ep8','tp8','both','core','core-ep','adaptive','overlap-ep','overlap-tp','tail','tail-ep','tail-tp','layout')
 
 
 def suite_profiles(suite, k=None):
     """Build with dual quantization available, then select by the real W2 probe."""
     if k not in (None, 288, 320) or suite not in SUITES:
         raise ValueError('Invalid suite or W2 width')
+    if suite=='layout':
+        # Two observations only. K288 cannot run the K320 dual-quant kernels.
+        return [ADD_TP if k==288 else TAIL_DQ,TAIL_EP]
     if suite=='tail':
         return suite_profiles('tail-ep', k) + suite_profiles('tail-tp', k)
     if suite=='tail-tp':

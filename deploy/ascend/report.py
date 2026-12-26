@@ -539,6 +539,11 @@ def report(root, requested=None, *, audit=False):
     for profile in profiles:
         p = root / profile
         done = json.loads((p / 'done.json').read_text())
+        if 'loaded_s' in done:
+            loaded=done['loaded_s']
+            require(type(loaded) in (int,float) and math.isfinite(loaded) and loaded>0,
+                    f'{profile} invalid engine load duration')
+            out.setdefault('loaded_s',{})[profile]=loaded
         require(done.get('sum_method','native')==sum_method and
                 ('reduce910' in done.get('patches','').split(','))==(sum_method!='native'),
                 f'{profile} hidden sum differs from preflight')

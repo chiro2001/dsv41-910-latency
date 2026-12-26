@@ -64,6 +64,65 @@ class FeedbackTests(unittest.TestCase):
         self.assertNotIn('sensitive-canary',json.dumps(pkt))
         self.assertFalse(pkt['comparisons']['fast-qb-ep']['greedy_match'])
         self.assertNotIn('128',pkt['comparisons']['fast-qb-ep'])
+        brief=feedback.brief(pkt)
+        self.assertEqual(brief['failed_comparisons'],pkt['failed_comparisons'])
+        self.assertEqual(brief['comparisons'],pkt['comparisons'])
+
+    def test_layout_observations(self):
+        for width,tp in [(320,'fast-qb-wo-tail-dq'),(288,'fast-qb-wo-add')]:
+            with self.subTest(width=width):
+                f=test_bench8.FlowTests()
+                f.setUp()
+                self.addCleanup(f.doCleanups)
+                f.launch('--suite','layout','--build-jobs','8','--lengths','128,2048','--tokens','512',
+                         '--repeat','3','--diagnose','--rank-trace','--record-routes',w2_k=width)
+                path=f.root/'plan.json'
+                plan=json.loads(path.read_text())
+                ep='fast-qb-wo-tail-ep'
+                self.assertEqual(plan['profiles'],[tp,ep])
+                self.assertEqual(plan['build_profiles'],['fast-qb-wo-tail-dq',ep])
+                self.assertEqual(plan['profiles_if_k288'],['fast-qb-wo-add',ep])
+                self.assertEqual((plan['hccl_mode'],plan['sum_method']),('inherit','native'))
+                self.assertEqual({p.parent.name for p in f.root.glob('*/done.json')},{'check',tp,ep})
+                plan['image_revision']='b'*40
+                path.write_text(json.dumps(plan))
+                full=feedback.benchmark(f.root)
+                self.assertEqual(full['tp8_w2_k'],width)
+                self.assertEqual(full['comparisons'],{k:{'greedy_match':None} for k in (tp,ep)})
+                for name in (tp,ep):
+                    partial=feedback.benchmark(f.root,[name])
+                    small=feedback.brief(partial)
+                    self.assertEqual(list(small['profiles']),[name])
+                    group=small['profiles'][name]
+                    self.assertEqual(group['loaded_s'],1)
+                    self.assertEqual(len(group.get('grid',[])),int(name!='fast-qb-wo-add'))
+                    for n in ('128','2048'):
+                        self.assertTrue(all(group['route_load'][n]['agreement'].values()))
+                        self.assertIn('target_graph_ms',group['diagnostics']['event_mean_ms'][n])
+                        trace=group['rank_trace'][n]
+                        self.assertEqual((trace['world'],trace['cycles']),(8,6))
+                        self.assertEqual(sum(trace['sections']['target_ffn']['longest_gap_counts']),40*6)
+                        for key,value in group['metrics'][n].items():
+                            self.assertEqual(value,full['profiles'][name]['metrics'][n][key])
+                    with redirect_stdout(io.StringIO()):
+                        result=feedback.write(small,f.root/'packets',1,'observe')
+                    self.assertLess(result.stat().st_size,4096)
+                    self.assertEqual(result.read_bytes().count(b'\n'),1)
+                    for key in ('operator_table','intervals','requests','image_id','sha256','sensitive','/weights'):
+                        self.assertNotIn(key,result.read_text())
+                    self.assertIn('intervals',partial['profiles'][name]['rank_trace']['128'])
+
+    def test_load_duration(self):
+        path=self.root/'native-ep/done.json'
+        data=json.loads(path.read_text())
+        for value in (True,0,-5,'123',float('inf')):
+            data['loaded_s']=value
+            path.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError,'load duration'):
+                feedback.benchmark(self.root)
+        del data['loaded_s']
+        path.write_text(json.dumps(data))
+        self.assertNotIn('loaded_s',feedback.brief(feedback.benchmark(self.root))['profiles']['native-ep'])
 
     def test_invalid_inputs(self):
         with self.assertRaises(ValueError):
