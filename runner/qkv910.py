@@ -70,6 +70,9 @@ def install():
         for model in (self.model,getattr(self.speculator,'model',None)):
             if model is None:continue
             counts.append(sum(pack(m) for m in model.modules()))
+            if os.getenv('LX_WO8')=='1':
+                import wo910
+                wo910.bind_model(model)
         print('LX_QKV packed',counts,flush=True)
         return y
     NPUModelRunner.load_model=load

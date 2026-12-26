@@ -6,7 +6,7 @@ from statistics import mean, median
 from board import classify
 from weights import require
 
-PROFILES = ('native', 'fast', 'fast-qb', 'native-ep', 'fast-ep', 'fast-qb-ep')
+PROFILES = ('native', 'fast', 'fast-qb', 'fast-qb-wo', 'native-ep', 'fast-ep', 'fast-qb-ep', 'fast-qb-wo-ep')
 DRAFTS = 'vllm:spec_decode_num_drafts'
 PROPOSED = 'vllm:spec_decode_num_draft_tokens'
 ACCEPTED = 'vllm:spec_decode_num_accepted_tokens'
@@ -48,6 +48,19 @@ def check_hooks(item, profile):
                 f'Fused Q_B missing from T6 graph capture on rank {item["rank"]}')
     else:
         require(not qb, f'Unexpected fused query on rank {item["rank"]}')
+    for name in ('wo_a', 'wo_b'):
+        seen = item['hooks'].get(name, [])
+        capture = item['hooks'].get(name + '_capture', [])
+        if profile.startswith('fast-qb-wo'):
+            require(6 in seen and 6 in capture,
+                    f'{name} missing from T6 graph on rank {item["rank"]}, seen {seen}, capture {capture}')
+        else:
+            require(not seen and not capture, f'Unexpected {name} on rank {item["rank"]}')
+    if profile.startswith('fast-qb-wo'):
+        layers = item['hooks'].get('wo8_layers', {})
+        total = sum(layers.get('layouts', {}).values())
+        require(all(40 <= layers.get(k, 0) <= total for k in ('a6', 'b6')),
+                f'Incomplete T6 Wo coverage on rank {item["rank"]}, layers {layers}')
     for name in ('mhc', 'qkv910', 'kv910', 'slot910'):
         seen = item['hooks'][name]
         if profile.startswith('fast'):
@@ -140,6 +153,7 @@ def report(root, requested=None):
                 f'{profile} does not match preflight')
         if profile.startswith('fast-qb'):
             require(done.get('qb_mode') == 9, 'Unexpected or missing Q_B mode')
+        require(done.get('wo8', False) is profile.startswith('fast-qb-wo'), 'Unexpected Wo_A/Wo_B configuration')
         validate_options(done['options'], profile, plan)
         check_inspection(json.loads((p / 'inspection.json').read_text()), profile, plan['soc'])
         warm = json.loads((p / 'canary.json').read_text())
@@ -165,7 +179,8 @@ def report(root, requested=None):
     failed = []
     pairs = [(base + suffix, candidate + suffix)
              for suffix in ('', '-ep')
-             for base, candidate in (('native', 'fast'), ('native', 'fast-qb'), ('fast', 'fast-qb'))]
+             for base, candidate in (('native', 'fast'), ('native', 'fast-qb'), ('fast', 'fast-qb'),
+                                     ('native', 'fast-qb-wo'), ('fast-qb', 'fast-qb-wo'))]
     for native, fast in pairs:
         key = fast if native.startswith('native') else fast + '_vs_' + native
         if fast not in canaries:

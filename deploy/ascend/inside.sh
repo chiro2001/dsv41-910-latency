@@ -20,6 +20,7 @@ if [[ $1 == build ]]; then
         export TORCH_DEVICE_BACKEND_AUTOLOAD=0
         test -r "$HC/hc_pre_cube_compute.h" || { echo "Missing $HC/hc_pre_cube_compute.h"; exit 1; }
         for d in mhc mhc/exact/fast qkv; do bash "$d/build.sh"; done
+        bash qkv/build_wo8.sh
     fi
     exit 0
 fi
@@ -29,5 +30,5 @@ export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 export HCCL_BUFFSIZE=256 HCCL_CONNECT_TIMEOUT=1200 VLLM_ENGINE_READY_TIMEOUT_S=36000
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
 export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
-unset LX_PATCH LX_QB_ROPE
+unset LX_PATCH LX_QB_ROPE LX_WO8
 exec python3 -u deploy/ascend/engine.py "$@"

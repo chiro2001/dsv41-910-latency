@@ -1,0 +1,10 @@
+{"proj": "a", "layout": "ND", "t": 6, "k": 128, "groups": 64, "orders": 20, "checked": 65536}
+{"proj": "a", "layout": "NZ", "t": 6, "k": 128, "groups": 64, "orders": 1, "checked": 65536}
+{"proj": "a", "layout": "ND", "t": 5, "k": 128, "groups": 64, "orders": 20, "checked": 65536}
+{"proj": "a", "layout": "NZ", "t": 5, "k": 128, "groups": 64, "orders": 1, "checked": 65536}
+{"proj": "b", "layout": "ND", "t": 6, "k": 64, "groups": 320, "orders": 20, "checked": 81920}
+{"proj": "b", "layout": "NT", "t": 6, "k": 64, "groups": 320, "orders": 1, "checked": 81920}
+{"proj": "b", "layout": "NZ", "t": 6, "k": 64, "groups": 320, "orders": 1, "checked": 81920}
+{"proj": "b", "layout": "ND", "t": 5, "k": 64, "groups": 320, "orders": 20, "checked": 81920}
+{"proj": "b", "layout": "NT", "t": 5, "k": 64, "groups": 320, "orders": 1, "checked": 81920}
+{"proj": "b", "layout": "NZ", "t": 5, "k": 64, "groups": 320, "orders": 1, "checked": 81920}

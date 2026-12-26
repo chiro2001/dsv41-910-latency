@@ -51,13 +51,14 @@ def devices(value):
 def context(dst):
     # Do not send weights, unrelated untracked files, logs or credentials to Docker.
     files=['LICENSE','env/base.sh','moe/vendor.sh','runner/trace910.py','runner/slot910.py',
-           'runner/kv910.py','runner/qkv910.py','deploy/ascend/Dockerfile','deploy/ascend/inside.sh',
+           'runner/kv910.py','runner/qkv910.py','runner/wo910.py',
+           'probes/w4a8/wogen.py','attention/woa910.asc','deploy/ascend/Dockerfile','deploy/ascend/inside.sh',
            'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py']
     for directory,names in (
         ('mhc','__init__.py adapter.py mhc910.py build.sh csrc/binding.cpp csrc/mhc910.asc'),
         ('mhc/exact','__init__.py prepare.py binding.cpp build.sh experiment.asc cube.h vector.h'),
         ('mhc/exact/fast','__init__.py adapter.py build.sh kernel.asc vector.h'),
-        ('qkv','__init__.py build.sh binding.cpp packed.asc qb8.asc check_query.py'),
+        ('qkv','__init__.py build.sh binding.cpp packed.asc qb8.asc check_query.py build_wo8.sh wo8_binding.cpp check_wo8.py'),
     ):
         files.extend(directory+'/'+name for name in names.split())
     for name in files:

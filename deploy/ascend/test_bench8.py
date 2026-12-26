@@ -59,6 +59,9 @@ class HostTests(unittest.TestCase):
             names = host.context(Path(tmp))
         self.assertIn('mhc/exact/fast/kernel.asc', names)
         self.assertIn('deploy/ascend/engine.py', names)
+        for name in ('qkv/wo8_binding.cpp', 'qkv/build_wo8.sh', 'runner/wo910.py',
+                     'attention/woa910.asc', 'probes/w4a8/wogen.py', 'qkv/check_wo8.py'):
+            self.assertIn(name, names)
         self.assertNotIn('runner/bank910.py', names)
         self.assertFalse(any('runs/' in name or 'results/' in name for name in names))
 
@@ -96,6 +99,9 @@ def trace(rank, fast, count, graph):
             row['draft_graph'] = 5
     hooks = {k: [6] if fast else [] for k in ('qkv910', 'mhc', 'kv910', 'slot910')}
     if os.getenv('LX_QB_ROPE')=='9':hooks.update(qb_rope=[5,6],qb_capture=[5,6])
+    if os.getenv('LX_WO8') == '1':
+        hooks.update(wo_a=[5, 6], wo_b=[5, 6], wo_a_capture=[6], wo_b_capture=[6],
+                     wo8_layers=dict(layouts={'2/29': 43}, a6=40, b6=40, a5=3, b5=3))
     return dict(rank=rank, hooks=hooks, rows=rows, peak=1 << 30)
 
 
@@ -224,6 +230,27 @@ class FlowTests(unittest.TestCase):
             req['details'][2]['hooks']['qb_rope'] = [5]
             with self.assertRaisesRegex(ValueError, 'query RoPE inactive'):
                 report.measure(req, profile, 'graph')
+
+    def test_fused_output(self):
+        with patch.dict(os.environ, {'LX_WO8': '1'}):
+            self.launch('--profiles', ','.join(report.PROFILES))
+        data = json.loads((self.root / 'summary.json').read_text())
+        for suffix in ('', '-ep'):
+            profile = 'fast-qb-wo' + suffix
+            for key in (profile, profile + '_vs_fast-qb' + suffix):
+                self.assertTrue(data['comparisons'][key]['greedy_match'])
+            req = json.loads((self.root / profile / 'requests.jsonl').read_text().splitlines()[0])
+            for hook in ('wo_a', 'wo_a_capture', 'wo_b', 'wo_b_capture'):
+                hooks = req['details'][5]['hooks']
+                previous, hooks[hook] = hooks[hook], [5]
+                with self.assertRaisesRegex(ValueError, 'missing from T6 graph'):
+                    report.measure(req, profile, 'graph')
+                hooks[hook] = previous
+            hooks['wo8_layers']['b6'] = 39
+            with self.assertRaisesRegex(ValueError, 'Incomplete T6 Wo coverage'):
+                report.measure(req, profile, 'graph')
+            with self.assertRaisesRegex(ValueError, 'Unexpected wo_a'):
+                report.measure(req, 'fast-qb' + suffix, 'graph')
 
     def test_eager_baseline(self):
         self.launch('--native-only', '--draft', 'eager')

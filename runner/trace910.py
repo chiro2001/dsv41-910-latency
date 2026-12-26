@@ -116,6 +116,11 @@ def fetch(worker, next_diag=False):
                       ('kv910','slot910','qkv910')}
         out['hooks']['qb_rope']=sorted(getattr(sys.modules.get('qkv910'),'_qb_seen',()))
         out['hooks']['qb_capture']=sorted(getattr(sys.modules.get('qkv910'),'_qb_captured',()))
+        for side in ('a','b'):
+            out['hooks']['wo_'+side]=sorted(getattr(sys.modules.get('wo910'),'_seen_'+side,()))
+            out['hooks']['wo_'+side+'_capture']=sorted(getattr(sys.modules.get('wo910'),'_captured_'+side,()))
+        if 'wo910' in sys.modules:
+            out['hooks']['wo8_layers']=sys.modules['wo910'].coverage()
         out['hooks']['mhc']=sorted(t for t,ok in getattr(sys.modules.get('mhc.adapter'),'_SEEN',()) if ok)
     if 'routeaudit' in sys.modules:
         out['routing']=sys.modules['routeaudit'].report(r)
