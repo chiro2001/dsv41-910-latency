@@ -1,5 +1,7 @@
 # DeepSeek V4.1 Flash on Ascend 910B / 910C
 
+**八卡测试入口**　请先读[本轮任务与离线结果导出](docs/agent-next.md)，再选择组别。
+
 **W4A8 低时延推理实验** · [MITNC-1.1](LICENSE) · [算子清单与 SuperKernel](docs/kernels-910.md) · [八卡验证计划](docs/tp8-plan.md) · [计时方法](docs/measurement.md)
 
 本项目研究如何降低昇腾 A2 和 A3 上 DeepSeek V4.1 Flash 的单请求解码时延。目标配置为八路 TP8、BS=1、DSpark K=5，路由专家分别验证 EP8 与纯 TP8。仓库包含 Ascend C 算子、vLLM-Ascend worker 插件、路由回放和可离线复核的测量数据。

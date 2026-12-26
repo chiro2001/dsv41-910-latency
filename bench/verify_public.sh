@@ -46,4 +46,5 @@ python3 probes/w4a8/verify_ep8rank.py
 python3 probes/w4a8/verify_ep8pair.py
 (cd probes/w4a8 && python3 verifyfast.py)
 python3 -m unittest discover -s deploy/ascend -p test_bench8.py
+python3 -m unittest discover -s deploy/ascend -p test_feedback.py
 echo "PASS - archived CPU checks"

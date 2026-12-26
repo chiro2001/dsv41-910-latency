@@ -1,0 +1,155 @@
+"""Build one local, reviewable JSON from an existing 8-rank benchmark or communication probe."""
+import argparse
+from contextlib import redirect_stdout
+from datetime import datetime, timezone
+import hashlib
+import io
+import json
+import math
+import os
+from pathlib import Path
+import re
+import tempfile
+
+import report
+from weights import require
+
+SCHEMA='dsv41-910-feedback-v1'
+SETTINGS=('lengths','context','memory','repeat','tokens','temperature','seed','diagnose','operators','rank_trace')
+GRID=('physical','effective','grid','w1_blocks','w2_blocks','shared_up_blocks','shared_down_blocks')
+COMMS=('world','repeats','reduces','mean_ms','p50_ms','p95_ms','us_per_call','compute_ms','combined_ms',
+       'added_ms','exact_elements','fp_replay_stable','fp_ranks_equal','fp_max_abs')
+
+
+def numbers(obj):
+    """Preserve numeric results only. Never copy an arbitrary scalar string."""
+    if obj is None or type(obj) in (bool,int):
+        return obj
+    if type(obj) is float and math.isfinite(obj):
+        return obj
+    if isinstance(obj,list):
+        return [numbers(v) for v in obj]
+    if isinstance(obj,dict):
+        require(all(re.fullmatch(r'[a-zA-Z0-9_]+',k) for k in obj),'Invalid metric name')
+        return {k:numbers(v) for k,v in obj.items()}
+    raise ValueError('Non-numeric benchmark metric')
+
+
+def fields(obj,keys):
+    return {k:numbers(obj[k]) for k in keys if k in obj}
+
+
+def communication(path):
+    from comm910 import summarize
+    rows=json.loads(path.read_text())
+    require(len(rows) in (2,4),'Missing communication passes')
+    result=[]
+    for row in rows:
+        mode=row['mode']
+        require(mode in ('inherit','aiv','default','deterministic') and row['world']==8,
+                'Expected 8 communication ranks')
+        require(summarize(row['ranks'],8,row['repeats'],mode)==row,'Invalid communication summary')
+        result.append(dict(mode=mode,**fields(row,COMMS)))
+    return result
+
+
+def benchmark(root,selected=None):
+    plan=json.loads((root/'plan.json').read_text())
+    groups=plan['profiles'] if selected is None else selected
+    require(groups and len(set(groups))==len(groups) and set(groups)<=set(plan['profiles'])<=set(report.PROFILES),
+            'Unknown or repeated profile')
+    soc=plan['soc']
+    require(soc in ('a2','a3') and plan['draft'] in ('graph','eager'),'Unexpected benchmark settings')
+    revision=plan.get('image_revision') or plan['revision']
+    require(re.fullmatch(r'[0-9a-f]{7,40}(-dirty)?',revision),'Need the benchmark image revision')
+    # Recompute the audit in a fresh directory. Even a rejected comparison is
+    # useful evidence. Only the explicit numerical validation failure is allowed.
+    with tempfile.TemporaryDirectory(prefix='dsv41-audit-') as tmp:
+        work=Path(tmp)
+        for name in ('plan.json','check',*groups):
+            (work/name).symlink_to((root/name).resolve(strict=True))
+        with redirect_stdout(io.StringIO()):
+            try:
+                report.report(work,selected,audit=True)
+            except ValueError as e:
+                if not str(e).startswith('Greedy canary mismatch, replay mismatch or measured greedy mismatch:'):
+                    raise
+        stem='audit' if selected is None else 'audit-'+'-'.join(groups)
+        audit=json.loads((work/(stem+'.json')).read_text())
+        note=(work/(stem+'.operators.md')).read_text() if plan.get('operators') else None
+
+    mode=plan.get('hccl_mode','inherit')
+    require(mode in ('inherit','default','aiv','deterministic'),'Unsupported HCCL mode')
+    out=dict(soc=soc,revision=revision,kind='bench',draft=plan['draft'],hccl_mode=mode,
+             settings=fields(plan,SETTINGS),tp8_w2_k=numbers(audit.get('tp8_w2_k')),
+             profiles={},comparisons={},failed_comparisons=audit['failed_comparisons'])
+    for profile in groups:
+        item=dict(metrics=numbers(audit['profiles'][profile]))
+        for key in ('wo_native_fallback','paged_native_fallback','diagnostics'):
+            if profile in audit.get(key,{}):
+                item[key]=numbers(audit[key][profile])
+        if profile in audit.get('expert_grids',{}):
+            item['grid']=[fields(v,GRID) for v in audit['expert_grids'][profile]]
+        if plan.get('rank_trace'):
+            item['rank_trace']={}
+            for length in plan['lengths']:
+                f=root/profile/'operators'/str(length)/'ranks.json'
+                item['rank_trace'][str(length)]=numbers(json.loads(f.read_text()))
+        out['profiles'][profile]=item
+    for key,x in audit['comparisons'].items():
+        item=numbers({k:v for k,v in x.items() if k!='unstable_profiles'})
+        if 'unstable_profiles' in x:
+            require(set(x['unstable_profiles'])<=set(groups),'Unknown replay group')
+            item['unstable_profiles']=x['unstable_profiles']
+        out['comparisons'][key]=item
+    if note:
+        # Text regenerated by operators.feedback from fixed labels and numbers.
+        out['operator_table']=note
+    out['lowest_observed_step']={}
+    for length in map(str,plan['lengths']):
+        best=min(groups,key=lambda p:out['profiles'][p]['metrics'][length]['mean_ms'])
+        out['lowest_observed_step'][length]=best
+    return out
+
+
+def write(packet,dest,round_id,assessment):
+    require(type(round_id) is int and 0<=round_id<=99999,'Invalid round number')
+    require(assessment in ('observe','retest','rollback','review'),'Unknown assessment')
+    date=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    body=dict(schema=SCHEMA,round=round_id,created_utc=date,assessment=assessment,**packet)
+    data=(json.dumps(body,ensure_ascii=False,allow_nan=False,sort_keys=True,indent=2)+'\n').encode()
+    require(len(data)<16*1024*1024,'Reduce the number of profiles in this packet')
+    digest=hashlib.sha256(data).hexdigest()
+    file=dest/f'dsv41-910-{body["soc"]}-r{round_id}-{body["kind"]}-{date}-{digest[:12]}.json'
+    dest.mkdir(parents=True,exist_ok=True)
+    with os.fdopen(os.open(file,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'wb') as stream:
+        stream.write(data)
+    print(file,len(data),'bytes','sha256',digest)
+    print('Review this file before sharing through your approved channel.')
+    if body.get('failed_comparisons'):
+        print('Numerical checks failed. Do not describe rejected comparisons as validated gains.')
+    return file
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    src=p.add_mutually_exclusive_group(required=True)
+    src.add_argument('--run',type=Path,help='bench8 output directory')
+    src.add_argument('--comm',type=Path,help='comm-check output comm.json')
+    p.add_argument('--soc',choices=('a2','a3'),help='required for communication only')
+    p.add_argument('--profiles',help='comma-separated completed groups to export from a partial run')
+    p.add_argument('--round',type=int,required=True)
+    p.add_argument('--assessment',choices=('observe','retest','rollback','review'),default='observe')
+    p.add_argument('--dest',type=Path,default=Path('runs/feedback'))
+    a=p.parse_args()
+    if a.run:
+        if a.soc:p.error('The benchmark already records the device series')
+        body=benchmark(a.run,a.profiles.split(',') if a.profiles else None)
+    else:
+        if not a.soc or a.profiles:p.error('--comm requires --soc and no --profiles')
+        body=dict(soc=a.soc,kind='comm',passes=communication(a.comm))
+    write(body,a.dest,a.round,a.assessment)
+
+
+if __name__=='__main__':
+    main()
