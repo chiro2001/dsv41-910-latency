@@ -12,6 +12,7 @@ class Flat(S4):
     def __init__(self,stream,variant,policy):
         super().__init__(stream,13,2,144)
         self.down=Tile(stream,variant,policy)
+        self.resident=None
         assert policy in (0,2)
         lib=self.lib=ct.CDLL(str(Path('libflat.so').resolve()))
         for fn in (lib.lx_flat_up_launch,lib.lx_flat_down_launch):
@@ -34,6 +35,7 @@ class Flat(S4):
         if q.shape[0]==15:
             return self.wide(q,tags,w,sc,tile,sched)
         up=q.shape==(6,5120)
+        if up and self.resident is not None:return self.resident(q,tags,w,sc)
         k,n,v,s=(5120,640,13,2) if up else (320,5120,self.down.index,self.down.policy)
         assert up or q.shape==(36,320)
         assert tags.shape==(36,) and tags.dtype==torch.int32

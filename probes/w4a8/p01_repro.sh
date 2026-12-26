@@ -107,6 +107,36 @@ case "${1:-confirm}" in
         python3 extract_timeline.py "$out/slimtrace" | tr -d '\r' > "$out/slimkernels.csv"
         python3 verify_projection.py "$out" converted
         ;;
+    res)
+        bash slotbuild.sh
+        bash narrow_build.sh
+        bash s4build.sh
+        bash w2build.sh
+        bash flatbuild.sh
+        bash qb8build.sh
+        bash splitbuild.sh
+        bash resbuild.sh
+        bash inversebuild.sh
+        python3 resident.py > "$out/resident.log" 2>&1
+        python3 wo_inverse.py > "$out/wo_inverse.log" 2>&1
+        grep '^{' "$out/resident.log" > "$out/resscreen.jsonl"
+        grep '^{' "$out/wo_inverse.log" > "$out/invscreen.jsonl"
+        grep '^resident checked' "$out/resident.log" > "$out/reschecks.txt"
+        grep '^inverse checked' "$out/wo_inverse.log" >> "$out/reschecks.txt"
+        b=s4_13x2+flat0x0+early+qb9+gs0
+        keys=("$b" "$b+res1" "$b+res12" "$b+res13" "$b+res15" "$b+res13+inv11")
+        for seed in 831 2479; do
+            order=()
+            indices=(3 4 2 5 1 0)
+            if [[ $seed == 2479 ]]; then indices=(0 1 5 2 4 3);fi
+            for i in "${indices[@]}"; do order+=("${keys[i]}");done
+            for i in 5 4 3 2 1 0; do order+=("${order[i]}+b");done
+            measure res "resrank$seed" --seed "$seed" --s4-width 144 --modes direct narrow192x2 "${order[@]}" \
+                --check-outputs "${keys[@]}" --profile "$out/restrace$seed"
+            python3 extract_timeline.py "$out/restrace$seed" | tr -d '\r' > "$out/reskernels$seed.csv"
+        done
+        python3 verify_resident.py "$out"
+        ;;
     gs)
         bash slotbuild.sh
         bash narrow_build.sh
@@ -222,5 +252,5 @@ case "${1:-confirm}" in
         done
         python3 verify_ep.py "$out"
         ;;
-    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs or slots' >&2; exit 2 ;;
+    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res or slots' >&2; exit 2 ;;
 esac

@@ -146,8 +146,12 @@ class LocalLayers(mod.Layers):
                 if self.overlap_kv:self.stream.wait_stream(self.side)
                 else:a.publish(y,step)
             hidden=a.attend(query,step)
-            rotated=p.rotary(hidden,rope,inverse=True)
-            att=self.wo[j](rotated) @ a.ob
+            if self.inverse:
+                z=self.inverse(self.wo[j],hidden,rope)
+            else:
+                rotated=p.rotary(hidden,rope,inverse=True)
+                z=self.wo[j](rotated)
+            att=z @ a.ob
             gate=self.gate[j]
             if self.flat:
                 ff,bits,xs=self.flat.gate(self.gs[j],att,r,pre,post,comb)

@@ -17,6 +17,7 @@ def measure(args,stages,stream,inputs,banks,packed):
     downs={}
     flat={}
     qb={}
+    inverse={}
     tail={}
     for name in args.modes:
         if name.startswith('s4_'):
@@ -39,6 +40,13 @@ def measure(args,stages,stream,inputs,banks,packed):
                         op=Tile(stream,tile,order)
                         assert not op.width
                         slots[name].w2=op
+                elif flag.startswith('inv'):
+                    from wo_inverse import Inverse
+                    inverse[name]=Inverse(stream,int(flag[3:]))
+                elif flag.startswith('res'):
+                    from resident import Resident
+                    assert name in flat
+                    flat[name].resident=Resident(stream,int(flag[3:]))
                 elif flag.startswith('gs'):
                     from splitgate import Split
                     assert name in flat
@@ -111,6 +119,7 @@ def measure(args,stages,stream,inputs,banks,packed):
             return torch.ops.lx_a3_stream.gemm(q,tags,w,sc,tile,a if k==5120 else b)
         out=[]
         for stage in stages:
+            stage.inverse=inverse.get(name)
             stage.qb_fused=qb.get(name)
             stage.flat=flat.get(name) if stage.main else None
             stage.early_shared=stage.main and 'early' in name.split('+')
