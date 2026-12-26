@@ -155,7 +155,8 @@ class LocalLayers(mod.Layers):
                 if self.overlap_kv and a.src==a.layer_id:
                     self.side.wait_stream(self.stream)
                     with torch.npu.stream(self.side):
-                        a.publish(buf[1][j],step)
+                        if self.publisher:self.publisher(a,buf[1][j],step)
+                        else:a.publish(buf[1][j],step)
                 _,qi,qs=qkv.run(ab[j],a.q_gamma,a.kv_gamma,*rope[:2],a.swa.view(-1,PAGE,1,512),self.xy,4)
             r,y,post,comb,pre=[v[j] for v in buf]
             if self.qb_fused:
@@ -163,6 +164,7 @@ class LocalLayers(mod.Layers):
             else:query=p.rotary(p.qmm((qi,qs),a.qb).view(t,p.heads,512),rope)
             if a.src==a.layer_id:
                 if self.overlap_kv:self.stream.wait_stream(self.side)
+                elif self.publisher:self.publisher(a,y,step)
                 else:a.publish(y,step)
             hidden=a.attend(query,step)
             if self.inverse:

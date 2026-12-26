@@ -76,16 +76,17 @@ bash probes/w4a8/p01_repro.sh balanced "$PTO_OVERLAY"  # 192 列下，三种 QKV
 
 ### TP8 按 token 分核与低时延回放
 
-在第 1 节准备好公共库。以下四组实验可以单独复跑，每条命令均从编译对应探针开始。使用 CANN 的 PTO-ISA 头文件与仓库中的 S4 扩展，无需加载 PTOAS。Q_B 一组还会使用 vLLM-Ascend 0.35.0rc1 的预处理入口做单层检查。
+在第 1 节准备好公共库。以下实验可以单独复跑，每条命令均从编译对应探针开始。使用 CANN 的 PTO-ISA 头文件与仓库中的 S4 扩展，无需加载 PTOAS。Q_B 一组还会使用 vLLM-Ascend 0.35.0rc1 的预处理入口做单层检查。
 
 ```bash
 bash probes/w4a8/p01_repro.sh qb   # 查询投影、部分旋转与异步下发
 bash probes/w4a8/p01_repro.sh gs   # 拆分 INT4 激活，改变分配的向量核数
 bash probes/w4a8/p01_repro.sh res  # 上投影让 6 个专家复用同一个输入
 bash probes/w4a8/p01_repro.sh td   # 下投影分核、重排、局部同步合并
+bash probes/w4a8/p01_repro.sh cp   # 压缩 KV 写回与副流对照
 ```
 
-`qb`、`gs`、`res` 的主机权重暂存占用约 44.54 GiB，`td` 的 W2 双布局额外占 23.44 GiB。请另留框架、图、输出快照和临时张量的内存。每个布局切换和预热都在计时区间外完成。默认每个候选单独捕获两份图，报告包含种子、所有单次回放与独立采集的核时间线。每次执行会打印独立的 `repro.*` 结果目录。
+`qb`、`gs`、`res` 的主机权重暂存占用约 44.54 GiB，`td` 和 `cp` 的 W2 双布局额外占 23.44 GiB。请另留框架、图、输出快照和临时张量的内存。每个布局切换和预热都在计时区间外完成。默认每个候选单独捕获两份图，报告包含种子、所有单次回放与独立采集的核时间线。每次执行会打印独立的 `repro.*` 结果目录。
 
 ## 3. TP2 裁剪引擎对照
 

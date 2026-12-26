@@ -18,6 +18,7 @@ def measure(args,stages,stream,inputs,banks,packed):
     flat={}
     qb={}
     inverse={}
+    publish={}
     packed_w2=set()
     tail={}
     for name in args.modes:
@@ -52,6 +53,10 @@ def measure(args,stages,stream,inputs,banks,packed):
                     if op.width:
                         assert op.width==args.w2_width
                         packed_w2.add(name)
+                elif flag.startswith('cmp'):
+                    from compressed import Publish
+                    target=stages[0].side if 'kv' in name.split('+') else stream
+                    publish[name]=Publish(target,int(flag[3:]))
                 elif flag.startswith('inv'):
                     from wo_inverse import Inverse
                     inverse[name]=Inverse(stream,int(flag[3:]))
@@ -131,6 +136,7 @@ def measure(args,stages,stream,inputs,banks,packed):
             return torch.ops.lx_a3_stream.gemm(q,tags,w,sc,tile,a if k==5120 else b)
         out=[]
         for stage in stages:
+            stage.publisher=publish.get(name) if stage.main else None
             stage.inverse=inverse.get(name)
             stage.qb_fused=qb.get(name)
             stage.flat=flat.get(name) if stage.main else None
@@ -171,7 +177,8 @@ def measure(args,stages,stream,inputs,banks,packed):
     times={}
     refs={}
     kv_refs={}
-    check_kv=any("kv" in name.split("+") for name in args.modes)
+    ring_refs={}
+    check_kv=bool(publish) or any("kv" in name.split("+") for name in args.modes)
     checks=[0,count//2,count-1]
     def validate(layout,name):
         g,out=graphs[layout,name]
@@ -186,15 +193,21 @@ def measure(args,stages,stream,inputs,banks,packed):
                 assert len(sources)==4
                 targets=[a.long[126//a.ratio:132//a.ratio] for a in sources]
                 for cache in targets:cache.fill_(float('nan'))
+                rings=[a.ring for a in sources if a.ratio==2]
+                for ring in rings:
+                    ring[30:].fill_(float('nan'))
+                    ring[:4].fill_(float('nan'))
             g.replay()
             stream.synchronize()
             if check_kv:
+                ring=torch.cat([z for a in rings for z in (a[30:],a[:4])]).cpu()
+                assert torch.isfinite(ring).all() and torch.equal(ring_refs.setdefault(i,ring),ring),(name,i,'C2 ring')
                 kv=torch.cat(targets).cpu()
                 assert torch.isfinite(kv).all() and torch.equal(kv_refs.setdefault(i,kv),kv),(name,i,'compressed KV')
             rows=[[a.cpu() for a in row] for row in out]
             if fronts:
                 for row in rows:
-                    assert (row[-1]!=-77.).any(-1).all()
+                    assert (row[16]!=-77.).any(-1).all()
             if i not in refs:
                 assert (layout,name)==('nz','direct')
                 refs[i]=rows

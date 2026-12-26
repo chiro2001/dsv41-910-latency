@@ -30,6 +30,34 @@ measure() {
     } >>"$out/${group}checks.txt"
     echo "Completed $name"
 }
+build_tp8() {
+    bash slotbuild.sh
+    bash narrow_build.sh
+    bash s4build.sh
+    bash w2build.sh
+    bash flatbuild.sh
+    bash qb8build.sh
+    bash splitbuild.sh
+    bash resbuild.sh
+    bash tdbuild.sh
+}
+
+# keys, order and tag are supplied by the selected experiment.
+paired_tp8() {
+    local i j seed
+    local -a modes
+    for seed in 831 2479; do
+        modes=()
+        for ((i=0;i<${#indices[@]};i++)); do
+            if [[ $seed == 831 ]]; then j=$i;else j=$((${#indices[@]}-1-i));fi
+            modes+=("${keys[indices[j]]}")
+        done
+        for ((i=${#indices[@]}-1;i>=0;i--)); do modes+=("${modes[i]}+b");done
+        measure "$tag" "${tag}rank$seed" --seed "$seed" --s4-width 144 --w2-width 640 --modes direct narrow192x2 "${modes[@]}" \
+            --check-outputs "${keys[@]}" --profile "$out/${tag}trace$seed"
+        python3 extract_timeline.py "$out/${tag}trace$seed" | tr -d '\r' > "$out/${tag}kernels$seed.csv"
+    done
+}
 python3 prepare.py
 python3 tpbuild.py
 bash tpbuild/a3_stream_build.sh
@@ -107,16 +135,21 @@ case "${1:-confirm}" in
         python3 extract_timeline.py "$out/slimtrace" | tr -d '\r' > "$out/slimkernels.csv"
         python3 verify_projection.py "$out" converted
         ;;
+    cp)
+        build_tp8
+        bash compbuild.sh
+        python3 compressed.py > "$out/compressed.log" 2>&1
+        grep '^{' "$out/compressed.log" > "$out/cpscreen.jsonl"
+        grep '^publish checked' "$out/compressed.log" > "$out/cpchecks.txt"
+        b=s4_13x2+flat0x0+early+qb9+gs0+res12+td16
+        tag=cp
+        keys=("$b" "$b+cmp4" "$b+cmp4+kv" "$b+kv")
+        indices=(1 2 3 0)
+        paired_tp8
+        python3 verify_compressed.py "$out"
+        ;;
     td)
-        bash slotbuild.sh
-        bash narrow_build.sh
-        bash s4build.sh
-        bash w2build.sh
-        bash flatbuild.sh
-        bash qb8build.sh
-        bash splitbuild.sh
-        bash resbuild.sh
-        bash tdbuild.sh
+        build_tp8
         bash tdmixbuild.sh
         python3 token_down.py > "$out/token_down.log" 2>&1
         python3 tdmix.py > "$out/tdmix.log" 2>&1
@@ -283,5 +316,5 @@ case "${1:-confirm}" in
         done
         python3 verify_ep.py "$out"
         ;;
-    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td or slots' >&2; exit 2 ;;
+    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp or slots' >&2; exit 2 ;;
 esac
