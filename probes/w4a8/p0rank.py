@@ -179,14 +179,15 @@ class LocalLayers(mod.Layers):
             att=self.wob(z,self.b_banks[j]) if self.wob else z @ a.ob
             gate=self.gate[j]
             if self.flat:
-                ff,bits,xs=self.flat.gate(self.gs[j],att,r,pre,post,comb)
+                if self.dual:ff,bits,xs,sq,ss=self.dual(self.gs[j],att,r,pre,post,comb)
+                else:ff,bits,xs=self.flat.gate(self.gs[j],att,r,pre,post,comb)
                 r2,x,post2,comb2,pre2,logits=ff
             else:r2,x,post2,comb2,pre2,logits=self.gs[j](att,r,pre,post,comb)
             if self.early_shared:
                 self.side.wait_stream(self.stream)
                 with torch.npu.stream(self.side):
-                    sq,ss=n.npu_dynamic_quant(x)
-                    shared=FastMoE.shared(self.shared[j],sq,ss)
+                    if not self.dual:sq,ss=n.npu_dynamic_quant(x)
+                    shared=self.shared_mm(self.shared[j],sq,ss)
             scores,_,_=n.npu_moe_gating_top_k(logits,k=gate.k,bias=gate.bias,group_select_mode=1,
                         renorm=0,norm_type=2,out_flag=False,routed_scaling_factor=1.5)
             # Keep the live scores but fix the expert workload across variants.
@@ -198,7 +199,7 @@ class LocalLayers(mod.Layers):
                     sh=self.shared[j]
                     if split:
                         su=n.npu_quant_matmul(sq,*sh.s13,output_dtype=torch.int32)
-                    else:shared=FastMoE.shared(sh,sq,ss)
+                    else:shared=self.shared_mm(sh,sq,ss)
             ops=torch.ops.lx_ep_rank if self.cfg.ep>1 else torch.ops.lx_a3_moe
             if self.flat:
                 idx,tags=self.flat.idx,labels.view(-1)

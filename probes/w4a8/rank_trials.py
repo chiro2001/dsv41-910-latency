@@ -8,6 +8,7 @@ def measure(args,stages,stream,inputs,banks,packed):
                  ahead=('direct',320,512,0,0),split=('direct',128,512,2,4),
                  rotate=('direct',320,512,4,4),wide=('direct',320,1024,2,4),
                  interleave=('interleave',320,512,2,4),tail=('tail',320,512,2,4))
+    from moe.fast_moe import FastMoE
     from v320 import Vector
     from epilogue import Restore
     vec={}
@@ -21,6 +22,8 @@ def measure(args,stages,stream,inputs,banks,packed):
     publish={}
     short={}
     wob={}
+    shares={}
+    duals={}
     ends={}
     packed_w2=set()
     tail={}
@@ -56,6 +59,17 @@ def measure(args,stages,stream,inputs,banks,packed):
                     if op.width:
                         assert op.width==args.w2_width
                         packed_w2.add(name)
+                elif flag.startswith('dg'):
+                    from dualgate import Dual
+                    assert 'early' in name.split('+') and name in flat and 'gs0' in name.split('+')
+                    duals[name]=Dual(stream,int(flag[2:]))
+                elif flag.startswith(('sh','dh')):
+                    from share import Share
+                    up,down=map(int,flag[2:].split('x'))
+                    for stage in stages:
+                        if flag.startswith('dh') and stage.main:continue
+                        op=shares[stage.main,name]=Share(stage.side,up,down)
+                        for m in stage.shared:op.prepare(m)
                 elif flag.startswith('rx'):
                     from rollpair import pair
                     assert name not in rolls
@@ -165,6 +179,8 @@ def measure(args,stages,stream,inputs,banks,packed):
             return torch.ops.lx_a3_stream.gemm(q,tags,w,sc,tile,a if k==5120 else b)
         out=[]
         for stage in stages:
+            stage.dual=duals.get(name) if stage.main else None
+            stage.shared_mm=shares.get((stage.main,name),FastMoE.shared)
             stage.wob=wob.get(name)
             stage.short=short.get(name) if stage.main else None
             stage.publisher=publish.get(name) if stage.main else None

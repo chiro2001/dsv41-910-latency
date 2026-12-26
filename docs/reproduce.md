@@ -87,6 +87,8 @@ bash probes/w4a8/p01_repro.sh cp   # 压缩 KV 写回与副流对照
 bash probes/w4a8/p01_repro.sh sa   # 短注意力与按 Top-K 顺序归并
 bash probes/w4a8/p01_repro.sh sr   # 逆旋转融合与严格 FP32 投影
 bash probes/w4a8/p01_repro.sh rx   # Wo_B 和 Q_A/KV 预取与局部同步
+bash probes/w4a8/p01_repro.sh sh   # 双量化门控和共享专家的两次投影
+bash probes/w4a8/p01_repro.sh sx   # 上下投影分开对照，另测仅替换草稿层
 ```
 
 `qb`、`gs`、`res` 的主机权重暂存占用约 44.54 GiB，`td`、`cp`、`sa`、`sr` 和 `rx` 的 W2 双布局额外占 23.44 GiB。请另留框架、图、输出快照和临时张量的内存。每个布局切换和预热都在计时区间外完成。默认每个候选单独捕获两份图，报告包含种子、所有单次回放与独立采集的核时间线。每次执行会打印独立的 `repro.*` 结果目录。

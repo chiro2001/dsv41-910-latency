@@ -135,6 +135,38 @@ case "${1:-confirm}" in
         python3 extract_timeline.py "$out/slimtrace" | tr -d '\r' > "$out/slimkernels.csv"
         python3 verify_projection.py "$out" converted
         ;;
+    sh|sx)
+        build_tp8
+        bash compbuild.sh
+        bash shortbuild.sh
+        bash endbuild.sh
+        bash cp32build.sh
+        bash wobbld.sh
+        bash dualbuild.sh
+        bash sharebuild.sh
+        python3 cporder.py > "$out/cporder.log" 2>&1
+        python3 wborder.py > "$out/wborder.log" 2>&1
+        b=s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5
+        if [[ $1 == sx ]]; then
+            tag=sx
+            keys=("$b" "$b+dg1" "$b+dg4" "$b+dg1+sh1x-1" "$b+dg1+sh7x-1" "$b+dg1+sh11x-1" "$b+dg1+sh-1x1" "$b+dg1+dh3x1" "$b+dh3x1" "$b+dg4+dh3x1")
+            indices=(3 9 7 6 1 8 2 0 4 5)
+            paired_tp8
+            python3 verify_shared.py "$out" sx
+            exit 0
+        fi
+        python3 dualgate.py > "$out/dualgate.log" 2>&1
+        python3 share.py > "$out/share.log" 2>&1
+        grep '^{' "$out/dualgate.log" > "$out/dgscreen.jsonl"
+        grep '^{' "$out/share.log" > "$out/shscreen.jsonl"
+        grep '^dual checked' "$out/dualgate.log" > "$out/shchecks.txt"
+        grep '^shared checked' "$out/share.log" >> "$out/shchecks.txt"
+        tag=sh
+        keys=("$b" "$b+dg1" "$b+sh1x1" "$b+dg1+sh1x1" "$b+dg4+sh1x1" "$b+dg1+sh3x1" "$b+dg1+sh1x3" "$b+dg1+sh7x3" "$b+dg1+sh11x3")
+        indices=(3 7 6 1 4 5 2 8 0)
+        paired_tp8
+        python3 verify_shared.py "$out" sh
+        ;;
     rx)
         build_tp8
         bash compbuild.sh
@@ -381,5 +413,5 @@ case "${1:-confirm}" in
         done
         python3 verify_ep.py "$out"
         ;;
-    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp, sa, sr, rx or slots' >&2; exit 2 ;;
+    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp, sa, sr, rx, sh, sx or slots' >&2; exit 2 ;;
 esac

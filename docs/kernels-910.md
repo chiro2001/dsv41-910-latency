@@ -2,7 +2,7 @@
 
 ## 最新 TP8 单分片实验
 
-40 个主干层各处理 6 个 token，3 个草稿层各处理 5 个 token。下表只列出相对于早期 wr22 的变化。代码在 Ascend C 中融合局部计算，图回放仍会调度多个独立算子。当前[时间线](../probes/w4a8/srkernels831.csv)记录每次回放 738 个设备任务。真实引擎现有插件与单分片探针的覆盖范围见[八卡指南](agent-bench8.md)。
+40 个主干层各处理 6 个 token，3 个草稿层各处理 5 个 token。下表只列出相对于早期 wr22 的变化。代码在 Ascend C 中融合局部计算，图回放仍会调度多个独立算子。当前[时间线](../probes/w4a8/sxkernels831.csv)记录每次回放 698 个设备任务。真实引擎现有插件与单分片探针的覆盖范围见[八卡指南](agent-bench8.md)。
 
 | 入口 | 运行范围 | 继续融合时需保留的条件 |
 |---|---|---|
@@ -10,6 +10,8 @@
 | [lx_wob](tp8-output.md) | 43 层的 BF16 Wo_B | 每组 256 列依照原矩阵乘的顺序累加。仍需 TP8 归约 |
 | [lx_compressed](tp8-compressed.md) | 3 层 C2、1 层 C1，压缩 KV 写回 | C2 的 FP32 配对历史、分数归一化、回退写入顺序。投影是单独的核 |
 | [lx_c2_fp32](tp8-rotation.md) | 3 个 C2 源层使用的 FP32 投影 | 按参考矩阵乘各列组的 K 轴顺序累加，切换设备和库需重新核对 |
+| [lx_dual_gate](tp8-shared.md) | 主干门控同时输出 W8 和 W4 两种激活表示 | 独立计算尺度。主干共享专家投影仍采用原生算子 |
+| [lx_share_up、lx_share_down](tp8-shared.md) | 共享专家 W8A8 对照 | 两次投影同时替换在主干整图变慢，不能用独立微测判断 |
 | [lx_split_gate](tp8-gate.md) | 主干 mHC、门控和 INT4 激活拆分 | 复用归一化输出，并保留逐行尺度的标量除法 |
 | [lx_resident](tp8-resident.md) | 主干 W1，以 [S4](pto-s4.md) 做点积 | 每个 token 的激活驻留 L0A，四个 Cube 分担 576 列 |
 | [lx_flat_act](tp8-flat.md) | 主干 SwiGLU 和重打包 | 36 个槽位保留 Top-K 顺序，直接读取标签 |
