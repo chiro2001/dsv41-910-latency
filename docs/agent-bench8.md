@@ -24,7 +24,7 @@ cat "$OUT/summary.operators.md"
 
 - `--operators` 默认关闭，需要本版或更新的镜像，标签为 `io.dsv41.operators=1`。每组正式计时及可选的 `--diagnose` 结束后，各输入长度另发一个 96 token 请求。仅 rank 0 采集 Level0 NPU 数据。引擎退出后在同一容器中解析，避免守护进程再启动子进程。原始文件保留在对应组的 `operators/<长度>/raw/`，预留足够磁盘空间。
 - `summary.operators.md` 只列固定的组名、指标和数值，便于回传。每组的 `operators/<长度>/summary.json` 留在内网，`by_name` 提供每个算子的平均调用次数、每次耗时和每步累计耗时。脚本核对跨步的 40 层主干和 3 层草稿，按时间和持续时长去掉可识别的 HCCL 重复记录。内核耗时可能重叠，包含空隙的设备周期与正式的未插桩平均 step 也可能有差别。
-- 稳态算子序列恒定时，`position_medians_ms` 按每个位置的设备执行时间取中位数后求和。只有命中已校验的 Q_B 序列且阶段覆盖可验证时，才会给出与 Track F、MIX 对应的近似分组和各阶段的起点间隔。序列无法识别时为 `unsupported`，继续保留算子汇总。表中的缺项不按零处理。
+- 稳态算子序列恒定时，`position_medians_ms` 按每个位置的设备执行时间取中位数后求和。只有命中已校验的原生或 Q_B 序列且阶段覆盖可验证时，才会给出与 Track F、MIX 对应的近似分组和各阶段的起点间隔。序列无法识别时为 `unsupported`，继续保留算子汇总。表中的缺项不按零处理。
 - 每轮反馈写明代码版本、镜像、W2 K、配置、各长度的 mean/P95、实际 TPS、接受长度、折算 TPS、贪心一致性、GSM8K 进度和首次出错原因。附 `summary.operators.md` 及 `summary.json` 内 `diagnostics` 的事件均值即可。正式速度以未插桩数据为准。对外反馈前检查内容，勿发送原始日志、trace、权重、敏感地址或凭据。
 - 单个候选失败时保留失败组和已完成的结果。例 `./bench8.sh report --output "$OUT" --profiles native-ep,fast-qb-ep` 可复核这两组。若只有设备 profiler 不兼容，可去掉 `--operators` 保留 `--diagnose`。正式组运行参数保持一致。
 

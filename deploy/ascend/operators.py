@@ -98,14 +98,15 @@ def summarize(path):
     # Some images and native configurations have different launch boundaries.
     # In this case the aggregate is still usable, but skip the stage mapping.
     data['stage_map'] = 'unsupported'
-    if __debug__ and constant and len([x for x in seq if 'lx_qb8' in x])==43:
+    native=seq.count('HcPre')==seq.count('HcPost')==86 and 'lxr_qkv_norm' not in seq
+    if __debug__ and constant and (native or len([x for x in seq if 'lx_qb8' in x])==43):
         from stages910 import stages, kernel_table
         try:
             mapped = [stages(dt,rec) for dt,rec in cs]
             table = kernel_table(mapped)
         except (AssertionError, IndexError, KeyError, StopIteration, ValueError):
             return data
-        data.update(stage_map='T6K5-QB-v1', positions_us=table['scope_us'],
+        data.update(stage_map='T6K5-native-v1' if native else 'T6K5-QB-v1', positions_us=table['scope_us'],
                     stage_records=table['scope_count'], by_stage=table['kernels'],
                     stage_cycle_ms={k:mean(d['us'][k] for d in mapped)/1000 for k in mapped[0]['us']})
     return data
@@ -173,7 +174,7 @@ def feedback(root, plan, profiles):
                   'profiled_cycle_ms':item['device_cycle_ms']}
             if item['fixed_order']:
                 cols['position_medians_ms']=item['sum_position_medians_ms']
-            if item['stage_map']=='T6K5-QB-v1':
+            if item['stage_map'] in ('T6K5-QB-v1','T6K5-native-v1'):
                 for k in ('track','mix','other'):
                     cols[k+'_position_ms']=item['positions_us'][k]/1000
                 for k in ('mhc','qkv','index_kv','smla','wo','att_reduce','routing','expert_and_shared',

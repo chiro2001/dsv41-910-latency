@@ -38,32 +38,53 @@ def stages(dt, records):
     pre=ids('HcPre')
     post=ids('HcPost')
     front=ids('lxr_qkv_norm')
-    assert len(att)==len(front)==43 and len(pre)==len(post)==4 and att[0]==0
+    native=not front
+    assert len(att)==43 and att[0]==0
+    if native:
+        assert len(pre)==len(post)==86
+        all_pre,all_post=pre,post
+        pre=[pre[i] for i in (1,27,79,85)]
+        post=[post[i] for i in (1,27,79,85)]
+    else:
+        assert len(front)==43 and len(pre)==len(post)==4
     assert len(ids('categorical_sample'))+len(ids('lxr_categorical_sample_1k'))==5
     assert len(ids('hcom_allReduce')) in (88,0)
     # The leading QKV for L0 sits at the very end of this cyclic window.
-    q=[i-2 for i in front]
-    assert all(key(i)=='DynamicQuantV2' and 'lx_qb8' in key(i+3) for i in q)
-    assert q[-1]+4==len(records)
+    if native:
+        q=[i+2 for i in all_pre[1::2]]
+        pattern=['DynamicQuantV2','QuantMatmulWeightNz','RmsNorm','QuantMatmulWeightNz',
+                 'DynamicQuantV2','RmsNorm','QuantMatmulWeightNz','InplacePartialRotaryMul',
+                 'ScatterNdUpdateSk','InplacePartialRotaryMul']
+        width=len(pattern)
+        assert all([key(i+j) for j in range(width)]==pattern for i in q)
+    else:
+        q=[i-2 for i in front]
+        width=4
+        assert all(key(i)=='DynamicQuantV2' and 'lx_qb8' in key(i+3) for i in q)
+    assert q[-1]+width==len(records)
     put('mhc',pre[-1],q[-1])
     put('qkv',q[-1],len(records))
     starts=[2,8,14,20,24,28,32,36]
     for i in range(40):
         a=att[i]
         if i:
-            put('qkv',q[i-1],q[i-1]+4)
-            put('index_kv',q[i-1]+4,a)
+            put('qkv',q[i-1],q[i-1]+width)
+            put('index_kv',q[i-1]+width,a)
         assert key(a+1)=='InplacePartialRotaryMul'
         put('smla',a,a+1)
-        h=next(j for j in range(a,att[i+1]) if key(j)=='lxr_mhc910_fast')
+        h=all_post[2*i] if native else next(j for j in range(a,att[i+1]) if key(j)=='lxr_mhc910_fast')
         r=[j for j in range(a,att[i+1]) if key(j)=='hcom_allReduce']
         if r:
             assert r[0]<h<r[1]
             put('att_reduce',r[0],h)
         put('wo',a+1,r[0] if r else h)
-        put('mhc',h,h+1)
-        assert key(h+1)=='Mm' and key(h+2).startswith('MoeGating')
-        put('routing',h+1,h+3)
+        gate=h+1
+        if native:
+            assert h+1==all_pre[2*i] and key(h+2)=='RmsNorm'
+            gate=h+3
+        put('mhc',h,gate)
+        assert key(gate)=='Mm' and key(gate+1).startswith('MoeGating')
+        put('routing',gate,gate+2)
         if i==39:
             finish=post[2]
         elif i in (0,13):
@@ -71,11 +92,15 @@ def stages(dt, records):
             finish=post[n]
             put('engram_block',finish,pre[n])
             put('mhc',pre[n],q[i])
+        elif native:
+            finish=all_post[2*i+1]
+            assert all_pre[2*i+1]==finish+1+int(key(finish+1)=='Mean')
+            put('mhc',finish,q[i])
         else:
             finish=q[i]-1-int(key(q[i]-1)=='Mean')
             assert key(finish)=='lxr_mhc910_fast'
             put('mhc',finish,q[i])
-        put('expert_and_shared',h+3,r[1] if r else finish)
+        put('expert_and_shared',gate+2,r[1] if r else finish)
         if r:
             put('ffn_reduce',r[1],finish)
     sample,=ids('gather_draft_sampled')

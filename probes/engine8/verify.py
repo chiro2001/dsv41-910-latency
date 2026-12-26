@@ -17,6 +17,7 @@ def read(path, physical, profile, extras=None):
     config=rows.pop(0)
     assert config['kind']=='config' and config['logical']==8 and config['physical']==physical
     assert config['profile']==profile and config['synthetic']==4.661
+    assert config.get('shared_stream',False) is (path.stem=='epshared2')
     assert config['load']=='dummy' and config['engram_cpu'] and config['engram_vocab_size']==8192
     if extras is not None:
         assert config.get('extras','')==extras and not config.get('validate_aux',False)
@@ -90,15 +91,16 @@ def main():
     meta='meta910,engram910,scan910'
     dyn=meta+',dynamic910'
     groups=[
-        (1,'native1','native-ep',[]),
+        (1,'native1','native-ep',[('epaux1',AUX_EP,dyn)]),
         (1,'tpnative1','native',[('tpnz1','fast-qb-wo-nz-draft',''),('tpdyn1','fast-qb-wo-nz-draft',dyn)]),
         (2,'native2','native-ep',[('qb2','fast-qb-ep',''),('qb2trace','fast-qb-ep',''),
                                   ('stream2','fast-qb-stream-ep',''),('wostream2','fast-qb-wo-stream-ep',''),
                                   ('epmeta2','fast-qb-wo-stream-ep',meta),('epdyn2','fast-qb-wo-stream-ep',dyn),
-                                  ('epaux2',AUX_EP,dyn)]),
+                                  ('epaux2',AUX_EP,dyn),('epshared2',AUX_EP,dyn),
+                                  ('native2trace','native-ep','')]),
         (2,'tpnative2','native',[('tpnz2','fast-qb-wo-nz-draft',''),
                                  ('tpmeta2','fast-qb-wo-nz-draft',meta),('tpdyn2','fast-qb-wo-nz-draft',dyn),
-                                 ('tpauxnamed2',AUX_TP,dyn)])]
+                                 ('tpauxnamed2',AUX_TP,dyn),('tpnative2trace','native','')])]
     for n,ref,layout,candidates in groups:
         base,base_ms=read(a.root/(ref+'.jsonl'),n,layout,'')
         for name,profile,extra in candidates:
@@ -106,14 +108,17 @@ def main():
             assert out==base,(ref,name,'different dummy token sequence')
             print(ref,'to',name,'matched',len(out),'mean delta ms',
                   [round(ms[k]-base_ms[k],4) for k in ms])
-    for name in ('qb2trace','stream2','wostream2','tpnz1','tpnz2','tpmeta2','epmeta2','epdyn2','tpdyn1','tpdyn2','epaux2','tpauxnamed2'):
+    for name in ('native2trace','tpnative2trace','qb2trace','stream2','wostream2','tpnz1','tpnz2',
+                 'tpmeta2','epmeta2','epdyn2','tpdyn1','tpdyn2','epaux1','epaux2','tpauxnamed2'):
         path=a.root/(name+'kernels.csv')
         profile=operators.summarize(path)
         assert profile['cycles']==14 and profile['fixed_order']
-        assert profile['stage_map']=='T6K5-QB-v1'
+        assert profile['stage_map']==('T6K5-native-v1' if 'native' in name else 'T6K5-QB-v1')
+        assert len(profile['stage_cycle_ms'])==(17 if name.endswith('1') else 19)
         assert abs(sum(profile['positions_us'].values())/1000-profile['sum_position_medians_ms'])<1e-5
         assert abs(sum(profile['stage_cycle_ms'].values())-profile['device_cycle_ms'])<1e-5
-        assert profile['records_per_cycle']=={'qb2trace':1766,'tpnz1':1411,'tpmeta2':1507,'epmeta2':1507,
+        assert profile['records_per_cycle']=={'native2trace':2466,'tpnative2trace':2337,'epaux1':1327,
+                                              'qb2trace':1766,'tpnz1':1411,'tpmeta2':1507,'epmeta2':1507,
                                               'epdyn2':1424,'tpdyn2':1424,'tpdyn1':1327,'epaux2':1424,'tpauxnamed2':1424}.get(name,1508)
         if 'meta' in name or 'dyn' in name or 'aux' in name:
             calls={row['op']:row['calls_per_step'] for row in profile['by_name']}
