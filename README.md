@@ -9,10 +9,12 @@
 | 实验范围 | 度量结果 | 如何解读 |
 |---|---:|---|
 | [A3 TP2 引擎](docs/engine.md)，128 输入，1280 输出 | **40.103 → 26.568 ms/step** | 同配置减少 33.75%，实测 decode 116.33 → 175.47 token/s。采用 dummy 权重与合成接受判定 |
-| [TP8 单分片](docs/tp8-projection.md)，40 层主干与 3 层草稿 | **13.017 → 11.800 ms** | 上投影只读 576 列，逐层独立 dummy 专家权重，保留归约位置。无跨卡通信及完整采样 |
+| [TP8 单分片](docs/pto-s4.md)，40 层主干与 3 层草稿 | **12.848 → 11.195 ms** | 主干上投影 144 列预排布与 PTO S4 扩展，逐层独立 dummy 专家权重，保留归约位置。无跨卡通信及完整采样 |
 | [TP8 尺寸、两 rank 归约](docs/yuan-fastpath.md) | **16.332 → 12.842 ms** | 主干循环使用 4 组专家权重，86 次两路 HCCL 归约。与上一行的权重复用、路由均不同 |
 
-阶段记录包括 [INT4 权重排布、输出融合与 EP 对照](docs/tp8-fusion.md)、[PTODSL 和原生 Ascend C 混合编译](docs/pto-mix.md) 和 [576 列投影](docs/tp8-projection.md)。同轮 slot12 为 12.134 ms，缩窄上投影平均节省 0.334 ms。两次实验反转候选的捕获顺序，192 列版各捕获两份图，384 次单次回放的 P95 为 11.911 ms。独立的[混合 QKV 复测](docs/pto-mix.md)中，重编 Ascend C 为 11.842 ms，PTODSL 混合版为 11.921 ms，未看到稳定加速。
+最新 [PTO S4 与双 INT4 打包测试](docs/pto-s4.md)中，同轮 192 列基线为 11.632 ms，144 列原生版为 11.219 ms，PTO 版为 11.195 ms。
+
+此前阶段记录包括 [INT4 权重排布、输出融合与 EP 对照](docs/tp8-fusion.md)、[PTODSL 和原生 Ascend C 混合编译](docs/pto-mix.md) 和 [576 列投影](docs/tp8-projection.md)。同轮 slot12 为 12.134 ms，缩窄上投影平均节省 0.334 ms。两次实验反转候选的捕获顺序，192 列版各捕获两份图，384 次单次回放的 P95 为 11.911 ms。独立的[混合 QKV 复测](docs/pto-mix.md)中，重编 Ascend C 为 11.842 ms，PTODSL 混合版为 11.921 ms，未看到稳定加速。
 
 每轮 4.661 token 是 TP2 引擎对照中给定的合成期望。单分片和两 rank 回放不产出 token，不用于换算八卡 TPS。全部引擎请求都用程序生成的输入，测试不涉及线上用户请求。
 

@@ -49,6 +49,10 @@ def compare(a, b, keys):
 def timeline(path, version='wr22'):
     with path.open() as fp:
         rows = [(r['Name'], float(r['Start Time(us)'])) for r in csv.DictReader(fp)]
+    if version=='s4_12x2':
+        assert sum('lx_s4_gemmILj5120ELj640ELj144ELj1280ELj320ELb1ELb0' in name for name,_ in rows)==40*7
+        rows=[(name.replace('lx_s4_gemm','lx_stream_gemm').replace('lx_slots_gemm','lx_stream_gemm')
+              .replace('lx_v576','lx_v320'),t) for name,t in rows]
     if version=='narrow192x2':
         # The 40 target and 3 draft layers have different kernel names.
         for symbol in ('lx_narrow_gemmILj5120ELj640ELj192','lx_v576','lx_slots_gemmILj320'):

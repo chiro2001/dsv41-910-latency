@@ -4,7 +4,7 @@ set -eo pipefail
 umask 077
 ulimit -c 0
 here=$(realpath "$(dirname "$0")")
-if [[ ${1:-} == hybrid || ${1:-} == down || ${1:-} == balanced ]]; then
+if [[ ${1:-} == hybrid || ${1:-} == down || ${1:-} == balanced || ${1:-} == s4 ]]; then
     overlay=$(realpath "${2:?pass a PTOAS 0.86 overlay path}")
     export HYBRID_LIB="$here/../pypto910/libhybrid.so"
     export FRONT_LIB="$here/../pypto910/libfront.so"
@@ -26,7 +26,7 @@ measure() {
     grep '^{' "$out/$name.log" >"$out/$name.jsonl"
     {
         echo "$name"
-        grep -E '^(initial GiB|banks |staged |checked |completed |switch |dispatch checks passed |owner |all outputs |mirrored |converted NZ |conversion checked )' "$out/$name.log"
+        grep -E '^(initial GiB|banks |staged |checked |completed |switch |dispatch checks passed |owner |all outputs |mirrored |converted NZ |conversion checked |S4 staged )' "$out/$name.log"
     } >>"$out/${group}checks.txt"
     echo "Completed $name"
 }
@@ -107,6 +107,30 @@ case "${1:-confirm}" in
         python3 extract_timeline.py "$out/slimtrace" | tr -d '\r' > "$out/slimkernels.csv"
         python3 verify_projection.py "$out" converted
         ;;
+    s4)
+        (
+            cd "$out"
+            export PYTHONPATH="$overlay:$PYTHONPATH" PTOAS_BIN="$overlay/bin/ptoas"
+            export PTODSL_CACHE_DIR="$out/s4build/ptocache"
+            mkdir -p "$PTODSL_CACHE_DIR"
+            for arch in a2 a3; do
+                PTO_TARGET=$arch python3 "$here/../pypto910/s4_probe.py"
+            done | grep '^{' > s4asm.jsonl
+            python3 "$here/../pypto910/run_s4.py" | grep '^{' > s4hw.jsonl
+        )
+        bash slotbuild.sh
+        bash narrow_build.sh
+        bash s4build.sh
+        python3 s4mm.py > "$out/s4smoke.log" 2>&1
+        python3 s4screen.py > "$out/s4screen.log" 2>&1
+        grep '^s4 checked' "$out/s4smoke.log" > "$out/s4checks.txt"
+        grep '^screen checked' "$out/s4screen.log" >> "$out/s4checks.txt"
+        grep '^{' "$out/s4screen.log" > "$out/s4screen.jsonl"
+        measure s4 s4rank831 --seed 831 --s4-width 144 --modes direct narrow192x2 s4_0x2 s4_1x2 s4_1x2+b s4_0x2+b narrow192x2+b s4_12x2 s4_13x2 s4_12x0 s4_13x0 s4_13x0+b s4_12x0+b s4_13x2+b s4_12x2+b --check-outputs narrow192x2 s4_0x2 s4_1x2 s4_12x2 s4_13x2 s4_12x0 s4_13x0
+        measure s4 s4rank2479 --seed 2479 --s4-width 144 --modes direct narrow192x2+b s4_0x2+b s4_1x2+b s4_1x2 s4_0x2 narrow192x2 s4_12x2+b s4_13x2+b s4_12x0+b s4_13x0+b s4_13x0 s4_12x0 s4_13x2 s4_12x2 --check-outputs narrow192x2 s4_0x2 s4_1x2 s4_12x2 s4_13x2 s4_12x0 s4_13x0 --profile "$out/s4trace"
+        python3 extract_timeline.py "$out/s4trace" | tr -d '\r' > "$out/s4kernels.csv"
+        python3 verify_s4.py "$out"
+        ;;
     balanced|down)
         bash slotbuild.sh
         bash narrow_build.sh
@@ -138,5 +162,5 @@ case "${1:-confirm}" in
         done
         python3 verify_ep.py "$out"
         ;;
-    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down or slots' >&2; exit 2 ;;
+    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4 or slots' >&2; exit 2 ;;
 esac

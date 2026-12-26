@@ -23,7 +23,7 @@ from attention.attention910 import PAGE
 
 
 class Banks:
-    def __init__(self,stages,stream):
+    def __init__(self,stages,stream,s4_width=0):
         self.stream=stream
         self.which='nz'
         self.host=[]
@@ -31,6 +31,25 @@ class Banks:
         self.fn=ct.CDLL("libascendcl.so").aclrtMemcpy
         self.fn.argtypes=[ct.c_void_p,ct.c_size_t,ct.c_void_p,ct.c_size_t,ct.c_int]
         self.fn.restype=ct.c_int
+        if s4_width:
+            from s4mm import pack
+            for up,_ in stages[0].routed:
+                w=up[0]
+                assert w.dtype==torch.int32 and w.is_contiguous() and not w.storage_offset()
+                assert w.nbytes==w.untyped_storage().nbytes()
+                compact=pack(w,s4_width)
+                assert compact.nbytes*10==w.nbytes*9
+                stream.synchronize()
+                h1=torch.empty(w.nbytes,dtype=torch.uint8,device='cpu')
+                h2=torch.empty(compact.nbytes,dtype=torch.uint8,device='cpu')
+                self.copy(h1,w,2)
+                self.copy(h2,compact,2)
+                self.host.append({'nz':h1,'s4':h2})
+                self.device.append(w)
+                del compact
+            assert len(self.host)==40
+            print('S4 staged',s4_width,len(self.host),sum(t.numel() for h in self.host for t in h.values()),flush=True)
+            return
         for stage in stages:
             for up,down in stage.routed:
                 for (w,_,_),tile in ((up,320),(down,1024)):
@@ -48,7 +67,7 @@ class Banks:
                     del packed
             print('staged',len(self.host),'weights',flush=True)
     def copy(self,out,inp,direction):
-        assert out.nbytes==inp.nbytes
+        assert out.nbytes==inp.nbytes or (direction==1 and out.nbytes*9==inp.nbytes*10)
         rc=self.fn(out.data_ptr(),out.nbytes,inp.data_ptr(),inp.nbytes,direction)
         if rc:raise RuntimeError(('aclrtMemcpy',rc))
     def switch(self,kind):
@@ -229,7 +248,10 @@ def main(args):
         run(args,stages,stream,inputs)
 
 def run(args,stages,stream,inputs):
-    if args.packed:
+    if args.s4_width:
+        packed=None
+        banks=Banks(stages,stream,args.s4_width)
+    elif args.packed:
         packed=Packed(stream)
         banks=Banks(stages,stream)
     else:
@@ -245,10 +267,14 @@ if __name__=='__main__':
     ap.add_argument('--packed',action='store_true')
     ap.add_argument('--modes',nargs='+',default=['direct','jpace'])
     ap.add_argument('--profile')
+    ap.add_argument('--s4-width',type=int,choices=(0,96,144,192,288),default=0)
     ap.add_argument('--convert',action='store_true',help='check original NZ outputs before mirroring W1')
     ap.add_argument('--check-outputs',nargs='+',default=[])
     ap.add_argument('--ep',type=int,choices=(1,4,8),default=1)
     args=ap.parse_args()
+    if args.s4_width or any(k.startswith('s4_') for k in args.modes):
+        assert not args.convert and not args.packed and args.ep==1
+        assert 'narrow192x2' in args.modes and args.check_outputs
     if args.convert:
         assert args.ep==1 and not args.packed and args.check_outputs
     assert all(k in args.modes for k in args.check_outputs)

@@ -1,0 +1,1 @@
+{"target": "a3", "cases": 20, "m": 16, "n": 192, "k_s4": 512, "k_s8": 256, "s8_checked": 61440, "s4_checked": 61440, "w4a8_checked": 30720, "s8_s4_differences": 61437, "errors": 0}

@@ -15,5 +15,6 @@ python3 probes/w4a8/verify_ep.py
 python3 probes/w4a8/verify_slots.py
 python3 probes/w4a8/verify_hybrid.py
 python3 probes/w4a8/verify_projection.py
+python3 probes/w4a8/verify_s4.py
 (cd probes/w4a8 && python3 verifyfast.py)
 echo "PASS - archived CPU checks"

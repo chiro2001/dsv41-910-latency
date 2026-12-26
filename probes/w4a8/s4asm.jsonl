@@ -1,0 +1,4 @@
+{"target": "a2", "kind": "stock", "ops": ["MMAD.s8", "MMAD.s8"]}
+{"target": "a2", "kind": "extended", "ops": ["MMAD.s4", "MMAD.s4"]}
+{"target": "a3", "kind": "stock", "ops": ["MMAD.s8", "MMAD.s8"]}
+{"target": "a3", "kind": "extended", "ops": ["MMAD.s4", "MMAD.s4"]}

@@ -1,5 +1,7 @@
 # 八卡 TP8 验证计划
 
+后续已在 A3 验证 [PTO 有符号 INT4 扩展和 144 列预排布](pto-s4.md)。该组合在 TP8 单分片回放中为 11.195 ms。
+
 目标为在同一台昇腾 910 A3 服务器上建立 8 个 TP rank，测量 DeepSeek V4.1 Flash W4A8 在 BS=1、DSpark K=5 下的稳态 decode step 和实际输出吞吐。先核对卡、DIE 与 rank 的映射及 HCCL 拓扑，再分配进程。以下均为计划，尚无完整八卡结果。
 
 ## 现有证据

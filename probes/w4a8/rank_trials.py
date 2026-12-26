@@ -17,6 +17,14 @@ def measure(args,stages,stream,inputs,banks,packed):
     downs={}
     tail={}
     for name in args.modes:
+        if name.startswith('s4_'):
+            from s4mm import S4
+            variant,policy=map(int,name[3:].split('+')[0].split('x'))
+            methods[name]=('tail',320,1024,2,4)
+            slots[name]=S4(stream,variant,policy,args.s4_width)
+            if slots[name].width:assert slots[name].width==args.s4_width
+            vec[name]=slots[name].merge
+            tail[name]=Restore(stream,2)
         if name.startswith('narrow'):
             from narrow import Narrow
             for flag in name.split('+')[1:]:
@@ -89,6 +97,12 @@ def measure(args,stages,stream,inputs,banks,packed):
     def reset(layout):
         if banks:banks.switch(layout)
     layouts={'nz':args.modes}
+    if args.s4_width:
+        special=[k for k in args.modes if k.startswith('s4_') and slots[k].width]
+        assert special
+        layouts={'nz':[k for k in args.modes if k not in special],'s4':special}
+    def layout_for(name):
+        return 's4' if name in layouts.get('s4',[]) else 'nz'
     if packed:layouts['packed']=['direct','jpace']
     assert args.modes[0]=='direct'
     graphs={}
@@ -199,10 +213,13 @@ def measure(args,stages,stream,inputs,banks,packed):
         # by captured graphs. Compare all 43 materialized layer outputs.
         for name in args.check_outputs:
             assert methods[name][0]!='jpace'
-        for j in range(count):
-            update(j)
-            for name in ['direct',*args.check_outputs]:
-                g,out=graphs['nz',name]
+        reference=[]
+        for name in ['direct',*args.check_outputs]:
+            layout=layout_for(name)
+            reset(layout)
+            g,out=graphs[layout,name]
+            for j in range(count):
+                update(j)
                 g.replay()
                 values=torch.cat([row[11] for row in out]).cpu()
                 assert values.shape==(40*6+3*5,5120)
@@ -210,16 +227,18 @@ def measure(args,stages,stream,inputs,banks,packed):
                     assert torch.isfinite(values).all()
                     if args.convert:
                         assert torch.equal(reference_nz[j],values),('converted NZ',j,int((reference_nz[j]!=values).sum()))
-                    reference=values
+                    reference.append(values)
                 else:
-                    assert torch.equal(reference,values),(name,j,int((reference!=values).sum()))
+                    assert torch.equal(reference[j],values),(name,j,int((reference[j]!=values).sum()))
         if args.convert:
             print('conversion checked',count,43,count*values.numel(),flush=True)
         print('all outputs',count,43,count*values.numel(),*args.check_outputs,flush=True)
 
     if args.profile:
         import torch_npu.profiler as prof
-        g=graphs['nz',args.modes[-1]][0]
+        layout=layout_for(args.modes[-1])
+        reset(layout)
+        g=graphs[layout,args.modes[-1]][0]
         for _ in range(5):g.replay()
         stream.synchronize()
         with prof.profile(activities=[prof.ProfilerActivity.NPU],on_trace_ready=prof.tensorboard_trace_handler(args.profile),

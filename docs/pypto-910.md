@@ -1,5 +1,7 @@
 # PyPTO 能替代 Yuan 的哪些 CANNBot-DSL 功能
 
+后续已在 A3 验证 [PTO 有符号 INT4 扩展和 144 列预排布](pto-s4.md)。该组合在 TP8 单分片回放中为 11.195 ms。
+
 2026-12-25 核查。**可以先用 Python 验证跨轮预取和 Cube/Vector 协作。** 当前最直接的入口是 PTOAS 自带的 `ptodsl`。CANN PyPTO Tensor 可用于投影、归一化等算子的功能原型。W4A8 路由专家先沿用本项目的 Ascend C。下文只有 CPU 仿真、离线编译与源码核查，没有新的 NPU 时延数据。
 
 2026-12-26 补充。后续已完成 [PTOAS 0.86 在 A3 上的设备验证、混合编译和整图测试](pto-mix.md)。下文保留最初的离线验证过程。
