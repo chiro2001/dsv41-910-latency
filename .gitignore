@@ -37,3 +37,7 @@ probes/w4a8/wo8?.asc
 probes/w4a8/joined.asc
 probes/w4a8/vec320.asc
 probes/w4a8/epbuild/
+probes/pypto910/qcache/
+probes/pypto910/*_mix.asc
+probes/pypto910/*_front.asc
+probes/pypto910/mix_down.asc

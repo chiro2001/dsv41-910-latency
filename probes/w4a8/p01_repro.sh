@@ -4,12 +4,19 @@ set -eo pipefail
 umask 077
 ulimit -c 0
 here=$(realpath "$(dirname "$0")")
+if [[ ${1:-} == hybrid || ${1:-} == down || ${1:-} == balanced ]]; then
+    overlay=$(realpath "${2:?pass a PTOAS 0.86 overlay path}")
+    export HYBRID_LIB="$here/../pypto910/libhybrid.so"
+    export FRONT_LIB="$here/../pypto910/libfront.so"
+    export DOWN_LIB="$here/../pypto910/libmixdown.so"
+fi
 cd "$here/../.."
 source env/base.sh
 source moe/vendor.sh
 export PYTHONPATH=$PWD:${PYTHONPATH:-}
 export ASCEND_RT_VISIBLE_DEVICES=${DIE:-0} OMP_NUM_THREADS=1 TASK_QUEUE_ENABLE=0
 cd "$here"
+python3 -c 'import sys; sys.exit(0 if __debug__ else "Enable Python assertions")'
 out=$(mktemp -d "$here/repro.XXXXXX")
 echo "Output $out"
 measure() {
@@ -19,7 +26,7 @@ measure() {
     grep '^{' "$out/$name.log" >"$out/$name.jsonl"
     {
         echo "$name"
-        grep -E '^(initial GiB|banks |staged |checked |completed |switch |dispatch checks passed |owner |all outputs )' "$out/$name.log"
+        grep -E '^(initial GiB|banks |staged |checked |completed |switch |dispatch checks passed |owner |all outputs |mirrored |converted NZ |conversion checked )' "$out/$name.log"
     } >>"$out/${group}checks.txt"
     echo "Completed $name"
 }
@@ -58,6 +65,68 @@ case "${1:-confirm}" in
         measure slot slots2 --seed 2479 --modes direct slot21 slot12 slot22 slot11 slot02 slot01 slot20 slot10 wr22 jpace wide slot00 slot02_b slot12_b slot22_b --check-outputs wr22 slot02 slot12 slot22 slot00 slot02_b slot12_b slot22_b
         python3 verify_slots.py "$out"
         ;;
+    hybrid)
+        bash slotbuild.sh
+        (
+            cd ../pypto910
+            export PYTHONPATH="$overlay:$PYTHONPATH" PTOAS_BIN="$overlay/bin/ptoas"
+            export PTODSL_CACHE_DIR="$out/rollcache" PTO_TARGET=a3
+            mkdir -p "$PTODSL_CACHE_DIR"
+            cd "$out"
+            python3 "$here/../pypto910/rolling.py" > build_rolling.log
+            python3 "$here/../pypto910/run_rolling.py" "$(tail -1 build_rolling.log)" > rolling_hw.log
+            grep '^{' rolling_hw.log > rolling_hw.jsonl
+            cd "$here/../pypto910"
+            bash hybrid.sh
+            bash front.sh
+        )
+        python3 front_check.py > "$out/frontsmoke.log" 2>&1
+        grep '^front checked' "$out/frontsmoke.log" > "$out/hybridchecks.txt"
+        for seed in 831 2479; do
+            python3 pto_qkv.py "$seed" > "$out/hybrid$seed.log" 2>&1
+            grep '^{' "$out/hybrid$seed.log" > "$out/hybrid$seed.jsonl"
+            grep '^checked' "$out/hybrid$seed.log" >> "$out/hybridchecks.txt"
+        done
+        measure hybrid front831 --seed 831 --modes direct slot12 slot12_asc_early slot12_pto_early slot12_asc_front slot12_pto_front slot12_pto_overlap slot12_pto_serial slot12_pto_front+b slot12_asc_front+b slot12_pto_early+b slot12_asc_early+b slot12_b --check-outputs slot12 slot12_asc_front slot12_pto_front slot12_pto_early
+        measure hybrid front2479 --seed 2479 --modes direct slot12_b slot12_asc_early+b slot12_pto_early+b slot12_asc_front+b slot12_pto_front+b slot12_pto_serial slot12_pto_overlap slot12_pto_front slot12_asc_front slot12_pto_early slot12_asc_early slot12 --check-outputs slot12 slot12_asc_front slot12_pto_front slot12_pto_early
+        python3 verify_hybrid.py "$out"
+        ;;
+    narrow)
+        bash slotbuild.sh
+        bash narrow_build.sh
+        python3 narrow.py > "$out/narrow_check.log" 2>&1
+        grep '^narrow checked' "$out/narrow_check.log" > "$out/narrowchecks.txt"
+        measure narrow narrow831 --seed 831 --modes direct slot12 narrow320x2 narrow192x2 narrow320x0 narrow192x0 narrow320x10 narrow192x10 narrow320x6 narrow192x6 narrow320x14 narrow192x14 narrow320x2+b narrow192x2+b slot12_b --check-outputs slot12 narrow320x2 narrow192x2 narrow320x10 narrow192x10
+        measure narrow narrow2479 --seed 2479 --modes direct slot12_b narrow192x2+b narrow320x2+b narrow192x14 narrow320x14 narrow192x6 narrow320x6 narrow192x10 narrow320x10 narrow192x0 narrow320x0 narrow192x2 narrow320x2 slot12 --check-outputs slot12 narrow320x2 narrow192x2 narrow320x10 narrow192x10
+        python3 verify_projection.py "$out" narrow
+        ;;
+    convert)
+        bash slotbuild.sh
+        bash narrow_build.sh
+        measure converted converted3955 --convert --seed 3955 --modes direct slot12 narrow320x2 narrow192x2 narrow192x2+wait narrow192x2+wait+b slot12_b narrow320x2+b narrow192x2+b --check-outputs slot12 narrow320x2 narrow192x2 narrow192x2+wait --profile "$out/slimtrace"
+        python3 extract_timeline.py "$out/slimtrace" | tr -d '\r' > "$out/slimkernels.csv"
+        python3 verify_projection.py "$out" converted
+        ;;
+    balanced|down)
+        bash slotbuild.sh
+        bash narrow_build.sh
+        (
+            cd ../pypto910
+            export PYTHONPATH="$overlay:$PYTHONPATH" PTOAS_BIN="$overlay/bin/ptoas"
+            bash hybrid.sh
+            if [[ $1 == down ]]; then bash down.sh; fi
+        )
+        if [[ $1 == balanced ]]; then
+            measure balanced balanced3955 --seed 3955 --modes direct narrow192x2 narrow192x2+asc narrow192x2+pto narrow192x2+pto+b narrow192x2+asc+b narrow192x2+b narrow192x2+asc+c narrow192x2+c narrow192x2+pto+c narrow192x2+pto+d narrow192x2+d narrow192x2+asc+d --check-outputs narrow192x2 narrow192x2+asc narrow192x2+pto
+            python3 verify_projection.py "$out" balanced
+            exit 0
+        fi
+        python3 mixdown.py > "$out/downcheck.log" 2>&1
+        grep '^mixdown checked' "$out/downcheck.log" > "$out/downchecks.txt"
+        measure down down831 --seed 831 --modes direct slot12 narrow320x2 narrow320x2+wait narrow320x2+d0 narrow320x2+d1 narrow320x2+d2 narrow320x2+pto narrow320x2+pto+d2 narrow320x2+pto+d2+b narrow320x2+pto+b narrow320x2+d2+b narrow320x2+d1+b narrow320x2+d0+b narrow320x2+wait+b narrow320x2+b slot12_b --check-outputs narrow320x2 narrow320x2+d0 narrow320x2+d1 narrow320x2+d2 narrow320x2+pto+d2
+        measure down down2479 --seed 2479 --modes direct slot12_b narrow320x2+b narrow320x2+wait+b narrow320x2+d0+b narrow320x2+d1+b narrow320x2+d2+b narrow320x2+pto+b narrow320x2+pto+d2+b narrow320x2+pto+d2 narrow320x2+pto narrow320x2+d2 narrow320x2+d1 narrow320x2+d0 narrow320x2+wait narrow320x2 slot12 --check-outputs narrow320x2 narrow320x2+d0 narrow320x2+d1 narrow320x2+d2 narrow320x2+pto+d2
+        python3 verify_projection.py "$out" down
+        ;;
     ep)
         bash epbuild.sh
         modes=(direct t128x256 t192x512 t256x1024 t384x512 t384x1024 i256x512 i384x1024)
@@ -69,5 +138,5 @@ case "${1:-confirm}" in
         done
         python3 verify_ep.py "$out"
         ;;
-    *) echo 'Use confirm, full, ep or slots' >&2; exit 2 ;;
+    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down or slots' >&2; exit 2 ;;
 esac

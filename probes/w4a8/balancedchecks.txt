@@ -1,0 +1,28 @@
+balanced3955
+mirrored 32 up channels into gate padding
+initial GiB 7.667028903961182
+banks 8 GiB 11.300391674041748
+banks 16 GiB 18.56736135482788
+banks 24 GiB 25.83448886871338
+banks 32 GiB 33.10180616378784
+banks 40 GiB 40.368823528289795
+checked nz direct [0, 48, 95]
+checked nz narrow192x2 [0, 48, 95]
+checked nz narrow192x2+asc [0, 48, 95]
+checked nz narrow192x2+pto [0, 48, 95]
+checked nz narrow192x2+pto+b [0, 48, 95]
+checked nz narrow192x2+asc+b [0, 48, 95]
+checked nz narrow192x2+b [0, 48, 95]
+checked nz narrow192x2+asc+c [0, 48, 95]
+checked nz narrow192x2+c [0, 48, 95]
+checked nz narrow192x2+pto+c [0, 48, 95]
+checked nz narrow192x2+pto+d [0, 48, 95]
+checked nz narrow192x2+d [0, 48, 95]
+checked nz narrow192x2+asc+d [0, 48, 95]
+completed 16
+completed 32
+completed 48
+completed 64
+completed 80
+completed 96
+all outputs 96 43 125337600 narrow192x2 narrow192x2+asc narrow192x2+pto

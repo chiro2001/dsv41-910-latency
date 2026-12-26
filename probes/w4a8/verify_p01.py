@@ -46,9 +46,16 @@ def compare(a, b, keys):
               st.median(x), sorted(x)[182], delta.mean())), int((delta > 0).sum()))
 
 
-def timeline(path):
+def timeline(path, version='wr22'):
     with path.open() as fp:
         rows = [(r['Name'], float(r['Start Time(us)'])) for r in csv.DictReader(fp)]
+    if version=='narrow192x2':
+        # The 40 target and 3 draft layers have different kernel names.
+        for symbol in ('lx_narrow_gemmILj5120ELj640ELj192','lx_v576','lx_slots_gemmILj320'):
+            assert sum(symbol in name for name,_ in rows)==40*7
+        rows = [(name.replace('lx_narrow_gemm','lx_stream_gemm')
+                     .replace('lx_slots_gemm','lx_stream_gemm')
+                     .replace('lx_v576','lx_v320'),t) for name,t in rows]
     stages = ('lx_roll','lxr_qkv_norm','lx_wo8c','lxr_ffn_gate','lx_split_dispatch',
               'lx_stream_gemmILj5120','lx_v320','lx_stream_gemmILj320','lx_restore')
     counts = {op:sum(op in name for name, _ in rows) for op in stages}
@@ -77,7 +84,7 @@ def timeline(path):
         assert abs(sum(c.values())-elapsed)<.01
         c['total'] = elapsed
         cycles.append(c)
-    print('wr22 6 intervals, ms', {k:round(st.mean(c[k] for c in cycles)/1000, 4) for k in cycles[0]})
+    print(version,'6 intervals, ms', {k:round(st.mean(c[k] for c in cycles)/1000, 4) for k in cycles[0]})
 
 
 if __name__ == '__main__':

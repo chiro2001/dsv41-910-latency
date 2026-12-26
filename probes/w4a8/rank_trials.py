@@ -12,10 +12,36 @@ def measure(args,stages,stream,inputs,banks,packed):
     from epilogue import Restore
     vec={}
     slots={}
+    fronts={}
+    rolls={}
+    downs={}
     tail={}
     for name in args.modes:
+        if name.startswith('narrow'):
+            from narrow import Narrow
+            for flag in name.split('+')[1:]:
+                if flag in ('d0','d1','d2'):
+                    from mixdown import Down
+                    downs[name]=Down(stream,int(flag[-1]))
+                elif flag in ('asc','pto'):
+                    from pto_qkv import hybrid
+                    rolls[name]=hybrid(flag+'_early')
+                else:
+                    assert flag in ('b','c','d','wait')
+            methods[name]=('tail',320,1024,2,4)
+            slots[name]=Narrow(stream,name.removeprefix('narrow').split('+',1)[0])
+            vec[name]=slots[name].merge
+            tail[name]=Restore(stream,2)
         if name.startswith('slot'):
             from slot_gemm import SlotGemm
+            if '_' in name:
+                suffix=name.split('_',1)[1].split('+',1)[0]
+                if suffix in ('asc_front','pto_front'):
+                    from front import Front
+                    fronts[name]=Front(suffix.split('_')[0])
+                elif suffix!='b':
+                    from pto_qkv import hybrid
+                    rolls[name]=hybrid(suffix)
             methods[name]=('tail',320,1024,2,4)
             slots[name]=SlotGemm(stream,name[4:].split('_',1)[0])
             vec[name]=Vector(stream,2)
@@ -47,6 +73,10 @@ def measure(args,stages,stream,inputs,banks,packed):
             return torch.ops.lx_a3_stream.gemm(q,tags,w,sc,tile,a if k==5120 else b)
         out=[]
         for stage in stages:
+            stage.down=downs.get(name) if stage.main else None
+            stage.wait_down=stage.main and ('wait' in name.split('+') or stage.down is not None)
+            stage.front=fronts.get(name)
+            stage.roll=rolls.get(name)
             stage.finish=tail.get(name)
             stage.merge=vec.get(name,torch.ops.lx_a3_sparse.merge)
             stage.mm=packed if layout=='packed' else slots.get(name,mm)
@@ -69,9 +99,16 @@ def measure(args,stages,stream,inputs,banks,packed):
         g,out=graphs[layout,name]
         for i in checks:
             update(i)
+            if fronts:
+                for stage in stages:
+                    for layer in stage.layers:
+                        layer.swa[126:126+stage.t].fill_(-77.)
             g.replay()
             stream.synchronize()
             rows=[[a.cpu() for a in row] for row in out]
+            if fronts:
+                for row in rows:
+                    assert (row[-1]!=-77.).any(-1).all()
             if i not in refs:
                 assert (layout,name)==('nz','direct')
                 refs[i]=rows
@@ -96,6 +133,29 @@ def measure(args,stages,stream,inputs,banks,packed):
                     if col==11 and methods[name][0]=='jpace' and j not in (39,42):continue
                     assert torch.isfinite(y).all() and torch.equal(x,y),(layout,name,i,j,col,int((x!=y).sum()))
         print('checked',layout,name,checks,flush=True)
+    if args.convert:
+        from narrow import convert_up
+        # Keep the original FFN outputs on the host, then drop the original
+        # capture before replacing the W1 storage it references.
+        execute('nz','direct')
+        stream.synchronize()
+        old=torch.npu.NPUGraph()
+        with torch.npu.graph(old,stream=stream):
+            original_rows=execute('nz','direct')
+        reference_nz=[]
+        for j in range(count):
+            update(j)
+            old.replay()
+            reference_nz.append(torch.cat([row[11] for row in original_rows]).cpu())
+        stream.synchronize()
+        del original_rows,old
+        target=stages[0]
+        assert len(target.routed)==40
+        for i,(up,down) in enumerate(target.routed):
+            target.routed[i]=convert_up(up),down
+            stream.synchronize()
+        del up
+        print('converted NZ W1',len(target.routed),flush=True)
     for layout,modes in layouts.items():
         reset(layout)
         for name in modes:
@@ -148,9 +208,13 @@ def measure(args,stages,stream,inputs,banks,packed):
                 assert values.shape==(40*6+3*5,5120)
                 if name=='direct':
                     assert torch.isfinite(values).all()
+                    if args.convert:
+                        assert torch.equal(reference_nz[j],values),('converted NZ',j,int((reference_nz[j]!=values).sum()))
                     reference=values
                 else:
                     assert torch.equal(reference,values),(name,j,int((reference!=values).sum()))
+        if args.convert:
+            print('conversion checked',count,43,count*values.numel(),flush=True)
         print('all outputs',count,43,count*values.numel(),*args.check_outputs,flush=True)
 
     if args.profile:

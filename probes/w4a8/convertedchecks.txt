@@ -1,0 +1,25 @@
+converted3955
+initial GiB 7.667028903961182
+banks 8 GiB 11.300391674041748
+banks 16 GiB 18.56736135482788
+banks 24 GiB 25.83448886871338
+banks 32 GiB 33.10180616378784
+banks 40 GiB 40.368823528289795
+converted NZ W1 40
+checked nz direct [0, 48, 95]
+checked nz slot12 [0, 48, 95]
+checked nz narrow320x2 [0, 48, 95]
+checked nz narrow192x2 [0, 48, 95]
+checked nz narrow192x2+wait [0, 48, 95]
+checked nz narrow192x2+wait+b [0, 48, 95]
+checked nz slot12_b [0, 48, 95]
+checked nz narrow320x2+b [0, 48, 95]
+checked nz narrow192x2+b [0, 48, 95]
+completed 16
+completed 32
+completed 48
+completed 64
+completed 80
+completed 96
+conversion checked 96 43 125337600
+all outputs 96 43 125337600 slot12 narrow320x2 narrow192x2 narrow192x2+wait

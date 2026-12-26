@@ -1,0 +1,64 @@
+front checked 6 6475920
+front checked 5 6445176
+checked 831 6 0 7 8238960
+checked 831 6 1 7 8238960
+checked 831 5 0 7 6865800
+checked 831 5 1 7 6865800
+checked 2479 6 0 7 8238960
+checked 2479 6 1 7 8238960
+checked 2479 5 0 7 6865800
+checked 2479 5 1 7 6865800
+front831
+initial GiB 7.667028903961182
+banks 8 GiB 11.300391674041748
+banks 16 GiB 18.56736135482788
+banks 24 GiB 25.83448886871338
+banks 32 GiB 33.10180616378784
+banks 40 GiB 40.368823528289795
+checked nz direct [0, 48, 95]
+checked nz slot12 [0, 48, 95]
+checked nz slot12_asc_early [0, 48, 95]
+checked nz slot12_pto_early [0, 48, 95]
+checked nz slot12_asc_front [0, 48, 95]
+checked nz slot12_pto_front [0, 48, 95]
+checked nz slot12_pto_overlap [0, 48, 95]
+checked nz slot12_pto_serial [0, 48, 95]
+checked nz slot12_pto_front+b [0, 48, 95]
+checked nz slot12_asc_front+b [0, 48, 95]
+checked nz slot12_pto_early+b [0, 48, 95]
+checked nz slot12_asc_early+b [0, 48, 95]
+checked nz slot12_b [0, 48, 95]
+completed 16
+completed 32
+completed 48
+completed 64
+completed 80
+completed 96
+all outputs 96 43 125337600 slot12 slot12_asc_front slot12_pto_front slot12_pto_early
+front2479
+initial GiB 7.667028903961182
+banks 8 GiB 11.300391674041748
+banks 16 GiB 18.56736135482788
+banks 24 GiB 25.83448886871338
+banks 32 GiB 33.10180616378784
+banks 40 GiB 40.368823528289795
+checked nz direct [0, 48, 95]
+checked nz slot12_b [0, 48, 95]
+checked nz slot12_asc_early+b [0, 48, 95]
+checked nz slot12_pto_early+b [0, 48, 95]
+checked nz slot12_asc_front+b [0, 48, 95]
+checked nz slot12_pto_front+b [0, 48, 95]
+checked nz slot12_pto_serial [0, 48, 95]
+checked nz slot12_pto_overlap [0, 48, 95]
+checked nz slot12_pto_front [0, 48, 95]
+checked nz slot12_asc_front [0, 48, 95]
+checked nz slot12_pto_early [0, 48, 95]
+checked nz slot12_asc_early [0, 48, 95]
+checked nz slot12 [0, 48, 95]
+completed 16
+completed 32
+completed 48
+completed 64
+completed 80
+completed 96
+all outputs 96 43 125337600 slot12 slot12_asc_front slot12_pto_front slot12_pto_early

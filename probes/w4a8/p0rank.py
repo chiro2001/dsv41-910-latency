@@ -103,14 +103,19 @@ class LocalLayers(mod.Layers):
             if not j:state=tuple(v[j] for v in inp)
             tmp,b,out=keep
             cur=ptr(*state,*(v[j] for v in [*weights,*buf,tmp,q,sx,b,out,ws,ab]))
-            if joined and j>0:
-                cur=ptr(*state,*(v[j] for v in [*weights,*buf,tmp,q,sx,b,out,ws,ab]),routed,idx,scores,shared)
-                join(s,t,1,8 if mode!='join' else 7,cur)
-            else:
-                launch(s,t,1,7,cur)
-            r,y,post,comb,pre=[v[j] for v in buf]
             rope=step.rope[bool(a.ratio)]
-            _,qi,qs=qkv.run(ab[j],a.q_gamma,a.kv_gamma,*rope[:2],a.swa.view(-1,PAGE,1,512),self.xy,4)
+            if self.front:
+                assert not joined
+                qi,qs=self.front(s,t,cur,a.q_gamma,a.kv_gamma,*rope[:2],a.swa,self.xy)
+            else:
+                if joined and j>0:
+                    cur=ptr(*state,*(v[j] for v in [*weights,*buf,tmp,q,sx,b,out,ws,ab]),routed,idx,scores,shared)
+                    join(s,t,1,8 if mode!='join' else 7,cur)
+                else:
+                    fn,policy=self.roll or (launch,7)
+                    fn(s,t,1,policy,cur)
+                _,qi,qs=qkv.run(ab[j],a.q_gamma,a.kv_gamma,*rope[:2],a.swa.view(-1,PAGE,1,512),self.xy,4)
+            r,y,post,comb,pre=[v[j] for v in buf]
             query=p.rotary(p.qmm((qi,qs),a.qb).view(t,p.heads,512),rope)
             if a.src==a.layer_id:a.publish(y,step)
             hidden=a.attend(query,step)
@@ -145,19 +150,25 @@ class LocalLayers(mod.Layers):
             if split:
                 with torch.npu.stream(self.side):
                     shared=n.npu_quant_matmul(smid,*sh.s2,pertoken_scale=sc,output_dtype=torch.bfloat16)
-            raw=mm(bits,tags,*wb[:2],tile[1],4)
-            routed=raw if self.finish and self.finish.mode else op(raw,tags,wb[2],sm,False)[0]
-            if not merged:
-                collapsed=n.npu_moe_token_unpermute(routed,idx.abs(),probs=scores.bfloat16())
-            self.stream.wait_stream(self.side)
-            if joined and j+1<self.count:
-                result=x  # next boundary reads the four pre-combine tensors, x is not read.
+            if self.wait_down:
+                self.stream.wait_stream(self.side)
+            if self.down:
+                assert self.main and not joined and not split
+                routed,result=self.down(bits,tags,wb,sm,idx,labels,scores,shared)
             else:
-                if self.finish:result=self.finish(routed,wb[2],sm,idx,labels,scores,shared)
-                elif merged:result=torch.ops.lx_a3_moe.combine(routed,idx,scores,shared)
-                else:result=collapsed+shared
+                raw=mm(bits,tags,*wb[:2],tile[1],4)
+                routed=raw if self.finish and self.finish.mode else op(raw,tags,wb[2],sm,False)[0]
+                if not merged:
+                    collapsed=n.npu_moe_token_unpermute(routed,idx.abs(),probs=scores.bfloat16())
+                if not self.wait_down:self.stream.wait_stream(self.side)
+                if joined and j+1<self.count:
+                    result=x  # next boundary reads the four pre-combine tensors, x is not read.
+                else:
+                    if self.finish:result=self.finish(routed,wb[2],sm,idx,labels,scores,shared)
+                    elif merged:result=torch.ops.lx_a3_moe.combine(routed,idx,scores,shared)
+                    else:result=collapsed+shared
             state=(result,r2,pre2,post2,comb2)
-            outputs.append((att,r2,x,post2,comb2,pre2,logits,scores,labels,shared,routed,state[0],idx,tags))
+            outputs.append((att,r2,x,post2,comb2,pre2,logits,scores,labels,shared,routed,state[0],idx,tags,qi,qs,a.swa[126:126+t]))
         return outputs
 
 
@@ -174,6 +185,10 @@ def main(args):
     if args.ep == 1:
         mod.tprun.load()
         weights=mod.tprun.weights
+        if not args.convert and any(k.startswith('narrow') for k in args.modes):
+            assert not args.packed
+            from narrow import weights
+            print('mirrored 32 up channels into gate padding',flush=True)
     else:
         assert not args.packed
         weights=ep_rank.setup(args.ep)
@@ -230,9 +245,12 @@ if __name__=='__main__':
     ap.add_argument('--packed',action='store_true')
     ap.add_argument('--modes',nargs='+',default=['direct','jpace'])
     ap.add_argument('--profile')
+    ap.add_argument('--convert',action='store_true',help='check original NZ outputs before mirroring W1')
     ap.add_argument('--check-outputs',nargs='+',default=[])
     ap.add_argument('--ep',type=int,choices=(1,4,8),default=1)
     args=ap.parse_args()
+    if args.convert:
+        assert args.ep==1 and not args.packed and args.check_outputs
     assert all(k in args.modes for k in args.check_outputs)
     assert args.chunk>0 and args.count%args.chunk==0 and 8<=args.count<=256
     main(args)

@@ -19,16 +19,18 @@
 
 [短上下文注意力](../attention/attention910.py)中的 SMLA、Q_B、查询和输出旋转、Wo_B，门控 Top-K 以及共享专家主要使用 CANN、torch_npu 或 vLLM-Ascend 的已有算子。其他实验另有 [Triton 压缩 KV](../attention/triton910.py)、[索引处理](../attention/index_kernels910.py) 和 [HCCL 两 rank 归约](../probes/w4a8/faststack.py)。这些都不计为上表的自研 Ascend C 入口。CPU 可用 `python3 probes/w4a8/verify_p01.py` 复算记录数。
 
+[576 列版本](tp8-projection.md)在主干的三个位置更换了设备入口。W1 使用 [lx_narrow_gemm](../probes/w4a8/narrow_build.py)，激活使用同一脚本生成的 lx_v576，W2 使用 [lx_slots_gemm](../probes/w4a8/slots.py)。草稿保持原有入口。它们仍然用 Ascend C 编写，PTODSL 只在下文的对照实验启用。
+
 ## 从局部融合到设备侧多层循环
 
-1. **先做局部对照。** [join.py](../probes/w4a8/join.py) 已让上一层专家合并和下一层 mHC 复用 UB，但其间缺少真实归约。[EP8 原型](../probes/w4a8/inline.tail)已将打包、两次矩阵乘和两段向量处理置于同一 MIX 的一次启动中。四个全核屏障版本把[路由主干计算](ep8-screen.md)从 4.262 ms 增至 4.649 ms。这一结果来自较早的独立 EP8 算子试验。优先试 TP8 下投影与还原的分块通知，并与当前两次启动的组合逐值、逐图对照。
+1. **先做局部对照。** [join.py](../probes/w4a8/join.py) 已让上一层专家合并和下一层 mHC 复用 UB，但其间缺少真实归约。[EP8 原型](../probes/w4a8/inline.tail)已将打包、两次矩阵乘和两段向量处理置于同一 MIX 的一次启动中。四个全核屏障版本把[路由主干计算](ep8-screen.md)从 4.262 ms 增至 4.649 ms。这一结果来自较早的独立 EP8 算子试验。TP8 下投影与还原也已完成[同一 MIX 入口对照](tp8-projection.md)，一次全核等待并提前预取时仍多 0.186 ms。下一步试分块通知。
 2. **再做跨层预取。** 在 FFN 收尾和归约期间让空闲 Cube 读取下一层 Q_A/KV 权重。现有 INT4 双缓冲按代码占 480 KiB L1，需先释放已消费的缓冲。把 20/40 和 24/48 两种网格统一到一个常驻网格，所有参与方遵守相同的屏障协议。第一版用两层地址表和双缓冲，验证后一层实际使用前一层输出和预取的权重。
 3. **最后扩大覆盖。** 按每层 Wo_B 和 FFN 各一次归约验证真实八 rank 通信。外部 SMLA、Top-K 等先留在融合组之间。要实现 [Yuan Track F](yuan-superkernel-910.md) 式连续多层常驻，需要将组内剩余算子和通信改成可在设备端调用的实现。现有 ACL 图回放仍有上述独立启动。
 
 ## PTODSL 适合做什么
 
-针对本项目，建议用 PTODSL 探索 **W8A8 Q_A/KV 预取和 Vector 收尾**，暂时保留原生 INT4 路径。可从[已有双轮探针](../probes/pypto910/rolling.py)出发，对照 Ascend C 的相同分块、舍入、核数和同步。先验证真实的跨轮数据依赖，再用 43 层图看净收益。
+已在 A3 上用 PTODSL 实现 **W8A8 Q_A/KV 的分段乘加和 W2 的向量还原片段**，保留原生 INT4 路径。[双轮探针](../probes/pypto910/rolling.py)也已通过真机数值检查，尚需用后一层实际消费前一层输出的负载验证跨层流水。
 
-- [PTOAS v0.86](https://github.com/hw-native-sys/PTOAS/releases/tag/v0.86) 与 0.79 对同一组显式调度的 A2/A3 探针生成了[相同的设备反汇编](../probes/pypto910/evidence.txt)。该探针只离线编译，使用 INT8 矩阵乘和 INT32 向量加法。尚无同形状 PTODSL 快于 Ascend C 的设备数据。
-- [A2/A3 TMatmul 类型检查](https://github.com/hw-native-sys/pto-isa/blob/bf766f127740d39efc25588083623cd389013542/include/pto/npu/a2a3/TMatmul.hpp#L99-L113)中的整数输入组合是 INT8×INT8 累加到 INT32。直接重写现有双路有符号 INT4 路径需要新增支持或自行提供设备实现。这个约束适用于该 PTO 模板，A3 的 Ascend C 代码已经在用 INT4。
-- [PTODSL 的混合后端示例](https://github.com/hw-native-sys/PTOAS/blob/v0.86/ptodsl/examples/mixed_backend_kernel_module.py#L11-L46)以 A5 为目标，模块边界传 GM 指针和标量。尚需验证在 A3 上能否把原生 INT4 函数和 DSL 生成代码放入同一入口，并跨阶段复用 L1、UB 与事件。
+- [PTOAS v0.86](https://github.com/hw-native-sys/PTOAS/releases/tag/v0.86) 与 0.79 对同一组显式调度的 A2/A3 探针生成了[相同的设备反汇编](../probes/pypto910/evidence.txt)。后续已在 A3 真机运行 0.86 版本，并完成[混合 QKV 对照](pto-mix.md)。现有数据不足以证明同调度下混合实现更快。
+- [A2/A3 TMatmul 类型检查](https://github.com/hw-native-sys/pto-isa/blob/bf766f127740d39efc25588083623cd389013542/include/pto/npu/a2a3/TMatmul.hpp#L97-L106)中的整数输入组合是 INT8×INT8 累加到 INT32。直接重写现有双路有符号 INT4 路径需要新增支持或自行提供设备实现。这个约束适用于该 PTO 模板，A3 的 Ascend C 代码已经在用 INT4。
+- [PTODSL 的混合后端示例](https://github.com/hw-native-sys/PTOAS/blob/v0.86/ptodsl/examples/mixed_backend_kernel_module.py#L11-L46)以 A5 为目标，模块边界传 GM 指针和标量。本项目在 A3 上通过构建期提取设备函数，把 INT4 与 PTODSL 向量片段放进了同一个 MIX 入口。具体实现见[下投影试验](tp8-projection.md)。

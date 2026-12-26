@@ -60,6 +60,20 @@ bash probes/w4a8/p01_repro.sh slots     # 主干固定槽位与 96 组逐层输�
 
 `full` 和 `slots` 需要约 72.1 GiB 额外的主机内存。测试机有 128 GiB 的主机内存配额。单 DIE 可用显存为 64 GiB。范围和数值检查见[融合记录](tp8-fusion.md)。
 
+### 576 列 INT4 与 PTODSL 混合对照
+
+先完成第 1 节。在仓库根目录运行。前两条命令仅用 Ascend C。后三条使用 [PTOAS 0.86 的隔离安装目录](pypto-910.md)，将 `PTO_OVERLAY` 指向含 `bin/ptoas`、`ptodsl/` 和 `ptoas/` 的目录。使用启用断言的 Python 和确认空闲的 A3 DIE。
+
+```bash
+bash probes/w4a8/p01_repro.sh narrow
+bash probes/w4a8/p01_repro.sh convert  # 先核对原始 NZ 输出，再测转换后布局并采集相对时间线
+bash probes/w4a8/p01_repro.sh hybrid "$PTO_OVERLAY"
+bash probes/w4a8/p01_repro.sh down "$PTO_OVERLAY"
+bash probes/w4a8/p01_repro.sh balanced "$PTO_OVERLAY"  # 192 列下，三种 QKV 各捕获四份图
+```
+
+混合构建从本地生成的 EmitC 文件中提取计算体，依赖 PTOAS 的输出格式及 CANN 头文件。只在上述版本上验证过。使用固定 T6/T5、短上下文和 TP8 尺寸，不能用含远程槽位的 EP 输入。结果归档见[投影](tp8-projection.md)和[混合编译](pto-mix.md)。
+
 ## 3. TP2 裁剪引擎对照
 
 在仓库根目录按 [x0ken0 的 1214 量化版本](https://www.modelscope.cn/models/x0ken0/DeepSeek-V4.1-Flash-1214-w4a8-Ascend) 的原始条款取得配置与分词器。仅将 [清单](../env/1214.sha256) 内的六个文件放入 `conf/1214/`。参考版本标识为 `ddde0ef06c9ecca0bbf94557c0a5fc83894121fe`。不需要下载权重。确认可用逻辑设备 0 和 1。使用新的输出名，防止已有结果被覆盖。
