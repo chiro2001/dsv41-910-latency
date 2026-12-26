@@ -15,7 +15,7 @@ constexpr int Tokens=5, Experts=128, Slots=Tokens*3;
 #define nz8_act nz5_act
 #define nz8_down nz5_down
 #define tokdown nz5_pad
-#define nz8_sum nz5_sum
+#define nz8_sum_fused nz5_sum_fused
 #define LX_NAME "lxr_nz5_"
 #else
 constexpr int Tokens=6, Experts=384, Slots=Tokens*6;
@@ -30,8 +30,8 @@ static_assert(Tokens == 6 && Experts == 384);
 extern "C" void nz8_act(void*,Ptr,Ptr,Ptr,Ptr,Ptr,Ptr);
 extern "C" void nz8_down(void*,Ptr,Ptr,Ptr,Ptr,Ptr,int);
 extern "C" void tokdown(void*,Ptr,Ptr,Ptr,Ptr,Ptr,int);
-extern "C" void nz8_sum(void*,Ptr,Ptr,Ptr,Ptr,Ptr,Ptr);
-#ifdef LX_CORE20
+extern "C" void nz8_sum_fused(void*,Ptr,Ptr,Ptr,Ptr,Ptr,Ptr,Ptr);
+#if defined(LX_CORE20) || defined(LX_SIDE6)
 static_assert(Tokens == 6 && Experts == 384);
 extern "C" void nz_tri(void*,Ptr,Ptr,Ptr,Ptr,Ptr,int);
 extern "C" void tri_down(void*,Ptr,Ptr,Ptr,Ptr,Ptr,int);
@@ -88,7 +88,7 @@ std::tuple<Tensor,Tensor> up(const Tensor& x,const Tensor& ids,const Tensor& w,
     at_npu::native::OpCommand cmd;
     cmd.Name(LX_NAME "up").SetCustomHandler([=](){
         if(!ready) nz8_quant(stream,i,a,z,qmode);
-#if defined(LX_CORE20)
+#if defined(LX_CORE20) || defined(LX_SIDE6)
         nz_tri(stream,a,tags,weight,scales,r,32);
 #elif defined(LX_SHARD_RESIDENT)
         nz_resident(stream,a,tags,weight,scales,r,12);
@@ -128,17 +128,22 @@ Tensor down(const Tensor& mid,const Tensor& ids,const Tensor& w,const Tensor& sc
     return out;
 }
 
-Tensor combine(const Tensor& raw,const Tensor& bias,const Tensor& scales,const Tensor& ids,const Tensor& weights) {
+Tensor combine(const Tensor& raw,const Tensor& bias,const Tensor& scales,const Tensor& ids,const Tensor& weights,
+               const std::optional<Tensor>& shared) {
     auto x=arg(raw,raw,at::kHalf,2*Slots*5120), b=arg(raw,bias,at::kFloat,Experts*5120);
     auto s=arg(raw,scales,at::kFloat,Slots), tags=arg(raw,ids,at::kInt,Slots);
     auto p=arg(raw,weights,at::kFloat,Slots);
+    if(shared) {
+        TORCH_CHECK(shared->dim()==2 && shared->size(0)==Tokens && shared->size(1)==5120);
+    }
+    auto other=shared ? arg(raw,*shared,at::kBFloat16,Tokens*5120) : nullptr;
     auto out=at::empty({Tokens,5120},raw.options().dtype(at::kBFloat16));
     auto y=ptr(out);
     auto stream=c10_npu::getCurrentNPUStream().stream();
     at_npu::native::OpCommand cmd;
     cmd.Name(LX_NAME "combine").SetCustomHandler([=](){
-        nz8_sum(stream,x,b,s,tags,p,y);
-        return 0;
+        nz8_sum_fused(stream,x,b,s,tags,p,y,other);
+        return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
     });
     cmd.Run();
     return out;
@@ -153,7 +158,7 @@ TORCH_LIBRARY(lxr_nz8,m) {
     m.def("quantize(Tensor x, int qmode) -> (Tensor, Tensor)");
     m.impl("quantize",c10::DispatchKey::PrivateUse1,&quantize);
     m.def("down(Tensor mid, Tensor ids, Tensor w, Tensor sc, int mode) -> Tensor");
-    m.def("combine(Tensor raw, Tensor bias, Tensor scales, Tensor ids, Tensor weights) -> Tensor");
+    m.def("combine(Tensor raw, Tensor bias, Tensor scales, Tensor ids, Tensor weights, Tensor? shared=None) -> Tensor");
     m.impl("up",c10::DispatchKey::PrivateUse1,&up);
     m.impl("down",c10::DispatchKey::PrivateUse1,&down);
     m.impl("combine",c10::DispatchKey::PrivateUse1,&combine);

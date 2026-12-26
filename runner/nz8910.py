@@ -20,6 +20,7 @@ _validated = {}
 _seen = set()
 _graphs = set()
 _from_gate=None
+_overlap=False
 _resident_mode=None
 _core_plan=None
 
@@ -65,7 +66,18 @@ def _run(layer, x, ids, p, e, k, record):
     second = record()
     raw = ops.down(mid, ids, layer.w2_weight, layer.w2_weight_scale, dmode)
     third = record()
-    y = ops.combine(raw, layer.w2_scale_bias, sm, ids, p)
+    args=(raw,layer.w2_scale_bias,sm,ids,p)
+    if _overlap and torch.npu.is_current_stream_capturing():
+        import share8
+        branch=share8._overlap
+        y=ops.combine(*args,branch.join(layer,x))
+        branch.combined=y
+    else:
+        y=ops.combine(*args)
+        if _overlap and id(layer) not in _validated:
+            joined=ops.combine(*args,x)
+            if not torch.equal(joined.cpu(),(y+x).cpu()):
+                raise RuntimeError('TP8 combined BF16 result differs')
     return y, first, second, third
 
 
@@ -153,16 +165,22 @@ def install(draft=False):
         if os.getenv('DSV41_REAL_BENCH')!='1' or not draft or os.getenv('LX_TP8_W2_PAD')!='1':
             raise RuntimeError('The resident T6 worker requires the TP8 K320 benchmark and T5')
         probe=True
-    global _core_plan, _resident_mode
+    global _core_plan, _resident_mode, _overlap
+    _overlap=os.getenv('LX_TP_OVERLAP')=='1'
     binding = 'nz8_resident_op.so' if probe else 'nz8_op.so'
     request = os.getenv('LX_KERNEL_CORES')
+    if _overlap and (not draft or request is None or os.getenv('LX_DUAL_MODE')!='4'
+                     or os.getenv('LX_SHARE_ADD')!='1'):
+        raise RuntimeError('TP8 overlap needs the dual quantizer, K320, core plan and fused add')
     if request is not None:
         if not probe or os.getenv('LX_REUSE') != '1':
             raise RuntimeError('The expert grid selection requires the K320 reuse profile')
         from cores910 import device_topology, expert_plan
-        _core_plan = expert_plan(device_topology(torch.npu.current_device()),request)
+        _core_plan = expert_plan(device_topology(torch.npu.current_device()),request,overlap=_overlap)
         if _core_plan['grid'] == 20:
             binding = 'nz8_core20_op.so'
+        elif _overlap:
+            binding = 'nz8_side6_op.so'
         print('LX_KERNEL_CORES', _core_plan, flush=True)
     torch.ops.load_library(str(libs / binding))
     if probe:

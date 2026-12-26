@@ -43,6 +43,7 @@ if [[ $1 == build ]]; then
             if [[ ${11:-0} == 1 ]]; then
                 bash probes/w4a8/core20build.sh
                 bash probes/w4a8/nz8worker.sh core20
+                bash probes/w4a8/nz8worker.sh side6
             fi
         fi
         if [[ ${4:-0} == 1 ]]; then
@@ -69,7 +70,7 @@ if [[ $1 == comm-check ]]; then
 fi
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
 export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
-unset LX_PATCH LX_QB_ROPE LX_WO8 LX_NZ8 LX_NZ5 LX_STREAM_EP LX_TP8_W2_PAD
+unset LX_PATCH LX_QB_ROPE LX_WO8 LX_NZ8 LX_NZ5 LX_STREAM_EP LX_TP8_W2_PAD LX_EP_OVERLAP LX_TP_OVERLAP
 for flag in "$@"; do
     if [[ $flag == --operators && $1 != check ]]; then
         python3 -u deploy/ascend/engine.py "$@"

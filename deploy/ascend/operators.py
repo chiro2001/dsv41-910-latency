@@ -79,49 +79,60 @@ def windows(rows):
 
 def _shared_intervals(cycles):
     """Recognize both streams by their complete dependency chains, not timestamps alone."""
-    main=('MoeGating','lx_ep8_dispatch','lx_ep8_gemmILj5120','lx_ep8_merge',
-          'lx_ep8_gemmILj2304','lx_ep8_sum')
-    side=('DynamicQuantV2','lx_share_up','DequantSwigluQuant','lx_share_down')
+    ep=('MoeGating','lx_ep8_dispatch','lx_ep8_gemmILj5120','lx_ep8_merge',
+        'lx_ep8_gemmILj2304','lx_ep8_sum')
+    target=('MoeGating','lx_nz_tri','lx_nz8_act',('lx_tokdown','lx_tri_down'),'lx_nz8_sum')
+    draft=('MoeGating','lx_nz5_quant','lx_nz5_up','lx_nz5_act','lx_nz5_pad','lx_nz5_sum')
+    w8=('DynamicQuantV2','lx_share_up','DequantSwigluQuant','lx_share_down')
+    # Only the T6 dual gate has already quantized the shared input.
+    limited=('lx_share_limited_up','DequantSwigluQuant','lx_share_limited_down')
+    split=any('lx_dual_gate' in r[1] for r in cycles[0][1]) if cycles else False
+    count=132 if split else 172
     trimmed=[]
     concurrent=[]
     cost=[]
     for dt,rec in cycles:
         gates=[i for i,r in enumerate(rec) if r[1]=='lxr_ffn_gate']
-        if len(gates)!=43:
+        dual=[i for i,r in enumerate(rec) if 'lx_dual_gate' in r[1]]
+        if (len(gates),len(dual))!=((3,40) if split else (43,0)):
             return cycles,{}
         omit=set()
         total=overlap=0.
-        for i in gates:
-            # The fused sum must be the join. No swallowing unknown operations
-            # or hiding a serial shared MLP that comes after the routed sum.
+        layers=[(i,draft if split else ep,w8) for i in gates]+[(i,target,limited) for i in dual]
+        for i,main,side in layers:
+            end=i+len(main)+len(side)
             ordered=[]
             shared=[]
-            if i+10>=len(rec) or 'lx_ep8_sum' not in rec[i+10][1]:
+            if end>=len(rec) or main[-1] not in rec[end][1]:
                 return cycles,{}
-            for j in range(i+1,i+11):
+            for j in range(i+1,end+1):
                 item=rec[j]
-                if len(ordered)<6 and main[len(ordered)] in item[1]:
-                    ordered.append(item)
-                elif len(shared)<4 and side[len(shared)] in item[1]:
-                    omit.add(j)
-                    shared.append(item)
-                else:
+                if len(ordered)<len(main):
+                    key=main[len(ordered)]
+                    if any(k in item[1] for k in (key if isinstance(key,tuple) else (key,))):
+                        ordered.append(item)
+                        continue
+                if len(shared)>=len(side) or side[len(shared)] not in item[1]:
                     return cycles,{}
-            if len(ordered)!=6 or len(shared)!=4:
+                omit.add(j)
+                shared.append(item)
+            if len(ordered)!=len(main) or len(shared)!=len(side):
                 return cycles,{}
             # Profiler starts and durations are independently rounded to 0.01 us.
-            if any(a[0]+a[2]>b[0]+.03 for chain in (ordered,shared+[ordered[-1]])
-                   for a,b in zip(chain,chain[1:])):
-                return cycles,{}
+            for chain in ([rec[i]]+ordered,[rec[i]]+shared+[ordered[-1]]):
+                if any(a[0]+a[2]>b[0]+.03 for a,b in zip(chain,chain[1:])):
+                    return cycles,{}
             total+=sum(x[2] for x in shared)
             overlap+=sum(max(0.,min(a+u,b+v)-max(a,b))
                          for a,_,u in shared for b,_,v in ordered[:-1])
-        if len(omit)!=172:
+        if len(omit)!=count:
             return cycles,{}
         trimmed.append((dt,[r for j,r in enumerate(rec) if j not in omit]))
         concurrent.append(overlap)
         cost.append(total)
-    return trimmed,dict(shared_records_per_cycle=172,shared_side_ms=mean(cost)/1000,
+    if not trimmed:
+        return cycles,{}
+    return trimmed,dict(shared_records_per_cycle=count,shared_side_ms=mean(cost)/1000,
                         shared_concurrent_ms=mean(concurrent)/1000)
 
 
@@ -276,8 +287,8 @@ def feedback(root, plan, profiles):
                         ('nz_w1',r'lx_nz[58]_up|lx_nz_resident|lx_nz_tri'),
                         ('nz_w2',r'lx_tokdown|lx_nz5_pad|lx_tri_down'),
                         ('nz_act',r'lx_nz[58]_act'),
-                        ('shared_up','lx_share_up'),
-                        ('shared_down','lx_share_down'),
+                        ('shared_up',r'lx_share_(limited_)?up'),
+                        ('shared_down',r'lx_share_(limited_)?down'),
                         ('reduce','hcom_allReduce'),
                         ('gather','hcom_allGather'),
                         ('async_hccl_cpu',r'^(allreduce|allgather)AicpuKernel$'),

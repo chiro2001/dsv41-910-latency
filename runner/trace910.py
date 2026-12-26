@@ -98,6 +98,28 @@ def install(worker, diagnostics=True):
     return meta
 
 
+def memory_snapshot(npu):
+    """Sample after the request sync. Allocator peaks span the worker lifetime."""
+    data={}
+    for key,attr in (('allocated','memory_allocated'),('reserved','memory_reserved'),
+                     ('peak_reserved','max_memory_reserved')):
+        fn=getattr(npu,attr,None)
+        if fn is not None:
+            try:
+                data[key]=int(fn())
+            except (RuntimeError,NotImplementedError):
+                pass
+    info=getattr(npu,'mem_get_info',None)
+    if info is not None:
+        try:
+            free,total=map(int,info())
+            if 0<=free<=total and total>0:
+                data.update(free=free,total=total)
+        except (RuntimeError,NotImplementedError):
+            pass
+    return data
+
+
 def fetch(worker, next_diag=False):
     import torch
     r = worker.model_runner
@@ -122,6 +144,7 @@ def fetch(worker, next_diag=False):
     import os
     if os.environ.get('DSV41_REAL_BENCH'):
         out['rank']=int(worker.rank)
+        out['memory']=memory_snapshot(torch.npu)
         out['hooks']={k:sorted(getattr(sys.modules.get(k),'_lx_seen',())) for k in
                       ('kv910','slot910','qkv910')}
         out['hooks']['qb_rope']=sorted(getattr(sys.modules.get('qkv910'),'_qb_seen',()))

@@ -2,7 +2,7 @@
 
 本指南给持有模型和设备权限的内网 Agent。目标是在**单机八个逻辑设备**上测 DeepSeek V4.1 Flash 的真实解码速度，分别报告平均 step、P95、实际输出 TPS、接受长度和固定 4.661 的折算 TPS。入口为仓库根目录下的 [bench8.sh](../bench8.sh)。
 
-首次测试建议用[增量验证](#增量验证)中的 `--suite adaptive`，或先跑 [EP8 按核数选专家排布](#ep8-按核数选专家排布)三组。已经测完 EP8 串行组时，使用[共享专家并行](#ep8-共享专家与路由专家并行)单独验证跨流收益。固定的旧六组只运行到 Q_B。对比两次启动的贪心输出可用[跨轮检查](#跨轮排查贪心漂移)，无需重跑旧镜像。
+已完成 Wo 和分页注意力检查、W2 补到 K=320 的机器，优先跑[纯 TP8 分核对照](#纯-tp8-分核对照)。首次测试建议用[增量验证](#增量验证)中的 `--suite adaptive`，或先跑 [EP8 按核数选专家排布](#ep8-按核数选专家排布)三组。已经测完 EP8 串行组时，使用[共享专家并行](#ep8-共享专家与路由专家并行)单独验证跨流收益。固定的旧六组只运行到 Q_B。对比两次启动的贪心输出可用[跨轮检查](#跨轮排查贪心漂移)，无需重跑旧镜像。
 
 文中 L128 和 L2048 分别指 128 和 2048 个输入 token。两组默认各生成 512 个 token。每次 DSpark 给出 5 个草稿，主干一次验证 6 个位置，step 为稳定期相邻两轮的入口间隔。归一化吞吐为 `4661 / step_ms`，实际吞吐另按首尾输出时间和实际 token 数计算。
 
@@ -284,6 +284,35 @@ args=(--offline --version 0.35 --suite overlap-ep --kernel-cores auto
 2. 在 `summary.operators.md` 核对每轮 `shared_records_per_cycle=172`。辅助流累计时长 `shared_side_ms` 与主流重叠的部分 `shared_concurrent_ms` 都包含排队，不能当作 step 净收益。若采样没有识别出完整依赖，保留原始时间线复核。
 3. 对比 `fast-qb-wo-overlap-ep` 和同一轮的 `fast-qb-wo-core-ep`。如果只测这两个组，可以显式传 `--profiles fast-qb-wo-core-ep,fast-qb-wo-overlap-ep`。触发校验异常时保留原始日志并回到串行组。
 
+### 64 GiB 设备的显存核对
+
+在 `summary.json` 的 `profiles.<组名>.<输入长度>.memory_by_rank` 核对 8 个 rank。旧的 `peak_gib` 仍是框架分配峰值的最大值。新字段 `peak_allocated_gib` 与 `peak_reserved_gib` 记录对应 worker 到该请求结束的累计峰值，后面的长度可能继承先前峰值。`device_total_gib` 和 `min_sampled_device_free_gib` 来自请求完成同步后的设备查询。后者只取该长度各次请求结束时的最小空闲量，无法覆盖请求中间的临时峰值。缺少某个接口时相应字段会省略。不要将预留量与已分配量相加，或者直接用设备容量减框架峰值推断实际余量。
+
+完整配置需确认 Engram 仍在主机，记录上下文上限、KV 配额、W2 补零、通信模式和启动期间内存。按[每个 rank 的权重拆分](https://github.com/chiro2001/dsv41-910-latency/blob/ddfd79e58705a84d5ed9a31c78638794eed7b142/docs/bandwidth-plan.md)估计，仅路由专家含校正项，TP8 K320 与 EP8 分别为 34.635 与 32.646 GiB。
+
+### 纯 TP8 分核对照
+
+已设置 `MODEL_DIR`、`DEVICES`，且本机有 0.35 openEuler 基础镜像时执行。该套件不启用 EP。A2、A3 可自动识别，沿用前文的镜像覆盖方式。新组需要重建，核对镜像标签 `io.dsv41.tp-overlap=1`。不要另开框架的共享专家多流开关。
+
+```bash
+set -euo pipefail
+OUT="runs/overlap-tp-$(git rev-parse --short HEAD)-$(date +%Y%m%d-%H%M%S)"
+args=(--offline --version 0.35 --suite overlap-tp --kernel-cores auto
+      --lengths 128,2048 --tokens 512 --repeat 3 --seed 77 --context 8192
+      --memory 0.90 --diagnose --operators)
+./bench8.sh plan "${args[@]}"
+./bench8.sh all "${args[@]}" --output "$OUT"
+./bench8.sh audit --output "$OUT"
+cat "$OUT/summary.operators.md"
+```
+
+1. 检查 `check/done.json` 和实际组名。K=320 时比较同构建的 `native`、`fast-qb`、`fast-qb-wo-core-dq` 和 `fast-qb-wo-overlap-dq`。K=288 时保留原生宽度，最后两组由 `fast-qb-wo-add` 取代。本轮未测分核，记录这一点即可。卡时有限且已知 K=320 时，可把 `--suite overlap-tp` 换成 `--profiles fast-qb-wo-core-dq,fast-qb-wo-overlap-dq`，此时仅评价分核增量。
+2. 并行组 `done.json` 中应有 `tp_overlap=true`。每个 rank 应有 `hooks.share8.overlap=43`、`add=43`。核对 `summary.json` 中每个 rank 的 `expert_grids`，按 W1、W2、共享上投影、共享下投影顺序，20 块预期为 18、20、2、2，24 块为 18、24、6、5。另查分页和 Wo 回退。
+3. 正常的并行时间线上每轮有 40 次 `lx_nz_tri`、40 次 `lx_share_limited_up` 和 40 次 `lx_share_limited_down`。主干和草稿分别有 40 和 3 次带共享加法的归并。辅助流记录应为 `shared_records_per_cycle=132`。未识别完整顺序时，保留原始轨迹排查。不要把重叠区间再加到 step。
+4. 回传两个长度的 mean、P95、实测 TPS、接受长度、固定 4.661 折算、显存峰值及可用的分段数据。先同布局核对贪心、重放、同种子摘要与接受计数，再评价分核和累计收益。与 EP8 比较时区分各自原生基线，精度抽查仍走原协议。保留 `--suite overlap-ep` 对照。
+
+实现和双分片测量见[专家分核实验](core-grid.md#纯-tp8-分核并行)。
+
 ### TP8 按核数选专家排布
 
 先用本机 0.35 openEuler 基础镜像运行 `wo-check`。下面的命令会重新编译镜像，本地有基础镜像时用 `--offline`。允许使用预先设置的 `SOC=a2` 或 `SOC=a3`，也可自动识别。
@@ -345,6 +374,7 @@ cat "$OUT/summary.operators.md"
 |---|---|
 | `--suite adaptive` | `native-ep,fast-qb-ep,fast-qb-wo-core-ep,native,fast-qb,fast-qb-wo-core-dq`，K=288 时仅末组改为 `fast-qb-wo-add` |
 | `--suite core-ep` | `native-ep,fast-qb-ep,fast-qb-wo-add-ep,fast-qb-wo-core-ep` |
+| `--suite overlap-tp` | `native,fast-qb,fast-qb-wo-core-dq,fast-qb-wo-overlap-dq`，K=288 时采用 `native,fast-qb,fast-qb-wo-add` |
 | `--suite overlap-ep` | `native-ep,fast-qb-ep,fast-qb-wo-core-ep,fast-qb-wo-overlap-ep` |
 | `--suite ep8` | `native-ep,fast-qb-ep,fast-qb-wo-add-ep` |
 | `--suite tp8` | `native,fast-qb,fast-qb-wo-add-dq`，探针确认原生 K=288 时第三组自动改为 `fast-qb-wo-add` |

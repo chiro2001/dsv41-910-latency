@@ -14,7 +14,7 @@ import uuid
 
 from weights import validate
 from report import (PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES, ADD_TP, ADD_DQ, ADD_EP,
-                    REUSE_DQ, CORE_DQ, CORE_EP, OVERLAP_EP, EP_GRIDS, CORE_PROFILES, REUSE_PROFILES,
+                    REUSE_DQ, CORE_DQ, CORE_EP, OVERLAP_EP, OVERLAP_DQ, EP_GRIDS, CORE_PROFILES, REUSE_PROFILES,
                     W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES, DUAL_PROFILES, SPARSE_PROFILES, INVERSE_PROFILES, ADD_PROFILES)
 from board import classify, detect
 
@@ -24,8 +24,10 @@ VERSION='v0.35.0rc1'
 
 def suite_profiles(suite, k=None):
     """Build with dual quantization available, then select by the real W2 probe."""
-    if k not in (None, 288, 320) or suite not in ('ep8','tp8','both','core','core-ep','adaptive','overlap-ep'):
+    if k not in (None, 288, 320) or suite not in ('ep8','tp8','both','core','core-ep','adaptive','overlap-ep','overlap-tp'):
         raise ValueError('Invalid suite or W2 width')
+    if suite=='overlap-tp':
+        return ['native','fast-qb',ADD_TP] if k==288 else ['native','fast-qb',CORE_DQ,OVERLAP_DQ]
     if suite=='overlap-ep':
         return ['native-ep','fast-qb-ep',CORE_EP,OVERLAP_EP]
     if suite=='core-ep':
@@ -265,11 +267,11 @@ def main():
                    help='keep the image setting, unset HCCL_OP_EXPANSION_MODE, or explicitly request AIV')
     select=p.add_mutually_exclusive_group()
     select.add_argument('--profiles',default=None,help='comma-separated '+','.join(PROFILES))
-    select.add_argument('--suite',choices=['ep8','tp8','both','core','core-ep','adaptive','overlap-ep'],
+    select.add_argument('--suite',choices=['ep8','tp8','both','core','core-ep','adaptive','overlap-ep','overlap-tp'],
                         help='same-layout native, fast-qb and latest candidate, with automatic TP8 W2 selection')
     p.add_argument('--output',type=Path)
     p.add_argument('--kernel-cores',choices=['auto','20','24'],default='auto',
-                   help='W1/W2 grid for core-ep and core-dq. Does not change NPU device limits')
+                   help='W1/W2 and shared expert block selection for core and overlap profiles. Keeps NPU device limits')
     p.add_argument('--lengths',default='128,2048')
     p.add_argument('--tokens',type=int,default=512)
     p.add_argument('--repeat',type=int,default=3)
@@ -390,6 +392,8 @@ def main():
         raise ValueError('rebuild the image with the core profile')
     if a.action!='check' and any(k in EP_GRIDS for k in profiles) and labels.get('io.dsv41.ep-grid')!='1':
         raise ValueError('rebuild the image with the EP8 core profile')
+    if a.action!='check' and OVERLAP_DQ in profiles and labels.get('io.dsv41.tp-overlap')!='1':
+        raise ValueError('rebuild the image with TP8 overlap support')
     if a.action!='check' and OVERLAP_EP in profiles and labels.get('io.dsv41.ep-overlap')!='1':
         raise ValueError('rebuild the image with EP8 overlap support')
     if a.operators and labels.get('io.dsv41.operators')!='1':

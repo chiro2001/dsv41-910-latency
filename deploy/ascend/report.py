@@ -32,12 +32,13 @@ REUSE_DQ = 'fast-qb-wo-reuse-dq'
 CORE_DQ = 'fast-qb-wo-core-dq'
 CORE_EP = 'fast-qb-wo-core-ep'
 OVERLAP_EP = 'fast-qb-wo-overlap-ep'
+OVERLAP_DQ = 'fast-qb-wo-overlap-dq'
 EP_GRIDS = (CORE_EP, OVERLAP_EP)
-CORE_PROFILES = (CORE_DQ, *EP_GRIDS)
+CORE_PROFILES = (CORE_DQ, OVERLAP_DQ, *EP_GRIDS)
 REUSE_PROFILES = (REUSE_DQ, *CORE_PROFILES)
 ADD_PROFILES = (ADD_TP, ADD_EP, ADD_DQ, *REUSE_PROFILES)
 INVERSE_PROFILES = (INVERSE_TP, INVERSE_EP, INVERSE_DQ, *ADD_PROFILES)
-DUAL_PROFILES = (DUAL_TP, SPARSE_DQ, INVERSE_DQ, ADD_DQ, REUSE_DQ, CORE_DQ)
+DUAL_PROFILES = (DUAL_TP, SPARSE_DQ, INVERSE_DQ, ADD_DQ, REUSE_DQ, CORE_DQ, OVERLAP_DQ)
 SPARSE_PROFILES = (SPARSE_TP, SPARSE_EP, SPARSE_DQ, *INVERSE_PROFILES)
 PAGED_PROFILES = (PAGED_TP, PAGED_EP, DUAL_TP, *SPARSE_PROFILES)
 SPARSE_CHECKS = 38*6*8*512*4
@@ -47,7 +48,7 @@ WKV_PROFILES = (WKV_TP, WKV_EP, FUSED_WKV_TP, FUSED_WKV_EP, *PAGED_PROFILES)
 W8_PROFILES = (W8_TP, W8_EP, *WKV_PROFILES, FUSED_TP, FUSED_EP)
 AUX_PROFILES = (AUX_TP, AUX_EP, *W8_PROFILES)
 NZ_DRAFT = ('nz-draft', 'fast-qb-wo-nz-draft', AUX_TP, W8_TP, WKV_TP, FUSED_TP, FUSED_WKV_TP,
-            PAGED_TP, DUAL_TP, SPARSE_TP, SPARSE_DQ, INVERSE_TP, INVERSE_DQ, ADD_TP, ADD_DQ, REUSE_DQ, CORE_DQ)
+            PAGED_TP, DUAL_TP, SPARSE_TP, SPARSE_DQ, INVERSE_TP, INVERSE_DQ, ADD_TP, ADD_DQ, REUSE_DQ, CORE_DQ, OVERLAP_DQ)
 NZ_PROFILES = ('nz', 'fast-qb-wo-nz', *NZ_DRAFT)
 STREAM_PROFILES = ('stream-ep', 'fast-qb-stream-ep', 'fast-qb-wo-stream-ep', AUX_EP, W8_EP, WKV_EP,
                    FUSED_EP, FUSED_WKV_EP, PAGED_EP, SPARSE_EP, INVERSE_EP, ADD_EP, *EP_GRIDS)
@@ -124,7 +125,7 @@ def check_inspection(inspection, profile, soc, w2_k=None, hccl_env=None):
                         f'expected {dims} int32')
 
 
-def check_expert_grid(grid,ep=False):
+def check_expert_grid(grid,ep=False,overlap=False):
     request = grid.get('request')
     p, e = grid.get('physical',[]), grid.get('effective',[])
     require(len(p)==len(e)==2 and all(type(x) is int and type(y) is int and 0 < y <= x
@@ -139,6 +140,13 @@ def check_expert_grid(grid,ep=False):
                 'Incorrect EP8 expert grid')
         return None
     expected = (18,32,20,10) if selected==20 else (24,12,24,3)
+    if overlap:
+        expected = (18,32,*expected[2:])
+        side = (2,2) if selected==20 else (6,5)
+    else:
+        side = (None,None)
+    require((grid.get('shared_up_blocks'),grid.get('shared_down_blocks'))==side,
+            'Incorrect shared expert grid')
     require(grid.get('grid')==selected and
             tuple(grid.get(k) for k in ('w1_blocks','w1_mode','w2_blocks','w2_mode'))==expected,
             'Incorrect W1/W2 expert grid')
@@ -245,7 +253,7 @@ def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=F
     grid = item['hooks'].get('expert_grid')
     require((grid is not None)==(profile in CORE_PROFILES),'Missing or unexpected expert grid')
     if profile in REUSE_PROFILES:
-        mode = check_expert_grid(grid,profile in EP_GRIDS) if grid is not None else 12
+        mode = check_expert_grid(grid,profile in EP_GRIDS,profile==OVERLAP_DQ) if grid is not None else 12
         reuse = dict(bias_steps=list(range(5)),c2_rope=[6])
         if profile not in EP_GRIDS:reuse['w1_mode']=mode
         require((boundary or {}).get('piece')==39 and item['hooks'].get('reuse')==reuse,
@@ -287,7 +295,7 @@ def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=F
         require(share is None, f'Unexpected TP8 W8A8 shared MLP on rank {item["rank"]}')
     require((share or {}).get('add')==(43 if profile in ADD_PROFILES else None),
             f'Unexpected shared add on rank {item["rank"]}')
-    require((share or {}).get('overlap')==(43 if profile==OVERLAP_EP else None),
+    require((share or {}).get('overlap')==(43 if profile in (OVERLAP_EP,OVERLAP_DQ) else None),
             f'Unexpected shared overlap on rank {item["rank"]}')
     aux = item['hooks'].get('aux')
     if profile in AUX_PROFILES:
@@ -375,6 +383,27 @@ def measure(record, profile, draft):
     return spans
 
 
+def rank_memory(records):
+    """Keep device samples separate from peak framework allocations."""
+    by_rank={}
+    for record in records:
+        for d in record['details']:
+            by_rank.setdefault(d['rank'],[]).append(d)
+    rows=[]
+    for rank,samples in sorted(by_rank.items()):
+        item=dict(rank=rank,peak_allocated_gib=max(x['peak'] for x in samples)/2**30)
+        for key,field,reduce in (('peak_reserved','peak_reserved_gib',max),
+                                 ('allocated','max_sampled_allocated_gib',max),
+                                 ('reserved','max_sampled_reserved_gib',max),
+                                 ('total','device_total_gib',min),
+                                 ('free','min_sampled_device_free_gib',min)):
+            values=[x.get('memory',{}).get(key) for x in samples]
+            if all(type(v) is int and v>=0 for v in values):
+                item[field]=reduce(values)/2**30
+        rows.append(item)
+    return rows
+
+
 def summarize(records, profile, draft, *, audit=False):
     per_rank = [[] for _ in range(8)]
     requests = []
@@ -398,6 +427,7 @@ def summarize(records, profile, draft, *, audit=False):
     tokens = sum(x['tokens'] for x in records)
     result = dict(samples=len(ms), mean_ms=mean(ms), p50_ms=median(ms), p95_ms=ms[math.ceil(.95 * len(ms)) - 1],
                   rank_means_ms=per_rank_mean, slow_rank=per_rank_mean.index(max(per_rank_mean)),
+                  memory_by_rank=rank_memory(records),
                   peak_gib=max(d['peak'] for x in records for d in x['details']) / (2**30),
                   accepted=accepted, drafts=drafts, mean_tokens_per_step=1 + accepted / drafts,
                   ttft_ms=mean(x['ttft_ms'] for x in records),
@@ -499,6 +529,7 @@ def report(root, requested=None, *, audit=False):
         require(done.get('aux', False) is (profile in AUX_PROFILES), 'Unexpected auxiliary configuration')
         require(done.get('paged', False) is (profile in PAGED_PROFILES), 'Unexpected paged attention')
         require(done.get('shared_add', False) is (profile in ADD_PROFILES), 'Unexpected shared add')
+        require(done.get('tp_overlap',False) is (profile==OVERLAP_DQ), 'Unexpected TP8 shared overlap')
         require(done.get('ep_overlap',False) is (profile==OVERLAP_EP), 'Unexpected shared overlap')
         require(done.get('reuse', False) is (profile in REUSE_PROFILES), 'Unexpected reuse selection')
         request = plan.get('kernel_cores','auto') if profile in CORE_PROFILES else None
@@ -605,7 +636,8 @@ def report(root, requested=None, *, audit=False):
     pairs += [('native', WKV_TP), (W8_TP, WKV_TP), (W8_EP, WKV_EP),
               (AUX_TP, WKV_TP), (AUX_EP, WKV_EP)]
     pairs += [('native', FUSED_TP), ('native', FUSED_WKV_TP)]
-    pairs += [('fast-qb-ep', OVERLAP_EP), (CORE_EP, OVERLAP_EP), (ADD_EP, OVERLAP_EP),
+    pairs += [('native', OVERLAP_DQ), ('fast-qb', OVERLAP_DQ), (CORE_DQ, OVERLAP_DQ),
+              ('fast-qb-ep', OVERLAP_EP), (CORE_EP, OVERLAP_EP), (ADD_EP, OVERLAP_EP),
               ('fast-qb-ep', CORE_EP), (ADD_EP, CORE_EP),
               ('native', CORE_DQ), ('fast-qb', CORE_DQ), (ADD_DQ, CORE_DQ), (REUSE_DQ, CORE_DQ),
               ('native', REUSE_DQ), ('fast-qb', REUSE_DQ), (ADD_DQ, REUSE_DQ),

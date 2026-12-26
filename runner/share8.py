@@ -35,11 +35,17 @@ def _swiglu(self,raw,sx):
         activate_left=True,quant_mode=1,swiglu_mode=1,clamp_limit=self.swiglu_limit)
 
 
-def _forward(self,x,state,verify=False,routed=None):
+def _forward(self,x,state,verify=False,routed=None,hold=None):
     u,d,up,down=state
+    if x.shape[0]==6 and _overlap is not None and _overlap.tp:
+        u,d=_overlap.modes
     a,b=self.layer.gate_up_proj,self.layer.down_proj
     prior=_from_gate(x,'shared') if _from_gate is not None else None
     q,s=n.npu_dynamic_quant(x) if prior is None else prior
+    if hold is not None and prior is not None:
+        # The gate produced these on the parent stream. They must stay live
+        # there until the consumer stream has joined the parent.
+        hold.extend((q,s))
     raw=torch.ops.lxr_share8.up(q,up,u)
     act,scale=_swiglu(self,raw,s)
     out=torch.ops.lxr_share8.down(act,down,b.weight_scale,scale,d,routed)
@@ -48,7 +54,7 @@ def _forward(self,x,state,verify=False,routed=None):
         ra,rs=_swiglu(self,ref,s)
         y=n.npu_quant_matmul(ra,b.weight,b.weight_scale,pertoken_scale=rs,output_dtype=torch.bfloat16)
         if os.getenv('LX_SHARE_ADD')=='1':
-            added=torch.ops.lxr_share8.down(act,down,b.weight_scale,scale,d,x)
+            added=torch.ops.lxr_share8.down(act,down,b.weight_scale,scale,state[1],x)
             if not torch.equal(added.cpu(),(y+x).cpu()) or not torch.isfinite(added).all().item():
                 raise RuntimeError('Shared BF16 add validation failed')
         for name,v,w in [('up',raw,ref),('act',act,ra),('scale',scale,rs),('down',out,y)]:
@@ -76,12 +82,20 @@ def _prepare(self,u,d):
 
 
 class _SharedBranch:
-    """One captured local W8 branch per EP layer. No HCCL on the side stream."""
+    """One captured local W8 branch per MoE layer. No HCCL on the side stream."""
     def __init__(self):
         self.stream=None
         self.pending=None
         self.combined=None
         self.seen=set()
+        self.hold=[]
+        self.tp=os.getenv('LX_TP_OVERLAP')=='1'
+        if self.tp:
+            import nz8910
+            grid=nz8910._core_plan
+            if not grid or not nz8910._overlap:
+                raise RuntimeError('Missing split W4/W8 expert plan')
+            self.modes=(17,5) if grid['grid']==24 else (15,7)
 
     def start(self,runner,payload,submitted):
         shared=runner.ascend_shared_experts
@@ -92,45 +106,48 @@ class _SharedBranch:
             return
         state=_ready[id(shared)]
         if (self.pending is not None or self.combined is not None or submitted is not None
-            or payload.is_gathered or not runner._shared_gate_add_enabled or _from_gate is not None
+            or payload.is_gathered or not runner._shared_gate_add_enabled or self.hold or ((_from_gate is not None)!=self.tp)
             or shared._select_mlp_path().name!='A8_INT_FUSED' or shared.multistream_overlap
             or x.shape[1]!=5120 or not x.is_contiguous() or x.dtype!=torch.bfloat16
             or x.device!=state[2].device):
-            raise RuntimeError('Expected an independent local EP8 shared branch')
+            raise RuntimeError('Expected an independent local MoE shared branch')
         if self.stream is None:
             self.stream=torch.npu.Stream()
         parent=torch.npu.current_stream()
         self.stream.wait_stream(parent)
         with torch.npu.stream(self.stream):
-            value=_forward(shared,x,state)
+            value=_forward(shared,x,state,hold=self.hold)
         # Keep the parent input and branch result alive until the consuming
         # stream has enqueued the sum. A later launch waits on that same stream.
         self.pending=(runner.routed_experts,shared,x,value,parent)
 
     def join(self,layer,x):
         if self.pending is None:
-            raise RuntimeError('Missing EP8 shared branch')
+            raise RuntimeError('Missing MoE shared branch')
         owner,_,original,value,parent=self.pending
         if (owner is not layer or self.combined is not None or original.data_ptr()!=x.data_ptr()
             or original.shape!=x.shape or parent!=torch.npu.current_stream()):
-            raise RuntimeError('Mismatched EP8 branch input, expert or stream')
+            raise RuntimeError('Mismatched MoE branch input, expert or stream')
         parent.wait_stream(self.stream)
         return value
 
     def finish(self,shared,x,result):
         if self.pending is None or self.combined is None:
-            raise RuntimeError('Missing EP8 fused shared output')
+            raise RuntimeError('Missing MoE fused shared output')
         _,expected,original,_,parent=self.pending
         if (shared is not expected or original.data_ptr()!=x.data_ptr()
             or result.data_ptr()!=self.combined.data_ptr() or parent!=torch.npu.current_stream()):
-            raise RuntimeError('EP8 output changed before the shared result was consumed')
+            raise RuntimeError('MoE output changed before the shared result was consumed')
+        if len(self.hold)!=(2 if self.tp and x.size(0)==6 else 0):
+            raise RuntimeError('Missing shared activation or scale')
+        self.hold.clear()
         self.seen.add(id(shared))
         self.pending=self.combined=None
         return result
 
     def coverage(self):
-        if self.pending is not None or self.combined is not None:
-            raise RuntimeError('Unconsumed shared EP8 branch')
+        if self.pending is not None or self.combined is not None or self.hold:
+            raise RuntimeError('Unconsumed shared MoE branch')
         return len(self.seen)
 
 
@@ -160,9 +177,14 @@ def install():
                                   self._fused_output_is_reduced))
             return True
         Runner._shared_gate_add_enabled=property(gate_add)
+    tp_overlap=os.getenv('LX_TP_OVERLAP')=='1'
+    if tp_overlap and (not merge or os.getenv('LX_NZ8')!='1' or os.getenv('LX_DUAL_MODE')!='4'
+                       or (u,d)!=(1,1) or os.getenv('LX_STREAM_EP')=='1'):
+        raise ValueError('TP8 overlap needs the K320 dual quantizer and 32-column W8 up weights')
     if os.getenv('LX_EP_OVERLAP')=='1':
         if not merge or os.getenv('LX_STREAM_EP')!='1' or os.getenv('LX_DUAL_MODE'):
             raise ValueError('Shared overlap requires EP8 local experts and the fused add')
+    if tp_overlap or os.getenv('LX_EP_OVERLAP')=='1':
         _overlap=_SharedBranch()
         prepare=Runner._prepare_router_and_milestones
         def start(self,payload,*args,**kwargs):

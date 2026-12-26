@@ -16,8 +16,8 @@ uint8_t* checked(const at::Tensor &v,const at::Tensor &ref,at::ScalarType dtype,
 at::Tensor up(const at::Tensor& input,const at::Tensor& weight,int64_t mode) {
     const int t=input.size(0);
     TORCH_CHECK((t==5||t==6) && input.dim()==2 && input.size(1)==5120);
-    TORCH_CHECK(mode==1 || mode==3 || mode==7 || mode==11);
-    int width=mode<6?32:mode<10?48:64;
+    TORCH_CHECK(mode==1 || mode==3 || mode==7 || mode==11 || (t==6 && (mode==15 || mode==17)));
+    int width=(mode<6 || mode>=15)?32:mode<10?48:64;
     TORCH_CHECK(weight.dim()==4 && weight.size(0)==576/width && weight.size(1)==160 &&
                 weight.size(2)==width && weight.size(3)==32);
     auto output=at::empty({t,576},input.options().dtype(at::kInt));
@@ -36,7 +36,8 @@ at::Tensor up(const at::Tensor& input,const at::Tensor& weight,int64_t mode) {
 at::Tensor down(const at::Tensor& act,const at::Tensor& weight,const at::Tensor& ws,
                 const at::Tensor& xs,int64_t mode,const std::optional<at::Tensor>& routed) {
     const int t=act.size(0);
-    TORCH_CHECK((t==5||t==6) && act.dim()==2 && act.size(1)==288 && (mode==1||mode==3));
+    TORCH_CHECK((t==5||t==6) && act.dim()==2 && act.size(1)==288 &&
+                (mode==1||mode==3||(t==6 && !routed && (mode==5||mode==7))));
     TORCH_CHECK(weight.dim()==4 && weight.size(0)==20 && weight.size(1)==9 &&
                 weight.size(2)==256 && weight.size(3)==32);
     auto raw=at::empty({t,5120},act.options().dtype(at::kInt));

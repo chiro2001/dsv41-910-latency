@@ -10,7 +10,7 @@ import tempfile
 
 from verify import read, operators
 from verify_t6probe import check_run, records
-from report import CORE_DQ, CORE_EP, OVERLAP_EP
+from report import CORE_DQ, CORE_EP, OVERLAP_EP, OVERLAP_DQ
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / 'core'
@@ -107,13 +107,13 @@ def ep_worker():
     assert not rows
 
 
-def trace(name,n,grid,ep=False,overlap=False):
+def trace(name,n,grid,ep=False,overlap=False,*,data=DATA):
     for suffix in ('','L'):
-        p = DATA/(name+suffix+'kernels.csv')
+        p = data/(name+suffix+'kernels.csv')
         stats = operators.summarize(p)
         assert stats['cycles']>=6 and stats['fixed_order'] and stats['stage_map']=='T6K5-boundary-v1'
         if overlap:
-            assert stats['shared_records_per_cycle']==172
+            assert stats['shared_records_per_cycle']==(172 if ep else 132)
             assert 0<stats['shared_concurrent_ms']<=stats['shared_side_ms']+.001
         else:
             assert 'shared_side_ms' not in stats
@@ -128,7 +128,7 @@ def trace(name,n,grid,ep=False,overlap=False):
             assert calls('lx_ep8_dispatch')==calls('lx_ep8_merge')==calls('lx_ep8_sum')==43
             assert not calls('lx_nz') and not calls('lx_dual_gate')
         else:
-            up = 'lx_nz_tri' if grid==20 else 'lx_nz_resident'
+            up = 'lx_nz_tri' if grid==20 or overlap else 'lx_nz_resident'
             down = 'lx_tri_down' if grid==20 else 'lx_tokdown'
             assert calls(up)==calls(down)==40
             assert calls('lx_nz5_up')==calls('lx_nz5_pad')==3
@@ -138,23 +138,32 @@ def trace(name,n,grid,ep=False,overlap=False):
         assert calls('lx_sparse_gather')==(8 if suffix else 0)
         with p.open() as f:
             raw=list(csv.DictReader(f))
-        for label,blocks in [(up,18 if grid==20 and not ep else grid),(down,grid)]:
+        checks=[(up,18 if up=='lx_nz_tri' else grid),(down,grid)]
+        if overlap and not ep:
+            assert calls('lx_share_limited_up')==calls('lx_share_limited_down')==40
+            assert calls('lx_share_up')==calls('lx_share_down')==3
+            assert calls('lx_nz8_sum')==40 and calls('lx_nz5_sum')==3
+            checks.extend([('lx_share_limited_up',6 if grid==24 else 2),
+                           ('lx_share_limited_down',5 if grid==24 else 2)])
+            print(name+suffix,'shared side/concurrent ms',round(stats['shared_side_ms'],4),
+                  round(stats['shared_concurrent_ms'],4))
+        for label,blocks in checks:
             assert {int(x['Block Num']) for x in raw if label in x['Name']} == {blocks}
         print(name+suffix, 'cycles',stats['cycles'],'device ms',round(stats['device_cycle_ms'],5))
 
 
-def engine(name,n,grid,ep=False,overlap=False):
+def engine(name,n,grid,ep=False,overlap=False,*,data=DATA):
     if ep:
         path=ROOT / f'eprej{n}.jsonl'
         original=(read(path,n,'native-ep','',reject=True)[0],
                   [x['counters'] for x in records(path) if x['kind']=='timing'])
     else:
         original,_ = check_run(ROOT / f'tprej{n}.jsonl',n,native=True)
-    p = DATA/(name+'.jsonl')
+    p = data/(name+'.jsonl')
     rows = records(p)
     assert rows[0]['resident_w1'] is (not ep) and rows[0]['draft_bias']
     assert all(s['bias_steps']==list(range(5)) for s in rows[0]['shards'])
-    profile=OVERLAP_EP if overlap else CORE_EP if ep else CORE_DQ
+    profile=(OVERLAP_EP if ep else OVERLAP_DQ) if overlap else (CORE_EP if ep else CORE_DQ)
     digests,_ = read(p,n,profile,'meta910,engram910,scan910,dynamic910',reject=True)
     counts = [x['counters'] for x in rows if x['kind']=='timing']
     assert len(counts)==6 and len(digests)==7 and (digests,counts)==original
@@ -165,7 +174,7 @@ def engine(name,n,grid,ep=False,overlap=False):
                 assert plan['physical']==plan['effective']==[24,48] and plan['grid']==grid
                 assert plan['request']==('20' if grid==20 else 'auto')
                 assert not hooks['wo8_layers']['rejected']
-    trace(name,n,grid,ep,overlap)
+    trace(name,n,grid,ep,overlap,data=data)
 
 
 if __name__=='__main__':

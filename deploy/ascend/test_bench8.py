@@ -160,6 +160,22 @@ class HostTests(unittest.TestCase):
             trace910.TimingExtension.lx_fetch(worker)
             self.assertIs(worker.model_runner._lx_diag, False)
 
+    def test_rank_memory(self):
+        with patch.object(sys,'path',[str(host.ROOT/'runner'),*sys.path]):
+            import trace910
+        unit=2**30
+        dev=NS(max_memory_reserved=lambda:60*unit,memory_allocated=lambda:51*unit,
+               memory_reserved=lambda:58*unit,mem_get_info=lambda:(3*unit,64*unit))
+        snap=trace910.memory_snapshot(dev)
+        self.assertEqual(trace910.memory_snapshot(NS()),{})
+        rows=report.rank_memory([{'details':[dict(rank=1,peak=50*unit),dict(rank=0,peak=53*unit,memory=snap)]},
+                   {'details':[dict(rank=0,peak=54*unit,memory=dict(snap,free=2*unit)),
+                               dict(rank=1,peak=51*unit)]}])
+        self.assertEqual(rows,[dict(rank=0,peak_allocated_gib=54,peak_reserved_gib=60,
+                                  max_sampled_allocated_gib=51,max_sampled_reserved_gib=58,
+                                  min_sampled_device_free_gib=2,device_total_gib=64),
+                               dict(rank=1,peak_allocated_gib=51)])
+
     def test_archived_target_draft_events(self):
         from diagnostics import _spans
         for name in ('p1bank0', 'matched0', 'matched1'):
@@ -335,7 +351,7 @@ def trace(rank, fast, count, graph):
         hooks['paged910'].update(inverse=43)
     if os.getenv('LX_SHARE_ADD')=='1':
         hooks['share8'].update(add=43)
-    if os.getenv('LX_EP_OVERLAP')=='1':
+    if os.getenv('LX_EP_OVERLAP')=='1' or os.getenv('LX_TP_OVERLAP')=='1':
         hooks['share8'].update(overlap=43)
     if os.getenv('LX_DUAL_MODE')=='4':
         hooks['boundary910']['dual']=dict(mode=4,routed=40,shared=40)
@@ -347,7 +363,8 @@ def trace(rank, fast, count, graph):
         with patch.object(sys,'path',[str(host.ROOT/'runner'),*sys.path]):
             from cores910 import topology, expert_plan, ep_plan
         ep = os.getenv('LX_STREAM_EP')=='1'
-        plan = (ep_plan if ep else expert_plan)(topology(20,40), os.environ['LX_KERNEL_CORES'])
+        args=(topology(20,40),os.environ['LX_KERNEL_CORES'])
+        plan = ep_plan(*args) if ep else expert_plan(*args,overlap=os.getenv('LX_TP_OVERLAP')=='1')
         hooks['expert_grid'] = plan
         if ep:
             hooks['reuse'].pop('w1_mode')
@@ -439,6 +456,7 @@ class FlowTests(unittest.TestCase):
             labels['io.dsv41.core'] = '1'
             labels['io.dsv41.ep-grid'] = '1'
             labels['io.dsv41.ep-overlap'] = '1'
+            labels['io.dsv41.tp-overlap'] = '1'
             labels['io.dsv41.hccl-mode'] = '1'
             return json.dumps([dict(Id='sha256:test', Config=dict(Labels=labels))])
 
@@ -587,6 +605,30 @@ class FlowTests(unittest.TestCase):
         for replacement in [(5,'unknown',2),(5,'lx_share_down',5),(4,'lx_share_down',2)]:
             bad=raw.copy()
             bad[7]=replacement
+            self.assertEqual(main_intervals([(430,raw),(430,bad)]),[(430,raw),(430,bad)])
+
+    def test_tp_shared_intervals(self):
+        from operators import main_intervals
+        target=[(0,'lx_dual_gate',1),(1,'MoeGatingTopKHash',2),
+                (1.5,'lx_share_limited_up',2),(3,'lx_nz_tri',3),
+                (3.5,'DequantSwigluQuant',1),(5,'lx_share_limited_down',2),
+                (6,'lx_nz8_act',1),(7,'lx_tri_down',2),(9,'lx_nz8_sum',1)]
+        draft=[(0,'lxr_ffn_gate',1),(1,'MoeGatingTopKHash',2),
+               (1.5,'DynamicQuantV2',1),(2.5,'lx_share_up',2),
+               (3,'lx_nz5_quant',1),(4,'lx_nz5_up',2),
+               (4.5,'DequantSwigluQuant',.5),(5,'lx_share_down',2),
+               (6,'lx_nz5_act',1),(7,'lx_nz5_pad',2),(9,'lx_nz5_sum',1)]
+        raw=[(t+10*i,name,dt) for i in range(43) for t,name,dt in (target if i<40 else draft)]
+        meta={}
+        result=main_intervals([(430,raw)],meta)
+        self.assertEqual(len(result[0][1]),40*6+3*7)
+        self.assertEqual(meta['shared_records_per_cycle'],132)
+        self.assertAlmostEqual(meta['shared_side_ms'],.2165)
+        self.assertEqual(meta['shared_side_ms'],meta['shared_concurrent_ms'])
+        for idx,value in [(2,(1.5,'lx_share_up',2)),(5,(5,'lx_share_limited_down',5)),
+                          (361,(401,'unknown',2)),(7,(6,'lx_tokdown',2))]:
+            bad=raw.copy()
+            bad[idx]=value
             self.assertEqual(main_intervals([(430,raw),(430,bad)]),[(430,raw),(430,bad)])
 
     def test_diagnose(self):
@@ -901,7 +943,7 @@ class FlowTests(unittest.TestCase):
                       report.ADD_TP:report.INVERSE_TP,report.ADD_DQ:report.INVERSE_DQ,
                       report.ADD_EP:report.INVERSE_EP,report.REUSE_DQ:report.ADD_DQ,
                       report.CORE_DQ:report.REUSE_DQ,report.CORE_EP:report.ADD_EP,
-                      report.OVERLAP_EP:report.CORE_EP}[name]
+                      report.OVERLAP_EP:report.CORE_EP,report.OVERLAP_DQ:report.CORE_DQ}[name]
                 self.assertTrue(result['comparisons'][name+'_vs_'+base]['greedy_match'])
                 for field in ('sparse_c1','sparse_c2','sparse_checked'):
                     bad=deepcopy(req)
@@ -1022,6 +1064,35 @@ class FlowTests(unittest.TestCase):
             self.assertEqual([r['grid'] for r in result['expert_grids'][profile]], [24]*8)
         self.assertEqual(host.suite_profiles('adaptive',288),
                          ['native-ep','fast-qb-ep',report.CORE_EP,'native','fast-qb',report.ADD_TP])
+
+    def test_overlap_tp(self):
+        self.launch('--suite','overlap-tp',w2_k=320)
+        result=json.loads((self.root/'summary.json').read_text())
+        name=report.OVERLAP_DQ
+        self.assertTrue(result['comparisons'][name]['greedy_match'])
+        for base in ('fast-qb',report.CORE_DQ):
+            self.assertTrue(result['comparisons'][name+'_vs_'+base]['greedy_match'])
+        for row in result['expert_grids'][name]:
+            self.assertEqual((row['w1_blocks'],row['w2_blocks'],row['shared_up_blocks'],
+                              row['shared_down_blocks']),(18,20,2,2))
+        self.assertTrue(json.loads((self.root/name/'done.json').read_text())['tp_overlap'])
+        req=json.loads((self.root/name/'requests.jsonl').read_text().splitlines()[0])
+        for key in ('w1_blocks','shared_up_blocks','shared_down_blocks'):
+            bad=deepcopy(req)
+            bad['details'][4]['hooks']['expert_grid'][key]=6
+            with self.assertRaisesRegex(ValueError,'expert grid'):
+                report.measure(bad,name,'graph')
+        req['details'][4]['hooks']['share8']['overlap']=42
+        with self.assertRaisesRegex(ValueError,'shared overlap'):
+            report.measure(req,name,'graph')
+        self.assertEqual(host.suite_profiles('overlap-tp',288),['native','fast-qb',report.ADD_TP])
+
+    def test_overlap_tp24(self):
+        self.launch('--profiles',report.OVERLAP_DQ,'--kernel-cores','24',w2_k=320)
+        result=json.loads((self.root/'summary.json').read_text())
+        for row in result['expert_grids'][report.OVERLAP_DQ]:
+            self.assertEqual((row['w1_blocks'],row['w2_blocks'],row['shared_up_blocks'],
+                              row['shared_down_blocks']),(18,24,6,5))
 
     def test_overlap_ep(self):
         self.launch('--suite','overlap-ep')

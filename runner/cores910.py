@@ -22,7 +22,7 @@ def device_topology(index):
     return topology(props.cube_core_num, props.vector_core_num, get_limit(index) if get_limit else None)
 
 
-def expert_plan(resources, request='auto'):
+def expert_plan(resources, request='auto', *, overlap=False):
     """Choose only the T6 W1 and K320 W2 grid. Never change CANN limits."""
     if request not in ('auto','20','24'):
         raise ValueError('Expected auto, 20 or 24 for the expert grid')
@@ -31,6 +31,10 @@ def expert_plan(resources, request='auto'):
         kernels = dict(w1_blocks=18, w1_mode=32, w2_blocks=20, w2_mode=10)
     else:
         kernels = dict(w1_blocks=24, w1_mode=12, w2_blocks=24, w2_mode=3)
+    if overlap:
+        kernels.update(w1_blocks=18, w1_mode=32,
+                       shared_up_blocks=6 if grid==24 else 2,
+                       shared_down_blocks=5 if grid==24 else 2)
     return {**resources, 'request':request, 'grid':grid, **kernels}
 
 

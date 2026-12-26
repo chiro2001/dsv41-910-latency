@@ -115,20 +115,31 @@ def down():
 
 
 def routed():
-    # The worker leaves shared expert addition and reduction in the engine.
-    s=(here/'flatend.asc').read_text()
-    s=s.replace('lx_flat_end','lx_nz8_sum').replace('    DataCopy(sh,gm<B>(shared)[t*H+off],D);','')
-    s=s.replace('    Cast(add,sh,RoundMode::CAST_NONE,D);','')
+    # Preserve the individual BF16 rounding points before adding the shared result.
+    s=(here/'flatend.asc').read_text().split('#define CALL')[0]
+    s=s.replace('lx_flat_end','lx_nz8_sum').replace('bool Scalar>', 'bool Scalar,bool Merge>')
+    s=s.replace('    DataCopy(sh,','    if constexpr(Merge) DataCopy(sh,')
+    s=s.replace('    Cast(add,sh,','    if constexpr(Merge) Cast(add,sh,')
     start=s.index('    Cast(sum,values,RoundMode::CAST_NONE,D);')
     stop=s.index('    fence<HardEvent::V_MTE3>();',start)
-    s=s[:start]+s[stop:]
-    s=s[:s.index('#define CALL')]+'''
+    block=''.join('    '+line for line in s[start:stop].splitlines(keepends=True))
+    s=s[:start]+'    if constexpr(Merge) {\n'+block+'    }\n'+s[stop:]
+    assert s.count('if constexpr(Merge)')==3
+    s+='''
+extern "C" void nz8_sum_fused(void* stream,uint8_t* raw,uint8_t* bias,uint8_t* sm,
+                         uint8_t* ids,uint8_t* weights,uint8_t* result,uint8_t* shared) {
+    if(shared) {
+        lx_nz8_sum<4,true,true,true><<<24,nullptr,stream>>>(raw,bias,sm,ids,weights,shared,result,0);
+    } else {
+        lx_nz8_sum<4,true,true,false><<<24,nullptr,stream>>>(raw,bias,sm,ids,weights,nullptr,result,0);
+    }
+}
+// Keep the original routed-only C entry point for existing callers.
 extern "C" void nz8_sum(void* stream,uint8_t* raw,uint8_t* bias,uint8_t* sm,
-                         uint8_t* ids,uint8_t* weights,uint8_t* result) {
-    lx_nz8_sum<4,true,true><<<24,nullptr,stream>>>(raw,bias,sm,ids,weights,result,result,0);
+                        uint8_t* ids,uint8_t* weights,uint8_t* result) {
+    nz8_sum_fused(stream,raw,bias,sm,ids,weights,result,nullptr);
 }
 '''
-    assert 'gm<B>(shared)' not in s
     put('sum',s)
 
 

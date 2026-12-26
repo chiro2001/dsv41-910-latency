@@ -8,6 +8,7 @@
 
 | 实验范围 | 度量结果 | 如何解读 |
 |---|---:|---|
+| [A3 双 DIE，纯 TP8 分核并行](docs/core-grid.md#纯-tp8-分核并行)，128 / 2048 输入，512 输出 | **11.367 / 12.473 ms** | 自动选 24 块，串行组 12.122 / 13.204 ms。两分片、dummy 权重、原生拒绝采样 |
 | [A3 双 DIE，EP8 共享专家并行](docs/core-grid.md#ep8-共享专家并行)，128 / 2048 输入，512 输出 | **11.787 / 12.918 ms** | 自动选择 24 块，串行组 12.225 / 13.473 ms。两分片、dummy 权重、原生拒绝采样，协议见下文 |
 | [A3 双 DIE，纯 TP8 复用组](docs/tp8-reuse.md)，同负载 | **11.926 / 12.975 ms** | W2 物理 K=320。两路 HCCL 和八卡同步成本不同 |
 | [A3 双 DIE，W1 复用与草稿偏置](docs/tp8-t6-draft-probe.md)，128 / 2048 输入，512 输出 | **TP8 12.276 / 13.650 ms** | 两个物理分片，dummy 权重、原生拒绝采样，同轮基线 12.549 / 14.136 ms。仅在分片实验中显式开启 |
@@ -54,7 +55,7 @@ MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1214-w4a8-Ascend ./bench8.sh
 
 已确认 TP8 的 W2 物理 K=320 时，优先按[最新增量测试](docs/agent-bench8.md#tp8-复用测试)跑 `native,fast-qb,fast-qb-wo-add-dq,fast-qb-wo-reuse-dq`。最后一组增加 W1、草稿采样、C2、mHC 和跨层 KV 复用。[单分片与双分片实验](docs/tp8-reuse.md)仅用于选候选，真实权重和八路通信仍需实测。
 
-**循环测试建议**　已设置 `MODEL_DIR`、`DEVICES` 且有本地基础镜像时，运行 `./bench8.sh --offline --version 0.35 --suite adaptive --diagnose --operators`。共六组，EP8 和纯 TP8 各保留原生、fast-qb 和按核数选型的候选。若只想先验证 EP8 的最新路径，选 `--profiles native-ep,fast-qb-ep,fast-qb-wo-core-ep`。历史的 `--suite both` 保留共享加法优化组。见[增量验证](docs/agent-bench8.md#增量验证)和[EP8 排布](docs/agent-bench8.md#ep8-按核数选专家排布)。
+**循环测试建议**　已知 K=320 时，先用 [`--suite overlap-tp`](docs/agent-bench8.md#纯-tp8-分核对照) 对比纯 TP8 共享和路由专家的串行与分核执行。EP8 的并行对照仍为 `--suite overlap-ep`。已设置 `MODEL_DIR`、`DEVICES` 且有本地基础镜像时，运行 `./bench8.sh --offline --version 0.35 --suite adaptive --diagnose --operators`。共六组，EP8 和纯 TP8 各保留原生、fast-qb 和按核数选型的候选。若只想先验证 EP8 的最新路径，选 `--profiles native-ep,fast-qb-ep,fast-qb-wo-core-ep`。历史的 `--suite both` 保留共享加法优化组。见[增量验证](docs/agent-bench8.md#增量验证)和[EP8 排布](docs/agent-bench8.md#ep8-按核数选专家排布)。
 
 在常规基线之外，优先验证下列两条路径。可合入同一轮，已在同一轮选中的组无需重复添加。A2 和 A3 使用相同的配置名。先测 EP8 的连续专家归属，再测纯 TP8 的 W2 补齐和 NZ 直读。两种并行方式分别与自己的原生组比较。
 
