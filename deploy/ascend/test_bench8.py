@@ -39,11 +39,15 @@ class HostTests(unittest.TestCase):
 
     def test_image(self):
         base = 'quay.io/ascend/vllm-ascend:v0.35.0rc1'
-        self.assertEqual(host.choose_base('a2', None, host.VERSION), base)
-        self.assertEqual(host.choose_base('a3', None, host.VERSION), base + '-a3')
-        self.assertEqual(host.choose_base('a3', None, '0.35'), base + '-a3')
+        for version in (host.VERSION, '0.35', 'v0.35', '0.35.0rc1'):
+            self.assertEqual(host.choose_base('a2', None, version), base + '-openeuler')
+            self.assertEqual(host.choose_base('a3', None, version), base + '-a3-openeuler')
+        a3 = 'mirror/ascend/vllm-ascend:v0.35.0rc1-a3-openeuler'
+        self.assertEqual(host.choose_base('a3', a3, None), a3)
+        with self.assertRaises(ValueError):
+            host.choose_base('a3', base + '-openeuler', None)
         self.assertEqual(host.choose_base('a2', 'mirror/site:custom', None), 'mirror/site:custom')
-        for wrong in (base + '-a3', 'mirror/vllm-ascend:nightly-main'):
+        for wrong in (base + '-a3-openeuler', 'mirror/vllm-ascend:nightly-main'):
             with self.assertRaises(ValueError):
                 host.choose_base('a2', wrong, host.VERSION)
         for wrong in ('0,1', '0,1,2,3,4,5,6,6', '0,1,2,3,4,5,6,../7'):

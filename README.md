@@ -26,7 +26,7 @@
 MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1214-w4a8-Ascend ./bench8.sh
 ```
 
-脚本自动识别 A2 / A3，分别选用 vLLM-Ascend 的 `v0.35.0rc1` / `v0.35.0rc1-a3`。内网已预载镜像时加 `--offline`，自定义基础镜像用 `--base-image`。默认构建后执行 HCCL 预检及 TP8 原生和优化两组。加 `--profiles native,fast,native-ep,fast-ep` 可同时测试 TP8+EP8。原生与优化路径都使用真实接受判定。脚本仅启用已接入的 KV、slot、QKV 与 mHC 优化，单分片实验结果另列。
+脚本自动识别 A2 / A3，分别选用 vLLM-Ascend 0.35 的 openEuler 镜像 `v0.35.0rc1-openeuler` / `v0.35.0rc1-a3-openeuler`。内网已预载镜像时加 `--offline`，自定义基础镜像用 `--base-image`。默认构建后执行 HCCL 预检及 TP8 原生和优化两组。加 `--profiles native,fast,native-ep,fast-ep` 可同时测试 TP8+EP8。原生与优化路径都使用真实接受判定。脚本仅启用已接入的 KV、slot、QKV 与 mHC 优化，单分片实验结果另列。
 
 ## 快速复核
 

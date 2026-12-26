@@ -31,29 +31,31 @@ free -h
 
 ## 2. 选镜像并一键运行
 
-默认使用 [vLLM-Ascend 的 DeepSeek V4.1 指南](https://docs.vllm.ai/projects/ascend/en/latest/tutorials/models/DeepSeek-V4.1-Flash.html)所列的 0.35 系列镜像。上游 vLLM 为 0.35.0，vLLM-Ascend 为 [0.35.0rc1](https://github.com/vllm-project/vllm-ascend/releases/tag/v0.35.0rc1)。脚本不选取滚动标签。
+**A2 与 A3 都使用 vLLM-Ascend 0.35 的 openEuler 镜像。** 对应的上游 vLLM 为 0.35.0，vLLM-Ascend 为 [0.35.0rc1](https://github.com/vllm-project/vllm-ascend/releases/tag/v0.35.0rc1)。按 [Quay 发布标签](https://quay.io/repository/ascend/vllm-ascend?tab=tags)区分芯片，参考上游 [A2 Dockerfile](https://github.com/vllm-project/vllm-ascend/blob/v0.35.0rc1/Dockerfile.openEuler) 与 [A3 Dockerfile](https://github.com/vllm-project/vllm-ascend/blob/v0.35.0rc1/Dockerfile.a3.openEuler)。首次切换到 openEuler 时请重新构建，确保 `plan.json` 中的 `base_image` 和硬件匹配。
 
 | 检测结果 | 默认基础镜像 | 默认组装镜像 |
 |---|---|---|
-| 910B 系列 / A2 | `quay.io/ascend/vllm-ascend:v0.35.0rc1` | `dsv41-8rank:a2` |
-| 910_93xx、9382、910C / A3 | `quay.io/ascend/vllm-ascend:v0.35.0rc1-a3` | `dsv41-8rank:a3` |
+| 910B 系列 / A2 | `quay.io/ascend/vllm-ascend:v0.35.0rc1-openeuler` | `dsv41-8rank:a2-openeuler` |
+| 910_93xx、9382、910C / A3 | `quay.io/ascend/vllm-ascend:v0.35.0rc1-a3-openeuler` | `dsv41-8rank:a3-openeuler` |
 
 有权访问基础镜像仓库时，直接执行以下命令。默认动作 `all` 会检查本地模型、拉取基础镜像、构建算子、做独立的八路 HCCL 测试、依次启动两组引擎，再汇总结果。构建上下文仅含显式列出的源码、脚本和许可文件。
 
 ```bash
-./bench8.sh plan
-./bench8.sh
+./bench8.sh plan --version 0.35
+./bench8.sh --version 0.35
 ```
 
 无外网节点若已预载准确的基础镜像，执行以下命令。将示例标签替换成内网实际名称。若内网已保留官方镜像名，省略 `--base-image`。
 
 ```bash
-./bench8.sh --offline --base-image registry.example.org/ascend/vllm-ascend:v0.35.0rc1
+# 根据实际节点任选一条
+./bench8.sh --offline --soc a2 --base-image registry.example.org/ascend/vllm-ascend:v0.35.0rc1-openeuler
+./bench8.sh --offline --soc a3 --base-image registry.example.org/ascend/vllm-ascend:v0.35.0rc1-a3-openeuler
 ```
 
 - `plan` 不调用 Docker。若设置了 `MODEL_DIR` 或 `--model`，会核验模型配置、全部 47,232 个专家矩阵的 W4A8 类型、MTP、Engram、旋转文件、索引、各文件头和长度。1017 和 1214 的发布索引分别指向 90、83 个文件。完整性仍以发布方校验和为准。
 - 自动识别依次读取 `npu-smi` 的设备和板卡信息。型号模糊或混合时，核实后用 `--soc a2` 或 `--soc a3` 配合 `--devices`。容器内仍会核对 8 个实际设备的型号。
-- `--version 0.35` 对应表中两个标签。可用 `--version v0.35.0rc1` 指定精确版本。通过 `--base-image` 或 `BASE_IMAGE` 提供完整镜像引用时优先使用该引用。基础镜像需与目标芯片及 CPU 架构匹配，并包含 vLLM、vLLM-Ascend、CANN 编译工具和 HC-pre 源码头文件。
+- `--version 0.35` 对应表中两个标签。可用 `--version v0.35.0rc1` 指定精确版本。通过 `--base-image` 或 `BASE_IMAGE` 提供完整镜像引用时原样使用该引用，须自行确认内网镜像来自对应的 openEuler 版本。基础镜像需与目标芯片及 CPU 架构匹配，并包含 vLLM、vLLM-Ascend、CANN 编译工具和 HC-pre 源码头文件。
 - `--offline` 要求本地已有基础镜像，构建时禁用网络并关闭拉取。运行时使用已检查的镜像 ID，容器共享主机网络和 IPC，供本机多进程与 HCCL 使用。程序以离线 LLM API 调用引擎，不启动 HTTP 服务。
 - 默认通过 Docker 的 `ascend` runtime 挂载设备，未注册时使用指定设备文件和只读驱动目录。可显式指定 `--runtime ascend` 或 `--runtime manual`。不使用特权容器。默认不开启模型远程代码，仅当已审核本地模型代码且明确需要时传 `--trust-remote-code`。
 
@@ -62,9 +64,9 @@ free -h
 如需在其他同架构主机构建镜像，使用 `build --soc a2` 或 `build --soc a3`。构建不需要模型。运行机已有组装镜像时，直接从 `check` 或 `run` 开始。以下命令假定运行机的 Docker 已预载 A2 官方基础镜像。
 
 ```bash
-./bench8.sh build --soc a2 --offline --image dsv41-bench:a2
-./bench8.sh check --image dsv41-bench:a2
-./bench8.sh run --image dsv41-bench:a2 --lengths 128 --tokens 128 --repeat 1
+./bench8.sh build --soc a2 --offline --image dsv41-bench:a2-openeuler
+./bench8.sh check --image dsv41-bench:a2-openeuler
+./bench8.sh run --image dsv41-bench:a2-openeuler --lengths 128 --tokens 128 --repeat 1
 ```
 
 `check` 只在已组装镜像中检查设备、模型、版本和 HCCL。每次 `run` 也会先执行相同检查。HCCL 用独立的 8 个进程对 BF16 的 5×5120 和 6×5120 数据做 all-reduce，每个元素的目标和为 36。失败就停。短测用于排错，保留默认长度和重复次数再报告性能。
@@ -73,7 +75,7 @@ free -h
 
 ```bash
 OUT="$PWD/runs/tp8-$(date +%Y%m%d-%H%M%S)"
-./bench8.sh run --image dsv41-bench:a2 --output "$OUT" \
+./bench8.sh run --image dsv41-bench:a2-openeuler --output "$OUT" \
   --profiles native,fast,native-ep,fast-ep \
   --lengths 128,2048 --tokens 512 --repeat 3 --context 8192
 ./bench8.sh report --output "$OUT"

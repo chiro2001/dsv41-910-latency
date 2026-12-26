@@ -38,7 +38,7 @@ def choose_base(soc,custom,version):
     if version and version[0].isdigit():version='v'+version
     if not re.fullmatch(r'v\d+\.\d+\.\d+(?:rc\d+|\.post\d+)?',version):
         raise ValueError('Use a tagged release, e.g. v0.35.0rc1')
-    return 'quay.io/ascend/vllm-ascend:'+version+('-a3' if soc=='a3' else '')
+    return 'quay.io/ascend/vllm-ascend:'+version+('-a3' if soc=='a3' else '')+'-openeuler'
 
 
 def devices(value):
@@ -136,7 +136,7 @@ def main():
     p.add_argument('action',choices=['plan','build','check','run','all','report'],nargs='?',default='all')
     p.add_argument('--soc',type=str.lower,choices=['auto','a2','a3'],default=os.getenv('SOC','auto'))
     p.add_argument('--base-image',default=os.getenv('BASE_IMAGE'))
-    p.add_argument('--version',default=VERSION)
+    p.add_argument('--version',default=VERSION,help='vLLM-Ascend openEuler version (default 0.35)')
     p.add_argument('--image',default=os.getenv('IMAGE'))
     p.add_argument('--model',type=Path,default=os.getenv('MODEL_DIR'))
     p.add_argument('--devices',default=os.getenv('DEVICES','0,1,2,3,4,5,6,7'))
@@ -175,7 +175,7 @@ def main():
             a.soc='a3' if '-a3' in a.base_image.rsplit('/',1)[-1] else 'a2'
         else:a.soc=detect()
     base=choose_base(a.soc,a.base_image,a.version)
-    a.image=a.image or 'dsv41-8rank:'+a.soc
+    a.image=a.image or 'dsv41-8rank:'+a.soc+'-openeuler'
     if base==a.image or a.image.startswith('-'):p.error('choose a distinct target image')
     rev=revision()
     plan=dict(soc=a.soc,base_image=base,image=a.image,revision=rev,devices=ids,profiles=profiles,
