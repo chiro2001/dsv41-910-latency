@@ -12,6 +12,7 @@ import re
 from statistics import mean
 import tempfile
 
+from comm910 import WORLDS
 import report
 from weights import require
 
@@ -43,9 +44,14 @@ def fields(obj,keys):
     return {k:numbers(obj[k]) for k in keys if k in obj}
 
 
-def communication(path):
+def communication(path,world=8):
     from comm910 import check_precision, summarize
     rows=json.loads(path.read_text())
+    require(world in WORLDS,'Invalid communication group size')
+    if world!=8:
+        require(len(rows)==4 and [r['mode'] for r in rows] in
+                (['inherit',m,m,'inherit'] for m in ('default','aiv')),
+                'Partial groups require both directions of the expansion comparison')
     if len(rows)==6:
         return [dict(mode=r['mode'],consistent_across_passes=ok,**fields(r,COMMS))
                 for r,ok in zip(rows,check_precision(rows))]
@@ -53,9 +59,9 @@ def communication(path):
     result=[]
     for row in rows:
         mode=row['mode']
-        require(mode in ('inherit','aiv','default','deterministic') and row['world']==8,
-                'Expected 8 communication ranks')
-        require(summarize(row['ranks'],8,row['repeats'],mode)==row,'Invalid communication summary')
+        require(mode in ('inherit','aiv','default','deterministic') and row['world']==world,
+                'Unexpected communication rank count')
+        require(summarize(row['ranks'],world,row['repeats'],mode)==row,'Invalid communication summary')
         result.append(dict(mode=mode,**fields(row,COMMS)))
     return result
 
@@ -232,6 +238,7 @@ def main():
     src.add_argument('--micro',type=Path,help='standalone micro.json, no checkpoint required')
     src.add_argument('--comm',type=Path,help='comm-check output comm.json')
     p.add_argument('--soc',choices=('a2','a3'),help='required for communication only')
+    p.add_argument('--comm-world',type=int,choices=WORLDS,help='expected ranks for --comm (default 8)')
     p.add_argument('--route-profile',choices=report.PROFILES,
                    help='separately export reindexed load labels for one approved benchmark profile')
     p.add_argument('--profiles',help='comma-separated completed groups to export from a partial run')
@@ -242,6 +249,8 @@ def main():
     p.add_argument('--assessment',choices=('observe','retest','rollback','review'),default='observe')
     p.add_argument('--dest',type=Path,default=Path('runs/feedback'))
     a=p.parse_args()
+    if a.comm_world is not None and not a.comm:
+        p.error('--comm-world requires --comm')
     if a.brief and (not a.run or a.route_profile):
         p.error('--brief requires --run without --route-profile')
     if a.micro:
@@ -255,7 +264,7 @@ def main():
               benchmark(a.run,a.profiles.split(',') if a.profiles else None))
     else:
         if not a.soc or a.profiles or a.route_profile:p.error('--comm requires --soc and no --profiles')
-        body=dict(soc=a.soc,kind='comm',passes=communication(a.comm))
+        body=dict(soc=a.soc,kind='comm',passes=communication(a.comm,a.comm_world or 8))
     if a.brief:
         body=brief(body)
     if a.gsm8k:

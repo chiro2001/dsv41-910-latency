@@ -65,6 +65,46 @@ class HostTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 comm910.summarize(rows,8,64,'inherit')
 
+    def test_partial_comm_groups(self):
+        import feedback
+        for size,ids in ((2,'1,4'),(4,'0,1,4,5')):
+            with self.subTest(size=size),TemporaryDirectory() as tmp:
+                dest=Path(tmp)/'probe'
+                args=['host','comm-check','--soc','a2','--runtime','ascend','--offline',
+                      '--devices',ids,'--comm-world',str(size),'--output',str(dest)]
+                def fake(cmd,**kw):
+                    self.assertIn('ASCEND_VISIBLE_DEVICES='+ids,cmd)
+                    self.assertTrue(cmd[-1].endswith('inside.sh comm-check '+str(size)))
+                    self.assertNotIn('/weights',' '.join(cmd))
+                    data=[]
+                    for mode in ('inherit','aiv','aiv','inherit'):
+                        ranks=[dict(rank=i,env=comm910.settings(comm910.configured(mode)),
+                                    ms=[1.0]*64,compute_ms=[8.]*64,combined_ms=[10.]*64,
+                                    fp_hashes=['hidden']*6,fp_max_abs=.01,device='hidden',
+                                    exact_elements=comm910.ELEMENTS*15) for i in range(size)]
+                        data.append(comm910.summarize(ranks,size,64,mode))
+                    (dest/'comm.json').write_text(json.dumps(data))
+                with patch.object(sys,'argv',args),patch.object(host.subprocess,'run',side_effect=fake):
+                    host.main()
+                path=dest/'comm.json'
+                packet=feedback.communication(path,size)
+                self.assertEqual([r['world'] for r in packet],[size]*4)
+                self.assertNotIn('hidden',json.dumps(packet))
+                with self.assertRaises(ValueError):
+                    feedback.communication(path)
+                rows=json.loads(path.read_text())
+                rows[-1]['world']=8
+                path.write_text(json.dumps(rows))
+                with self.assertRaises(ValueError):
+                    feedback.communication(path,size)
+        for args in (['plan'],['run'],['comm-check','--comm-precision'],
+                     ['comm-check','--hccl-mode','deterministic']):
+            with patch.object(sys,'argv',['host',*args,'--comm-world','4']),self.assertRaises(SystemExit):
+                host.main()
+        for ids in ('0,1','0,1,2,2','0,1,2,3,4,5,6,7'):
+            with self.assertRaises(ValueError):
+                host.devices(ids,4)
+
     def test_precision_check(self):
         with TemporaryDirectory() as tmp:
             dest=Path(tmp)/'results'

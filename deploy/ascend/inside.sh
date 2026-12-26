@@ -42,7 +42,7 @@ export VLLM_DISABLE_COMPILE_CACHE=1 VLLM_CACHE_ROOT=$PWD/cache/vllm
 export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 export HCCL_BUFFSIZE=256 HCCL_CONNECT_TIMEOUT=1200 VLLM_ENGINE_READY_TIMEOUT_S=36000
 if [[ $1 == comm-check ]]; then
-    exec python3 -u deploy/ascend/comm910.py --compare "${DSV41_COMM_COMPARE:-expansion}" --output /results/comm.json
+    exec python3 -u deploy/ascend/comm910.py --world "${2:-8}" --compare "${DSV41_COMM_COMPARE:-expansion}" --output /results/comm.json
 fi
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
 export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1

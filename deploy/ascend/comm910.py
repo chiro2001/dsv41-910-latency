@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 
+WORLDS = (2,4,8)
 SHAPES = ((81,6,5120),(7,5,5120))
 ELEMENTS = sum(n*t*w for n,t,w in SHAPES)
 REDUCES = sum(n for n,_,_ in SHAPES)
@@ -253,7 +254,7 @@ def check_precision(rows,world=8,repeats=64):
 def main():
     if not __debug__:raise RuntimeError('Enable Python assertions')
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--world',type=int,choices=(2,8),default=8)
+    p.add_argument('--world',type=int,choices=WORLDS,default=8)
     p.add_argument('--repeats',type=int,default=64)
     p.add_argument('--passes',type=int,choices=(1,2),default=2)
     p.add_argument('--compare',choices=('expansion','deterministic','precision'),default='expansion')
@@ -261,6 +262,8 @@ def main():
     p.add_argument('--worker',type=Path)
     p.add_argument('--output',type=Path)
     a=p.parse_args()
+    if a.world==4 and (a.compare!='expansion' or a.methods not in (None,['bf16'])):
+        p.error('Four ranks support the BF16 expansion probe only')
     if not 16<=a.repeats<=512:p.error('Choose 16..512 replays')
     if a.worker is not None:
         return worker(a.worker,a.world,a.repeats,a.methods or ['bf16'])

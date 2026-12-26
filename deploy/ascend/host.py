@@ -13,6 +13,7 @@ import tempfile
 import uuid
 
 import build910
+from comm910 import WORLDS
 import micro910
 from weights import validate
 from report import (PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES, ADD_TP, ADD_DQ, ADD_EP,
@@ -80,10 +81,10 @@ def choose_base(soc,custom,version):
     return 'quay.io/ascend/vllm-ascend:'+version+('-a3' if soc=='a3' else '')+'-openeuler'
 
 
-def devices(value):
+def devices(value, count=8):
     ids=value.split(',')
-    if len(ids)!=8 or len(set(ids))!=8 or not all(re.fullmatch(r'0|[1-9][0-9]*',x) for x in ids):
-        raise ValueError('TP8 requires exactly eight distinct nonnegative device IDs')
+    if len(ids)!=count or len(set(ids))!=count or not all(re.fullmatch(r'0|[1-9][0-9]*',x) for x in ids):
+        raise ValueError(f'Expected exactly {count} distinct nonnegative device IDs')
     return ids
 
 
@@ -232,7 +233,9 @@ def standalone(a, base):
                 raise ValueError('Expected a local indexed checkpoint for paged-check')
             extra+=['-v',str(model)+':/weights:ro','-e','PAGED_CHECK_MODEL=/weights']
     else:
-        ids=devices(a.devices)
+        ids=devices(a.devices,a.comm_world)
+        if a.comm_world!=8:
+            parameters.append(str(a.comm_world))
         extra=['--network=host','--ipc=host']
     if micro or a.action=='comm-check':
         dest=(a.output or ROOT/'runs'/name).resolve()
@@ -313,7 +316,7 @@ def standalone(a, base):
                     any(r['env']!=dict(ref,HCCL_DETERMINISTIC='true') for r in rows[1:3])):
                 raise ValueError('Expected only HCCL_DETERMINISTIC to change')
         for row in rows:
-            if summarize(row['ranks'],8,64,row['mode'])!=row:
+            if summarize(row['ranks'],a.comm_world,64,row['mode'])!=row:
                 raise ValueError('Communication summary differs from rank data')
 
 
@@ -374,6 +377,8 @@ def main():
     p.add_argument('--native-only',action='store_true',help='omit local extensions and test only the native engine')
     p.add_argument('--sum-method',choices=('native','gather','fp32'),default='native',
                    help='optional T5/T6 TP sum replacement in a model run')
+    p.add_argument('--comm-world',type=int,choices=WORLDS,
+                   help='comm-check only: match the number of assigned devices (default 8)')
     p.add_argument('--comm-precision',action='store_true',
                    help='comm-check only: AIV BF16, FP32 AllReduce and fixed-order AllGather')
     p.add_argument('--hccl-mode',choices=('inherit','default','aiv','deterministic'),default='inherit',
@@ -410,6 +415,11 @@ def main():
     if a.sum_method!='native' and (a.action not in ('plan','check','build','all','run')
             or a.draft!='graph' or a.native_only):
         p.error('--sum-method requires a graph model benchmark with extensions enabled')
+    if a.comm_world is not None and a.action!='comm-check':
+        p.error('--comm-world is only valid for comm-check')
+    a.comm_world=a.comm_world or 8
+    if a.comm_world!=8 and (a.comm_precision or a.hccl_mode!='inherit'):
+        p.error('Partial groups support the BF16 expansion probe only')
     if a.comm_precision and (a.action!='comm-check' or a.hccl_mode!='inherit'):
         p.error('Use --comm-precision only with comm-check and no HCCL override')
     if a.build_jobs is not None and (a.action not in ('micro','build','all') or a.micro_jobs is not None):
