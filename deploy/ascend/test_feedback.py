@@ -7,6 +7,7 @@ import unittest
 import comm910
 import feedback
 import test_bench8
+import route_data
 
 
 class FeedbackTests(unittest.TestCase):
@@ -40,6 +41,18 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(set(partial['profiles']),{'native-ep'})
         self.assertFalse((self.root/'audit-native-ep.json').exists())
 
+    def test_accuracy(self):
+        pkt=feedback.benchmark(self.root)
+        for invalid in ('a=4/7','native-ep=201/200','native-ep=1/0','native-ep=0/0','native-ep=test'):
+            with self.assertRaises(ValueError):
+                feedback.accuracy(pkt,[invalid])
+        with self.assertRaises(ValueError):
+            feedback.accuracy(pkt,['native-ep=1/2']*2)
+        with self.assertRaises(ValueError):
+            feedback.accuracy({'kind':'comm'},['native-ep=1/2'])
+        feedback.accuracy(pkt,['native-ep=199/200','fast-qb-ep=197/200'])
+        self.assertEqual(pkt['reported_gsm8k']['native-ep'],{'correct':199,'total':200})
+
     def test_rejected_pair(self):
         f=self.root/'fast-qb-ep/canary.json'
         row=json.loads(f.read_text())
@@ -64,6 +77,54 @@ class FeedbackTests(unittest.TestCase):
         f.write_text(json.dumps(plan))
         with self.assertRaises(ValueError):
             feedback.benchmark(self.root)
+
+    def test_rank_and_route_feedback(self):
+        fixture=test_bench8.FlowTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.launch('--profiles','native-ep,fast-qb-ep','--diagnose','--rank-trace','--record-routes')
+        p=fixture.root/'plan.json'
+        plan=json.loads(p.read_text())
+        plan.update(image_revision='b'*40,model='/hidden/area')
+        p.write_text(json.dumps(plan))
+        packet=feedback.benchmark(fixture.root)
+        for group in packet['profiles'].values():
+            trace=group['rank_trace']['128']
+            self.assertEqual(len(trace['intervals']),88)
+            self.assertEqual(trace['world'],8)
+            self.assertTrue(all(group['route_load']['128']['agreement'].values()))
+        self.assertNotIn('samples',packet)
+        route=feedback.route_packet(fixture.root,'fast-qb-ep')
+        self.assertEqual(route['world'],8)
+        self.assertEqual(len(route['samples']['256']['target'][0]),40)
+        self.assertEqual(len(route['samples']['128']['draft'][0][2]),15)
+        for key in ('/hidden','sensitive','sha256','prompt_token','/weights','image_id'):
+            self.assertNotIn(key,json.dumps([packet,route]))
+        with redirect_stdout(io.StringIO()):
+            dest=feedback.write(route,fixture.root/'out',10,'observe')
+        self.assertIn('-r10-routes-',dest.name)
+        p=fixture.root/'fast-qb-ep'/'routes.json'
+        data=json.loads(p.read_text())
+        data['samples']['128']['agreement']['draft']=False
+        p.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError,'differ across ranks'):
+            feedback.route_packet(fixture.root,'fast-qb-ep')
+        packet=feedback.benchmark(fixture.root)
+        self.assertFalse(packet['profiles']['fast-qb-ep']['route_load']['128']['agreement']['draft'])
+        data['samples']['128']['target'][0][0][0]=1000
+        p.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError,'Invalid route ID'):
+            feedback.benchmark(fixture.root)
+
+    def test_route_aliases(self):
+        row=[51,53,2,94,11,20]*6
+        raw=[[row for _ in range(40)] for _ in range(10)]
+        ids=route_data.aliases(raw,'target')
+        self.assertEqual(ids[0][0],[48,49,0,50,1,2]*6)
+        self.assertEqual(route_data.aliases(ids,'target'),ids)
+        row[0]=row[1]
+        with self.assertRaisesRegex(ValueError,'Repeated expert'):
+            route_data.aliases(raw,'target')
 
     def test_collective(self):
         result=[]

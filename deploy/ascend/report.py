@@ -33,12 +33,17 @@ CORE_DQ = 'fast-qb-wo-core-dq'
 CORE_EP = 'fast-qb-wo-core-ep'
 OVERLAP_EP = 'fast-qb-wo-overlap-ep'
 OVERLAP_DQ = 'fast-qb-wo-overlap-dq'
-EP_GRIDS = (CORE_EP, OVERLAP_EP)
-CORE_PROFILES = (CORE_DQ, OVERLAP_DQ, *EP_GRIDS)
+TAIL_EP = 'fast-qb-wo-tail-ep'
+TAIL_DQ = 'fast-qb-wo-tail-dq'
+TAIL_PROFILES = (TAIL_EP, TAIL_DQ)
+TP_OVERLAP = (OVERLAP_DQ, TAIL_DQ)
+EP_OVERLAP = (OVERLAP_EP, TAIL_EP)
+EP_GRIDS = (CORE_EP, *EP_OVERLAP)
+CORE_PROFILES = (CORE_DQ, *TP_OVERLAP, *EP_GRIDS)
 REUSE_PROFILES = (REUSE_DQ, *CORE_PROFILES)
 ADD_PROFILES = (ADD_TP, ADD_EP, ADD_DQ, *REUSE_PROFILES)
 INVERSE_PROFILES = (INVERSE_TP, INVERSE_EP, INVERSE_DQ, *ADD_PROFILES)
-DUAL_PROFILES = (DUAL_TP, SPARSE_DQ, INVERSE_DQ, ADD_DQ, REUSE_DQ, CORE_DQ, OVERLAP_DQ)
+DUAL_PROFILES = (DUAL_TP, SPARSE_DQ, INVERSE_DQ, ADD_DQ, REUSE_DQ, CORE_DQ, *TP_OVERLAP)
 SPARSE_PROFILES = (SPARSE_TP, SPARSE_EP, SPARSE_DQ, *INVERSE_PROFILES)
 PAGED_PROFILES = (PAGED_TP, PAGED_EP, DUAL_TP, *SPARSE_PROFILES)
 SPARSE_CHECKS = 38*6*8*512*4
@@ -48,7 +53,7 @@ WKV_PROFILES = (WKV_TP, WKV_EP, FUSED_WKV_TP, FUSED_WKV_EP, *PAGED_PROFILES)
 W8_PROFILES = (W8_TP, W8_EP, *WKV_PROFILES, FUSED_TP, FUSED_EP)
 AUX_PROFILES = (AUX_TP, AUX_EP, *W8_PROFILES)
 NZ_DRAFT = ('nz-draft', 'fast-qb-wo-nz-draft', AUX_TP, W8_TP, WKV_TP, FUSED_TP, FUSED_WKV_TP,
-            PAGED_TP, DUAL_TP, SPARSE_TP, SPARSE_DQ, INVERSE_TP, INVERSE_DQ, ADD_TP, ADD_DQ, REUSE_DQ, CORE_DQ, OVERLAP_DQ)
+            PAGED_TP, DUAL_TP, SPARSE_TP, SPARSE_DQ, INVERSE_TP, INVERSE_DQ, ADD_TP, ADD_DQ, REUSE_DQ, CORE_DQ, *TP_OVERLAP)
 NZ_PROFILES = ('nz', 'fast-qb-wo-nz', *NZ_DRAFT)
 STREAM_PROFILES = ('stream-ep', 'fast-qb-stream-ep', 'fast-qb-wo-stream-ep', AUX_EP, W8_EP, WKV_EP,
                    FUSED_EP, FUSED_WKV_EP, PAGED_EP, SPARSE_EP, INVERSE_EP, ADD_EP, *EP_GRIDS)
@@ -230,6 +235,12 @@ def account_paged_fallback(expected, paged):
 
 def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=False, probe_boundary=None,
                 probe_paged=None, probe_dual=None):
+    tail = item['hooks'].get('tail910')
+    if profile in TAIL_PROFILES:
+        require(tail == dict(rope_checked=[5,6], rope_used=[5,6], head_checked=[5,6], head_captured=[5,6]),
+                f'Incomplete tail coverage on rank {item["rank"]}: {tail}')
+    else:
+        require(tail is None, f'Unexpected tail on rank {item["rank"]}')
     paged = item['hooks'].get('paged910')
     if profile in PAGED_PROFILES or probe_paged:
         expected = dict(t5=3, t6=2)
@@ -253,7 +264,7 @@ def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=F
     grid = item['hooks'].get('expert_grid')
     require((grid is not None)==(profile in CORE_PROFILES),'Missing or unexpected expert grid')
     if profile in REUSE_PROFILES:
-        mode = check_expert_grid(grid,profile in EP_GRIDS,profile==OVERLAP_DQ) if grid is not None else 12
+        mode = check_expert_grid(grid,profile in EP_GRIDS,profile in TP_OVERLAP) if grid is not None else 12
         reuse = dict(bias_steps=list(range(5)),c2_rope=[6])
         if profile not in EP_GRIDS:reuse['w1_mode']=mode
         require((boundary or {}).get('piece')==39 and item['hooks'].get('reuse')==reuse,
@@ -263,7 +274,7 @@ def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=F
                 f'Unexpected reuse profile on rank {item["rank"]}')
     dual = (boundary or {}).get('dual')
     if profile in DUAL_PROFILES or probe_dual is not None:
-        mode=4 if profile in DUAL_PROFILES else probe_dual
+        mode=(6 if profile==TAIL_DQ else 4) if profile in DUAL_PROFILES else probe_dual
         require(dual==dict(mode=mode, routed=40, shared=40)
                 and item['hooks'].get('nz8',{}).get('widths')==[320],
                 f'Incomplete dual quantization on rank {item["rank"]}: {dual}')
@@ -295,7 +306,7 @@ def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=F
         require(share is None, f'Unexpected TP8 W8A8 shared MLP on rank {item["rank"]}')
     require((share or {}).get('add')==(43 if profile in ADD_PROFILES else None),
             f'Unexpected shared add on rank {item["rank"]}')
-    require((share or {}).get('overlap')==(43 if profile in (OVERLAP_EP,OVERLAP_DQ) else None),
+    require((share or {}).get('overlap')==(43 if profile in (*EP_OVERLAP,*TP_OVERLAP) else None),
             f'Unexpected shared overlap on rank {item["rank"]}')
     aux = item['hooks'].get('aux')
     if profile in AUX_PROFILES:
@@ -490,9 +501,12 @@ def report(root, requested=None, *, audit=False):
                    profiles={}, comparisons={})
     mode=plan.get('hccl_mode','inherit')
     env=check.get('hccl_env')
-    require(check.get('hccl_mode','inherit')==mode and mode in ('inherit','aiv','default'),
+    require(check.get('hccl_mode','inherit')==mode and mode in ('inherit','aiv','default','deterministic'),
             'Missing HCCL mode in preflight')
-    if mode!='inherit':
+    if mode=='deterministic':
+        require(isinstance(env,dict) and env.get('HCCL_DETERMINISTIC')=='true',
+                'Deterministic HCCL request missing in preflight')
+    elif mode!='inherit':
         require(isinstance(env,dict) and env.get('HCCL_OP_EXPANSION_MODE')==('AIV' if mode=='aiv' else None),
                 'HCCL mode mismatch in preflight')
     if env is not None:
@@ -529,14 +543,15 @@ def report(root, requested=None, *, audit=False):
         require(done.get('aux', False) is (profile in AUX_PROFILES), 'Unexpected auxiliary configuration')
         require(done.get('paged', False) is (profile in PAGED_PROFILES), 'Unexpected paged attention')
         require(done.get('shared_add', False) is (profile in ADD_PROFILES), 'Unexpected shared add')
-        require(done.get('tp_overlap',False) is (profile==OVERLAP_DQ), 'Unexpected TP8 shared overlap')
-        require(done.get('ep_overlap',False) is (profile==OVERLAP_EP), 'Unexpected shared overlap')
+        require(done.get('tp_overlap',False) is (profile in TP_OVERLAP), 'Unexpected TP8 shared overlap')
+        require(done.get('ep_overlap',False) is (profile in EP_OVERLAP), 'Unexpected shared overlap')
+        require(done.get('tail',False) is (profile in TAIL_PROFILES), 'Unexpected tail selection')
         require(done.get('reuse', False) is (profile in REUSE_PROFILES), 'Unexpected reuse selection')
         request = plan.get('kernel_cores','auto') if profile in CORE_PROFILES else None
         require(done.get('kernel_cores') == request, 'Unexpected expert grid request')
         require(done.get('inverse', False) is (profile in INVERSE_PROFILES), 'Unexpected inverse RoPE')
         require(done.get('sparse', False) is (profile in SPARSE_PROFILES), 'Unexpected sparse attention')
-        require(done.get('dual') == ('4' if profile in DUAL_PROFILES else None), 'Unexpected dual quantization')
+        require(done.get('dual') == (('6' if profile==TAIL_DQ else '4') if profile in DUAL_PROFILES else None), 'Unexpected dual quantization')
         require(done.get('share8') == ('1,1' if profile in W8_PROFILES else None),
                 'Unexpected shared W8A8 configuration')
         require(done.get('wkv') == ('nd' if profile in WKV_PROFILES else None),
@@ -545,6 +560,14 @@ def report(root, requested=None, *, audit=False):
                 'Unexpected mHC projection configuration')
         require(done.get('stream_ep', False) is (profile in STREAM_PROFILES),
                 'Unexpected streaming EP8 expert configuration')
+        require(done.get('record_routes',False) is plan.get('record_routes',False),
+                f'{profile} route sample plan mismatch')
+        if plan.get('record_routes'):
+            from route_data import inspect_samples
+            _,stats=inspect_samples(p/'routes.json',profile,plan['lengths'])
+            out.setdefault('route_load',{})[profile]=stats
+        require(done.get('rank_trace',False) is plan.get('rank_trace',False) and
+                (not plan.get('rank_trace') or plan.get('operators')),f'{profile} rank trace plan mismatch')
         require(done.get('diagnose', False) is diagnosed, f'{profile} diagnostic plan mismatch')
         validate_options(done['options'], profile, plan)
         w2_k = 2304 if profile.endswith('-ep') else check.get('tp8_w2_k', 288)
@@ -636,6 +659,9 @@ def report(root, requested=None, *, audit=False):
     pairs += [('native', WKV_TP), (W8_TP, WKV_TP), (W8_EP, WKV_EP),
               (AUX_TP, WKV_TP), (AUX_EP, WKV_EP)]
     pairs += [('native', FUSED_TP), ('native', FUSED_WKV_TP)]
+    pairs += [('native', TAIL_DQ), ('fast-qb', TAIL_DQ), (CORE_DQ, TAIL_DQ), (OVERLAP_DQ, TAIL_DQ),
+              ('fast-qb-ep', TAIL_EP), (CORE_EP, TAIL_EP), (OVERLAP_EP, TAIL_EP)]
+    pairs += [(ADD_DQ, OVERLAP_DQ), (ADD_DQ, TAIL_DQ), (ADD_EP, TAIL_EP)]
     pairs += [('native', OVERLAP_DQ), ('fast-qb', OVERLAP_DQ), (CORE_DQ, OVERLAP_DQ),
               ('fast-qb-ep', OVERLAP_EP), (CORE_EP, OVERLAP_EP), (ADD_EP, OVERLAP_EP),
               ('fast-qb-ep', CORE_EP), (ADD_EP, CORE_EP),

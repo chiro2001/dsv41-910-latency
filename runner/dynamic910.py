@@ -10,6 +10,8 @@ from __future__ import annotations
 import os
 import torch
 
+_record_limit=0
+
 
 def choose(upper,variants=(512,1025)):
     if upper<6:return 0
@@ -66,6 +68,7 @@ def install():
         return ids
 
     def capture(self,*args,**kw):
+        global _record_limit
         nonlocal capture_cap
         result=orig_capture(self,*args,**kw)
         if (getattr(self,'_max_full_descs_to_capture',None) is not None or
@@ -76,7 +79,7 @@ def install():
         self._lx_length_graphs={}
         try:
             for limit in variants:
-                capture_cap=limit
+                _record_limit=capture_cap=limit
                 self.graphs={}
                 orig_capture(self,*args,**kw)
                 assert original.keys()==self.graphs.keys()
@@ -86,7 +89,7 @@ def install():
                 print('LX_GRAPH captured',limit,len(self.graphs),flush=True)
         finally:
             self.graphs=original
-            capture_cap=0
+            _record_limit=capture_cap=0
         return result
 
     def prepare(self,scheduler_output,batch_req_state,batch_desc):

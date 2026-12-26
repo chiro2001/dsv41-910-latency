@@ -12,9 +12,11 @@ import sys
 import tempfile
 import uuid
 
+import micro910
 from weights import validate
 from report import (PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES, ADD_TP, ADD_DQ, ADD_EP,
-                    REUSE_DQ, CORE_DQ, CORE_EP, OVERLAP_EP, OVERLAP_DQ, EP_GRIDS, CORE_PROFILES, REUSE_PROFILES,
+                    REUSE_DQ, CORE_DQ, CORE_EP, OVERLAP_EP, OVERLAP_DQ, TAIL_EP, TAIL_DQ, TAIL_PROFILES,
+                    TP_OVERLAP, EP_OVERLAP, EP_GRIDS, CORE_PROFILES, REUSE_PROFILES,
                     W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES, DUAL_PROFILES, SPARSE_PROFILES, INVERSE_PROFILES, ADD_PROFILES)
 from board import classify, detect
 
@@ -22,10 +24,19 @@ ROOT=Path(__file__).resolve().parents[2]
 VERSION='v0.35.0rc1'
 
 
+SUITES = ('ep8','tp8','both','core','core-ep','adaptive','overlap-ep','overlap-tp','tail','tail-ep','tail-tp')
+
+
 def suite_profiles(suite, k=None):
     """Build with dual quantization available, then select by the real W2 probe."""
-    if k not in (None, 288, 320) or suite not in ('ep8','tp8','both','core','core-ep','adaptive','overlap-ep','overlap-tp'):
+    if k not in (None, 288, 320) or suite not in SUITES:
         raise ValueError('Invalid suite or W2 width')
+    if suite=='tail':
+        return suite_profiles('tail-ep', k) + suite_profiles('tail-tp', k)
+    if suite=='tail-tp':
+        return ['native','fast-qb',ADD_TP] if k==288 else ['native',OVERLAP_DQ,TAIL_DQ]
+    if suite=='tail-ep':
+        return ['native-ep',OVERLAP_EP,TAIL_EP]
     if suite=='overlap-tp':
         return ['native','fast-qb',ADD_TP] if k==288 else ['native','fast-qb',CORE_DQ,OVERLAP_DQ]
     if suite=='overlap-ep':
@@ -72,14 +83,14 @@ def devices(value):
     return ids
 
 
-def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged=False, dual=False, reuse=False, core=False):
+def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged=False, dual=False, reuse=False, core=False, micro=None):
     # Do not send weights, unrelated untracked files, logs or credentials to Docker.
     files=['LICENSE','env/base.sh','moe/vendor.sh','runner/trace910.py','runner/slot910.py',
            'runner/kv910.py','runner/qkv910.py','runner/wo910.py','runner/w2pad910.py','runner/cores910.py',
            'runner/meta910.py','runner/engram910.py','runner/scan910.py','runner/dynamic910.py','runner/short910.py',
            'probes/w4a8/wogen.py','attention/woa910.asc','deploy/ascend/Dockerfile','deploy/ascend/inside.sh',
            'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py','deploy/ascend/diagnostics.py',
-           'deploy/ascend/operators.py','deploy/ascend/stages910.py','deploy/ascend/comm910.py']
+           'deploy/ascend/operators.py','deploy/ascend/rank_trace.py','deploy/ascend/route_data.py','runner/routes910.py','deploy/ascend/stages910.py','deploy/ascend/comm910.py']
     for directory,names in (
         ('mhc','__init__.py adapter.py mhc910.py build.sh csrc/binding.cpp csrc/mhc910.asc'),
         ('mhc/exact','__init__.py prepare.py binding.cpp build.sh experiment.asc cube.h vector.h'),
@@ -120,8 +131,26 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
             files.extend(['probes/w4a8/nz_resident.asc','probes/w4a8/nz_resident_build.sh'])
     if core:
         if not reuse:raise ValueError('Core grid requires the reuse profile')
+        files.append('runner/tail910.py')
         if dual and nz8:
             files.extend(['probes/w4a8/core20gen.py','probes/w4a8/core20build.sh'])
+    if micro:
+        if micro not in micro910.SUITES:
+            raise ValueError('Unknown single-device test suite')
+        files.append('deploy/ascend/micro910.py')
+        if micro=='tail':
+            files.extend(['runner/tail910.py','probes/engine8/tail_check.py'])
+        else:
+            files.extend(['moe/__init__.py','moe/fast_moe.py'])
+        if micro=='shared':
+            files.append('probes/w4a8/share_limited.py')
+        if micro in ('tp','ep'):
+            files.extend(['probes/w4a8/micro_experts.py','probes/w4a8/routes.npz'])
+            if micro=='ep':
+                files.extend(['probes/w4a8/check_epworker.py','probes/w4a8/ep_rank.py'])
+            else:
+                files.extend('probes/w4a8/'+name for name in
+                             ('check_nzworker.py','nzcheck.py','core20build.sh','core20gen.py','nz_resident.asc'))
     files=list(dict.fromkeys(files))
     for name in files:
         src=ROOT/name
@@ -178,7 +207,9 @@ def runtime_flags(a,ids):
 def standalone(a, base):
     """Single-device probes are offline. Only paged-check can read a checkpoint."""
     name = 'dsv41-' + a.action + '-' + uuid.uuid4().hex[:12]
-    if a.action in ('wo-check','paged-check'):
+    micro=a.micro_suite if a.action=='micro' else None
+    parameters=[]
+    if a.action in ('wo-check','paged-check','micro'):
         ids=[a.devices] if ',' not in a.devices else devices(a.devices)[:1]
         if not re.fullmatch(r'0|[1-9][0-9]*', ids[0]):
             raise ValueError('Choose one nonnegative device ID for '+a.action)
@@ -192,30 +223,57 @@ def standalone(a, base):
             extra+=['-v',str(model)+':/weights:ro','-e','PAGED_CHECK_MODEL=/weights']
     else:
         ids=devices(a.devices)
+        extra=['--network=host','--ipc=host']
+    if micro or a.action=='comm-check':
         dest=(a.output or ROOT/'runs'/name).resolve()
         if ':' in str(dest) or (a.model and (dest==a.model.resolve() or a.model.resolve() in dest.parents)):
             raise ValueError('Choose a new output path outside the checkpoint')
         dest.mkdir(mode=0o700,parents=True,exist_ok=False)
         print('Output',dest,flush=True)
-        extra=['--network=host','--ipc=host','-v',str(dest)+':/results:rw']
+        extra+=['-v',str(dest)+':/results:rw']
+        if micro:
+            rev=revision()
+            if not re.fullmatch(r'[0-9a-f]{7,40}(-dirty)?',rev):
+                raise ValueError('Run the microbenchmark from a Git checkout')
+            parameters=['--suite',micro,'--revision',rev,'--soc',a.soc,'--grid',a.kernel_cores,
+                        '--owner',a.micro_owner,'--layers',str(a.micro_layers),'--length',str(a.micro_length),
+                        '--samples',str(a.micro_samples)]
+        if a.hccl_mode=='deterministic':
+            extra+=['-e','DSV41_COMM_COMPARE=deterministic']
     with tempfile.TemporaryDirectory(prefix='dsv41-probe-') as tmp:
-        context(Path(tmp),paged=a.action=='paged-check')
+        context(Path(tmp),paged=a.action=='paged-check',micro=micro,
+                share8=micro in ('shared','ep','tp'),stream_ep=micro=='ep',nz8=micro=='tp')
         cmd = [a.docker, 'run', '--rm', '--name', name, *extra, '--init',
                '--pull=never' if a.offline else '--pull=missing',
                '--ulimit', 'memlock=-1:-1', *runtime_flags(a,ids), '-v', tmp + ':/source:ro',
                '--entrypoint', 'bash', base, '-ec',
-               'd=$(mktemp -d) && cp -R /source/. "$d" && exec bash "$d"/deploy/ascend/inside.sh '+a.action]
+               'd=$(mktemp -d) && cp -R /source/. "$d" && exec bash "$d"/deploy/ascend/inside.sh '+shlex.join([a.action,*parameters])]
         print('Running',a.action,'on',a.soc,ids,'using',base,flush=True)
         try:
             subprocess.run(cmd, check=True, timeout=a.timeout)
         except (KeyboardInterrupt, subprocess.TimeoutExpired):
             subprocess.run([a.docker, 'stop', '--time', '20', name], check=False, timeout=60)
             raise
+    if micro:
+        summary=micro910.read(dest/'micro.json')
+        c=summary['config']
+        if (c['soc'],c['suite'],c['revision'],c['request'])!=(a.soc,micro,rev,a.kernel_cores):
+            raise ValueError('Microbenchmark differs from the requested plan')
+        if micro in ('ep','tp') and (c['layers'],c['samples'],c['length'],c['owner'])!=(
+                a.micro_layers,a.micro_samples,a.micro_length,a.micro_owner if micro=='ep' else 'all'):
+            raise ValueError('Unexpected routed expert sample')
+        print('Verified',dest/'micro.json')
     if a.action=='comm-check':
         from comm910 import summarize
         rows=json.loads((dest/'comm.json').read_text())
-        if len(rows)!=4 or [r['mode'] for r in rows] not in (['inherit',k,k,'inherit'] for k in ('aiv','default')):
+        alternatives=('deterministic',) if a.hccl_mode=='deterministic' else ('aiv','default')
+        if len(rows)!=4 or [r['mode'] for r in rows] not in (['inherit',k,k,'inherit'] for k in alternatives):
             raise ValueError('Incomplete HCCL comparison')
+        if a.hccl_mode=='deterministic':
+            ref=rows[0]['env']
+            if (ref.get('HCCL_DETERMINISTIC')=='true' or rows[3]['env']!=ref or
+                    any(r['env']!=dict(ref,HCCL_DETERMINISTIC='true') for r in rows[1:3])):
+                raise ValueError('Expected only HCCL_DETERMINISTIC to change')
         for row in rows:
             if summarize(row['ranks'],8,64,row['mode'])!=row:
                 raise ValueError('Communication summary differs from rank data')
@@ -237,6 +295,8 @@ def run_one(a,flags,path,profile):
     if a.trust_remote_code:cmd+=['--trust-remote-code']
     if a.diagnose:cmd+=['--diagnose']
     if a.operators and profile!='check':cmd+=['--operators']
+    if a.rank_trace and profile!='check':cmd+=['--rank-trace']
+    if a.record_routes and profile!='check':cmd+=['--record-routes']
     (path/'command.txt').write_text(shlex.join(cmd)+'\n')
     print('Running',name,profile,'log',path/'engine.log',flush=True)
     with (path/'engine.log').open('w') as log:
@@ -252,7 +312,7 @@ def run_one(a,flags,path,profile):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action',choices=['plan','build','wo-check','paged-check','comm-check','check','run','all','report','audit'],nargs='?',default='all')
+    p.add_argument('action',choices=['plan','build','wo-check','paged-check','micro','comm-check','check','run','all','report','audit'],nargs='?',default='all')
     p.add_argument('--soc',type=str.lower,choices=['auto','a2','a3'],default=os.getenv('SOC','auto'))
     p.add_argument('--base-image',default=os.getenv('BASE_IMAGE'))
     p.add_argument('--version',default=VERSION,help='vLLM-Ascend openEuler version (default 0.35)')
@@ -262,13 +322,18 @@ def main():
     p.add_argument('--runtime',choices=['auto','ascend','manual'],default='auto')
     p.add_argument('--docker',default='docker')
     p.add_argument('--offline',action='store_true')
+    p.add_argument('--micro-suite',choices=micro910.SUITES,help='one offline single-device test, default tail')
+    p.add_argument('--micro-layers',type=int,choices=micro910.DEPTHS,help='independent target W4 layers, default 4')
+    p.add_argument('--micro-samples',type=int,choices=micro910.SAMPLES,help='measured W4 graph replays, default 32')
+    p.add_argument('--micro-length',type=int,choices=(128,2048),help='source prompt for W4 routes, default 128')
+    p.add_argument('--micro-owner',choices=micro910.OWNERS,help='EP8 local owner, default busiest at each layer')
     p.add_argument('--native-only',action='store_true',help='omit local extensions and test only the native engine')
-    p.add_argument('--hccl-mode',choices=('inherit','default','aiv'),default='inherit',
-                   help='keep the image setting, unset HCCL_OP_EXPANSION_MODE, or explicitly request AIV')
+    p.add_argument('--hccl-mode',choices=('inherit','default','aiv','deterministic'),default='inherit',
+                   help='inherit the image, reset expansion, request AIV, or set HCCL_DETERMINISTIC=true')
     select=p.add_mutually_exclusive_group()
     select.add_argument('--profiles',default=None,help='comma-separated '+','.join(PROFILES))
-    select.add_argument('--suite',choices=['ep8','tp8','both','core','core-ep','adaptive','overlap-ep','overlap-tp'],
-                        help='same-layout native, fast-qb and latest candidate, with automatic TP8 W2 selection')
+    select.add_argument('--suite',choices=SUITES,
+                        help='same-layout controls and candidates, with automatic TP8 W2 selection')
     p.add_argument('--output',type=Path)
     p.add_argument('--kernel-cores',choices=['auto','20','24'],default='auto',
                    help='W1/W2 and shared expert block selection for core and overlap profiles. Keeps NPU device limits')
@@ -284,9 +349,33 @@ def main():
     p.add_argument('--trust-remote-code',action='store_true')
     p.add_argument('--diagnose',action='store_true',help='after timing, repeat greedy requests and measure graph stages')
     p.add_argument('--operators',action='store_true',help='after timing, capture and summarize separate rank-zero Level0 NPU traces')
+    p.add_argument('--rank-trace',action='store_true',help='extend the separate operator trace to all eight ranks')
+    p.add_argument('--record-routes',action='store_true',help='take untimed Top-K load samples after the benchmark')
     a=p.parse_args()
-    if a.action in ('wo-check','paged-check','comm-check'):
-        if a.suite or a.profiles or a.native_only or a.timeout < 1 or a.hccl_mode!='inherit':
+    if a.record_routes and (a.action not in ('build','plan','run','all') or a.draft!='graph'):
+        p.error('--record-routes requires a real model graph run')
+    if a.rank_trace:
+        if a.action not in ('build','plan','run','all'):
+            p.error('--rank-trace is for a real model run')
+        a.operators=True
+    expert_options=(a.micro_layers,a.micro_samples,a.micro_length,a.micro_owner)
+    if a.action!='micro' and any(x is not None for x in (a.micro_suite,*expert_options)):
+        p.error('Use --micro-* only with the micro action')
+    if a.action=='micro':
+        a.micro_suite=a.micro_suite or 'tail'
+        if a.micro_suite not in ('tp','ep') and (any(x is not None for x in expert_options) or a.kernel_cores!='auto'):
+            p.error('Only ep and tp support expert grid, layer and sample options')
+        if a.micro_owner is not None and a.micro_suite!='ep':
+            p.error('--micro-owner requires --micro-suite ep')
+        if a.diagnose or a.operators:
+            p.error('The micro action collects its own timings')
+        a.micro_owner=a.micro_owner or 'busy'
+        a.micro_layers=a.micro_layers or 4
+        a.micro_length=a.micro_length or 128
+        a.micro_samples=a.micro_samples or 32
+    if a.action in ('wo-check','paged-check','comm-check','micro'):
+        valid_modes=('inherit','deterministic') if a.action=='comm-check' else ('inherit',)
+        if a.suite or a.profiles or a.native_only or a.timeout < 1 or a.hccl_mode not in valid_modes:
             p.error('Standalone probes choose their own profiles and HCCL modes and require a positive timeout')
         if a.soc=='auto':a.soc=detect()
         return standalone(a,choose_base(a.soc,a.base_image,a.version))
@@ -347,6 +436,8 @@ def main():
               lengths=lens,tokens=a.tokens,repeat=a.repeat,context=a.context,seed=a.seed,
               temperature=a.temperature,draft=a.draft,memory=a.memory,trust_remote_code=a.trust_remote_code,diagnose=a.diagnose,operators=a.operators)
     plan['hccl_mode']=a.hccl_mode
+    plan['rank_trace']=a.rank_trace
+    plan['record_routes']=a.record_routes
     if a.core:plan['kernel_cores']=a.kernel_cores
     if a.suite:
         plan.update(suite=a.suite,build_profiles=profiles.copy())
@@ -366,6 +457,8 @@ def main():
     image=json.loads(capture([a.docker,'image','inspect',a.image]))[0]
     labels=image['Config']['Labels'] or {}
     if labels.get('io.dsv41.soc')!=a.soc:raise ValueError('image SoC mismatch, rebuild for this node')
+    if a.hccl_mode=='deterministic' and labels.get('io.dsv41.hccl-deterministic')!='1':
+        raise ValueError('Rebuild the image for deterministic reductions')
     if a.hccl_mode!='inherit' and labels.get('io.dsv41.hccl-mode')!='1':
         raise ValueError('Rebuild the image before using --hccl-mode')
     if a.action!='check' and a.aux and labels.get('io.dsv41.aux')!='1':
@@ -392,10 +485,16 @@ def main():
         raise ValueError('rebuild the image with the core profile')
     if a.action!='check' and any(k in EP_GRIDS for k in profiles) and labels.get('io.dsv41.ep-grid')!='1':
         raise ValueError('rebuild the image with the EP8 core profile')
-    if a.action!='check' and OVERLAP_DQ in profiles and labels.get('io.dsv41.tp-overlap')!='1':
+    if a.action!='check' and any(k in TP_OVERLAP for k in profiles) and labels.get('io.dsv41.tp-overlap')!='1':
         raise ValueError('rebuild the image with TP8 overlap support')
-    if a.action!='check' and OVERLAP_EP in profiles and labels.get('io.dsv41.ep-overlap')!='1':
+    if a.action!='check' and any(k in EP_OVERLAP for k in profiles) and labels.get('io.dsv41.ep-overlap')!='1':
         raise ValueError('rebuild the image with EP8 overlap support')
+    if a.action!='check' and any(k in TAIL_PROFILES for k in profiles) and labels.get('io.dsv41.tail')!='1':
+        raise ValueError('rebuild the image with tail support')
+    if a.record_routes and labels.get('io.dsv41.record-routes')!='1':
+        raise ValueError('rebuild this image before using --record-routes')
+    if a.rank_trace and labels.get('io.dsv41.rank-trace')!='1':
+        raise ValueError('rebuild this image before using --rank-trace')
     if a.operators and labels.get('io.dsv41.operators')!='1':
         raise ValueError('rebuild this image before using --operators')
     if a.diagnose and labels.get('io.dsv41.diagnose')!='1':

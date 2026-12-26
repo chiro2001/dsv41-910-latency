@@ -144,7 +144,7 @@ def measure(stream, method, moe, layers, count, seed):
               flush=True)
 
 
-def main(layers, count, seed, experts=384):
+def main(layers, count, seed, experts=384, test=measure):
     from vllm.forward_context import override_forward_context
     import vllm_ascend.ascend_config as cfg
     from vllm_ascend.ops.fused_moe.moe_comm_method import AllGatherCommImpl
@@ -172,8 +172,8 @@ def main(layers, count, seed, experts=384):
     with override_forward_context(ctx), patch.object(cfg, '_ASCEND_CONFIG', config), \
          patch.object(w4, 'draft_megamoe_requires_mxfp', return_value=True), torch.npu.stream(stream):
         w2pad910.install()
-        nz8910.install(draft=experts==128)
-        measure(stream, method, moe, layers, count, seed)
+        nz8910.install(draft=experts==128 or os.getenv('LX_REUSE')=='1')
+        test(stream, method, moe, layers, count, seed)
 
 
 if __name__ == '__main__':

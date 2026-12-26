@@ -63,7 +63,7 @@ std::vector<T> project(const at::TensorList x, const T& packed, const std::optio
         out.push_back(alloc(16,at::kFloat,{n,width}));
 #ifdef LX_DUAL
         if(mode>=0) {
-            TORCH_CHECK(n==6 && mode<6);
+            TORCH_CHECK(n==6 && mode<7);
             out.push_back(alloc(17,at::kChar,{n,5120}));
             out.push_back(alloc(18,at::kFloat,{n}));
             out.push_back(alloc(19,at::kChar,{n,5120}));
@@ -99,7 +99,7 @@ std::vector<T> piece(const at::TensorList x, const T& packed, const T& ws) {
 #endif
 #ifdef LX_DUAL
 std::vector<T> dual(const at::TensorList x, const T& packed, int64_t mode) {
-    TORCH_CHECK(mode>=0 && mode<6);
+    TORCH_CHECK(mode>=0 && mode<7);
     return project(x,packed,std::nullopt,mode);
 }
 #endif

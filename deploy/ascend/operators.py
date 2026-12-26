@@ -203,18 +203,19 @@ def collect(llm, generate, prompt, sampling, tok, args, dest):
     for length in map(int,args.lengths.split(',')):
         folder=dest/'operators'/str(length)
         folder.mkdir(parents=True,exist_ok=False)
-        print('Starting separate rank-zero NPU profile, prompt',length,flush=True)
+        all_ranks=getattr(args,'rank_trace',False)
+        print('Starting separate NPU profile, ranks',8 if all_ranks else 1,'prompt',length,flush=True)
         ids=prompt(tok,length)
         try:
-            ranks=llm.collective_rpc('lx_rank0_profile',args=(str(folder/'raw'),))
+            ranks=llm.collective_rpc('lx_rank0_profile',args=(str(folder/'raw'),all_ranks))
             require(sorted(ranks)==list(range(8)),'Missing profiler RPC participants')
             request=generate(llm,sampling,ids,96,args.temperature,args.seed)
         finally:
-            llm.collective_rpc('lx_rank0_profile',args=('',))
+            llm.collective_rpc('lx_rank0_profile',args=('',all_ranks))
         # Re-check graph, hardware and hook coverage before accepting this capture.
         steady=measure(request,args.profile,args.draft)
         meta=dict(profile=args.profile,length=length,seed=args.seed,temperature=args.temperature,
-                  rank=0,tokens=96,steady_intervals=len(steady[0]))
+                  rank=0,rank_trace=all_ranks,tokens=96,steady_intervals=len(steady[0]))
         (folder/'capture.json').write_text(json.dumps(meta,indent=2)+'\n')
 
 
@@ -228,11 +229,21 @@ def process(directory):
         folder=capture.parent
         meta=json.loads(capture.read_text())
         raw=folder/'raw'
-        if not list(raw.rglob('kernel_details.csv')):
-            from torch_npu.profiler.profiler import analyse
-            analyse(str(raw))
-        path,=raw.rglob('kernel_details.csv')
-        info=summarize(path)
+        def read_rank(root):
+            if not list(root.rglob('kernel_details.csv')):
+                from torch_npu.profiler.profiler import analyse
+                analyse(str(root))
+            path,=root.rglob('kernel_details.csv')
+            return path
+        if meta.get('rank_trace'):
+            import rank_trace
+            paths=[read_rank(raw/f'rank{i}') for i in range(8)]
+            info=summarize(paths[0])
+            comparison=rank_trace.summarize([windows(read_csv(p)[0]) for p in paths])
+            rank_trace.validate(comparison,8,info['cycles'])
+            save(folder/'ranks.json',comparison)
+        else:
+            info=summarize(read_rank(raw))
         save(folder/'summary.json',dict(**meta,**info))
         print('PROFILE',meta['profile'],meta['length'],info['cycles'],'cycles',
               round(info['device_cycle_ms'],4),'ms',info['stage_map'],flush=True)
@@ -249,12 +260,18 @@ def feedback(root, plan, profiles):
     for n in plan['lengths']:
         require(type(n) is int and n>0,'Invalid length')
         fields=[]
+        ranks=[]
         for profile in profiles:
             path=root/profile/'operators'/str(n)/'summary.json'
             item=json.loads(path.read_text())
             require((item['profile'],item['length'],item['seed'],item['temperature'],item['rank'],item['tokens'])
                     == (profile,n,plan['seed'],plan['temperature'],0,96), 'Inconsistent profiler request')
             require(item['cycles']>=6,'Insufficient profiler samples')
+            require(item.get('rank_trace',False) is plan.get('rank_trace',False),'Rank profile flag mismatch')
+            if plan.get('rank_trace'):
+                import rank_trace
+                evidence=json.loads(path.with_name('ranks.json').read_text())
+                ranks.append(rank_trace.validate(evidence,8,item['cycles']))
             cols={'cycles':item['cycles'], 'records':item['records_per_cycle'],
                   'profiled_cycle_ms':item['device_cycle_ms']}
             if item.get('async_records_per_cycle'):
@@ -299,6 +316,8 @@ def feedback(root, plan, profiles):
                         ('paged_prefix','lx_paged_prefix'),
                         ('paged_gather','lx_sparse_gather'),
                         ('paged_sparse','lx_paged_sparse'),
+                        ('rope_lookup','rope_get'),
+                        ('hc_collapse','collapse_end'),
                         ('query','lx_qb8'),
                         ('smla','^SparseFlashMlaVllm$'),
                         ('plans','Metadata|plan_lookup'),
@@ -316,6 +335,8 @@ def feedback(root, plan, profiles):
             require(all(math.isfinite(c[k]) and c[k]>=0 for c in fields if k in c),'Invalid operator time')
             result.append('| '+k+' | '+' | '.join(f'{c[k]:.4f}' if k in c else '—' for c in fields)+' |')
         result.append('')
+        if ranks:
+            result.extend(rank_trace.feedback(ranks,profiles,n))
     note = ('设备时间线来自独立的 96 token 请求。正式速度和数值一致性以 summary.json 为准。'
             'position 为逐位置中位数之和，interval 含启动间隙，kernel 为每步累计设备执行时间。三类数值分别阅读。')
     return note+'\n\n'+'\n'.join(result)

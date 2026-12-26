@@ -10,7 +10,7 @@ import tempfile
 
 from verify import read, operators
 from verify_t6probe import check_run, records
-from report import CORE_DQ, CORE_EP, OVERLAP_EP, OVERLAP_DQ
+from report import CORE_DQ, CORE_EP, OVERLAP_EP, OVERLAP_DQ, TAIL_DQ, TAIL_EP
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / 'core'
@@ -30,7 +30,13 @@ def check_weight_reads():
             assert '#define LX_NO_L2 1' in (root/f'wo8{mode}.asc').read_text()
         for stem in ['splitgate','dualgate']:
             s=(root/f'tpbuild/{stem}.asc').read_text()
-            assert s.count('constexpr int Early=Ahead?4096:0,Prefix=Ahead?0:1024;')==1
+            if stem=='splitgate':
+                assert s.count('constexpr int Early=Ahead?4096:0,Prefix=Ahead?0:1024;')==1
+            else:
+                assert s.count('lx_dual_gate<')==7
+                for mode in range(7):
+                    params='512,2048,2048,1' if mode==6 else f'{256 if mode<3 else 512},0,1024,{mode%3}'
+                    assert f'if(mode=={mode}) lx_dual_gate<1,{params}>' in s
             assert s.count('gate<D,Prefix>')==1 and 'constexpr int D=512' not in s
         # Only the first read runs while mHC still owns half of L1.
         # Later reads can reuse its upper 64 KiB after project().
@@ -107,7 +113,7 @@ def ep_worker():
     assert not rows
 
 
-def trace(name,n,grid,ep=False,overlap=False,*,data=DATA):
+def trace(name,n,grid,ep=False,overlap=False,*,data=DATA,tail=False):
     for suffix in ('','L'):
         p = data/(name+suffix+'kernels.csv')
         stats = operators.summarize(p)
@@ -120,6 +126,8 @@ def trace(name,n,grid,ep=False,overlap=False,*,data=DATA):
         assert abs(sum(stats['stage_cycle_ms'].values())-stats['device_cycle_ms']) < 1e-5
         def calls(needle):
             return sum(x['calls_per_step'] for x in stats['by_name'] if needle in x['op'])
+        if tail:
+            assert overlap and calls('rope_get')==4 and calls('collapse_end')==2
         if ep:
             up,down='lx_ep8_gemmILj5120','lx_ep8_gemmILj2304'
             assert calls(up)==calls(down)==calls('lxr_ffn_gate')==43
@@ -152,7 +160,7 @@ def trace(name,n,grid,ep=False,overlap=False,*,data=DATA):
         print(name+suffix, 'cycles',stats['cycles'],'device ms',round(stats['device_cycle_ms'],5))
 
 
-def engine(name,n,grid,ep=False,overlap=False,*,data=DATA):
+def engine(name,n,grid,ep=False,overlap=False,*,data=DATA,tail=False):
     if ep:
         path=ROOT / f'eprej{n}.jsonl'
         original=(read(path,n,'native-ep','',reject=True)[0],
@@ -164,6 +172,16 @@ def engine(name,n,grid,ep=False,overlap=False,*,data=DATA):
     assert rows[0]['resident_w1'] is (not ep) and rows[0]['draft_bias']
     assert all(s['bias_steps']==list(range(5)) for s in rows[0]['shards'])
     profile=(OVERLAP_EP if ep else OVERLAP_DQ) if overlap else (CORE_EP if ep else CORE_DQ)
+    if tail:
+        assert overlap
+        profile=TAIL_EP if ep else TAIL_DQ
+        for row in rows:
+            if row['kind']=='timing':
+                assert len(row['hbm'])==n
+                for x in row['hbm']:
+                    assert 0 < x['allocated'] <= x['peak'] <= x['peak_reserved'] <= x['total']
+                    assert x['allocated'] <= x['reserved'] <= x['peak_reserved']
+                    assert 0 < x['free'] <= x['total']
     digests,_ = read(p,n,profile,'meta910,engram910,scan910,dynamic910',reject=True)
     counts = [x['counters'] for x in rows if x['kind']=='timing']
     assert len(counts)==6 and len(digests)==7 and (digests,counts)==original
@@ -174,7 +192,7 @@ def engine(name,n,grid,ep=False,overlap=False,*,data=DATA):
                 assert plan['physical']==plan['effective']==[24,48] and plan['grid']==grid
                 assert plan['request']==('20' if grid==20 else 'auto')
                 assert not hooks['wo8_layers']['rejected']
-    trace(name,n,grid,ep,overlap,data=data)
+    trace(name,n,grid,ep,overlap,data=data,tail=tail)
 
 
 if __name__=='__main__':

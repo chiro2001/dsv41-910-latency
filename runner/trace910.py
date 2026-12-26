@@ -168,6 +168,8 @@ def fetch(worker, next_diag=False):
             out['hooks']['boundary910']=sys.modules['boundary910'].coverage()
         if 'paged910' in sys.modules:
             out['hooks']['paged910']=sys.modules['paged910'].coverage()
+        if 'tail910' in sys.modules:
+            out['hooks']['tail910']=sys.modules['tail910'].coverage()
         if 'c2meta910' in sys.modules:
             ep=os.getenv('LX_STREAM_EP')=='1'
             experts=sys.modules['ep8910' if ep else 'nz8910']
@@ -249,14 +251,25 @@ class TimingExtension:
                 importlib.import_module(mod.strip()).install()
                 print('LX worker applied',mod,flush=True)
 
+    def lx_route_begin(self):
+        import routes910
+        return routes910.begin(self)
+
+    def lx_route_finish(self):
+        import routes910
+        return routes910.finish(self)
+
     def lx_install(self, diagnostics=True):
         return install(self,diagnostics)
 
     def lx_fetch(self, next_diag=False):
         return fetch(self, next_diag)
 
-    def lx_rank0_profile(self,path):
-        if int(self.rank)==0:
+    def lx_rank0_profile(self,path,all_ranks=False):
+        if int(self.rank)==0 or all_ranks:
+            if path and all_ranks:
+                from pathlib import Path
+                path=str(Path(path)/f'rank{int(self.rank)}')
             if path:
                 import torch
                 import torch_npu.profiler as prof

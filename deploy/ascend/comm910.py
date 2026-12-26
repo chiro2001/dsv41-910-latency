@@ -26,6 +26,8 @@ def configured(mode):
         env.pop('HCCL_OP_EXPANSION_MODE',None)
     elif mode=='aiv':
         env['HCCL_OP_EXPANSION_MODE']='AIV'
+    elif mode=='deterministic':
+        env['HCCL_DETERMINISTIC']='true'
     elif mode!='inherit':
         raise ValueError('Unknown HCCL selection')
     return env
@@ -33,10 +35,10 @@ def configured(mode):
 
 def apply_mode(mode):
     """Called before torch and HCCL are imported in an isolated engine process."""
-    key='HCCL_OP_EXPANSION_MODE'
     env=configured(mode)
-    if key in env:os.environ[key]=env[key]
-    else:os.environ.pop(key,None)
+    for key in ('HCCL_OP_EXPANSION_MODE','HCCL_DETERMINISTIC'):
+        if key in env:os.environ[key]=env[key]
+        else:os.environ.pop(key,None)
     return settings(os.environ)
 
 
@@ -176,6 +178,7 @@ def main():
     p.add_argument('--world',type=int,choices=(2,8),default=8)
     p.add_argument('--repeats',type=int,default=64)
     p.add_argument('--passes',type=int,choices=(1,2),default=2)
+    p.add_argument('--compare',choices=('expansion','deterministic'),default='expansion')
     p.add_argument('--worker',type=Path)
     p.add_argument('--output',type=Path)
     a=p.parse_args()
@@ -184,6 +187,10 @@ def main():
         return worker(a.worker,a.world,a.repeats)
     if a.output and a.output.exists():p.error('Choose a new output file')
     modes=['inherit','default' if os.getenv('HCCL_OP_EXPANSION_MODE')=='AIV' else 'aiv']
+    if a.compare=='deterministic':
+        modes=['inherit','deterministic']
+        if settings(configured(modes[0]))==settings(configured(modes[1])):
+            raise ValueError('HCCL_DETERMINISTIC is already true. No distinct baseline to measure.')
     if a.passes==2:modes+=modes[::-1]
     results=[]
     for mode in modes:

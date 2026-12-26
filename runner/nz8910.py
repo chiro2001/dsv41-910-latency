@@ -169,7 +169,7 @@ def install(draft=False):
     _overlap=os.getenv('LX_TP_OVERLAP')=='1'
     binding = 'nz8_resident_op.so' if probe else 'nz8_op.so'
     request = os.getenv('LX_KERNEL_CORES')
-    if _overlap and (not draft or request is None or os.getenv('LX_DUAL_MODE')!='4'
+    if _overlap and (not draft or request is None or os.getenv('LX_DUAL_MODE')!=('6' if os.getenv('LX_TAIL')=='1' else '4')
                      or os.getenv('LX_SHARE_ADD')!='1'):
         raise RuntimeError('TP8 overlap needs the dual quantizer, K320, core plan and fused add')
     if request is not None:

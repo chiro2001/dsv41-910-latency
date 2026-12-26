@@ -8,6 +8,10 @@
 
 文中 L128 和 L2048 分别指 128 和 2048 个输入 token。两组默认各生成 512 个 token。每次 DSpark 给出 5 个草稿，主干一次验证 6 个位置，step 为稳定期相邻两轮的入口间隔。归一化吞吐为 `4661 / step_ms`，实际吞吐另按首尾输出时间和实际 token 数计算。
 
+## 无权重快速筛选
+
+先按[当前任务](agent-next.md)选择 P0 到 P3。算子变化优先运行[单卡微基准](micro-910.md)。只启动基础镜像和选定脚本，使用独立的 dummy 权重，不需要配置 `MODEL_DIR`。运行 `./bench8.sh micro --offline --version 0.35 --devices 0 --micro-suite tail` 可单独检查 T5/T6 位置查表和 mHC 末端。把 0 替换为已分配的设备号。
+
 ## 单设备快速排查 Wo 投影
 
 若曾出现 `LX_WO8 Wo_A preflight mismatch`，先在一张空闲设备上运行。以下命令直接使用本地 0.35 openEuler 基础镜像，只编译两个输出投影。容器不挂载模型，不启动 HCCL。A3 可改用 `--soc a3`，也可省略 `--soc` 自动识别。指定单个设备编号，或从已有八设备列表取第一个。
@@ -26,6 +30,8 @@
 OUT="runs/comm-$(date +%Y%m%d-%H%M%S)"
 ./bench8.sh comm-check --soc a2 --version 0.35 --offline --output "$OUT"
 ```
+
+可另传 `--hccl-mode deterministic`，比较继承配置与 `HCCL_DETERMINISTIC=true`，保留其余环境变量。参考 [CANN 确定性配置](https://www.hiascend.com/doc_center/source/zh/canncommercial/900/API/hcclug/hcclenvref_07_0010.html)。已经打开该设置的镜像没有可比较的变化。此选项仅用于定位数值不稳，不能保证模型输出一致。下列 ABBA 说明适用于默认展开模式对照。
 
 1. 保留输出的四行 `HCCL_GRAPH` 和本地 `$OUT/comm.json`。采用 ABBA 顺序，每次用独立的 torchrun 启动。A 保留镜像环境，B 显式请求 AIV。如果镜像本身设置了 AIV，B 会清除展开模式以测默认行为。不会清除确定性设置。检查每个结果中的 `env`。
 2. 每次图回放连续执行 81 次 6×5120 和 7 次 5×5120 的 BF16 SUM，对应单步的两种主要消息尺寸。64 个计时样本分别取 8 个 rank 的最大时长，汇报均值、中位数、P95 和单次均值。验证精确整数输入，再用同一组随机 BF16 图回放 6 次，报告各 rank 是否相等、各次是否相等及相对 FP32 和的最大绝对误差。
@@ -65,7 +71,9 @@ OUT="runs/tp8-$(date +%Y%m%d-%H%M%S)"
 cat "$OUT/summary.operators.md"
 ```
 
-- `--operators` 默认关闭，需要本版或更新的镜像，标签为 `io.dsv41.operators=1`。每组正式计时及可选的 `--diagnose` 结束后，各输入长度另发一个 96 token 请求。仅 rank 0 采集 Level0 NPU 数据。引擎退出后在同一容器中解析，避免守护进程再启动子进程。原始文件保留在对应组的 `operators/<长度>/raw/`，预留足够磁盘空间。
+- `--rank-trace` 额外开启 `--operators`，在独立请求采集八个 rank，原始数据分开写入 `raw/rank0` 到 `raw/rank7`。预留足够空间。各长度的 `ranks.json` 和摘要记下 88 个区间，含逐段最大时间、各 rank 的平均间隔与平均归约时间。[计算口径与局限](tail-910.md#怎样看负载差和通信)。
+- `--record-routes` 仅适用于草稿图。各组在额外请求中按层记录专家负载。默认反馈只包含均值和一致性状态。索引在各层各区间独立重新编号。原始 `routes.json` 留在本地。仅对仓库固定公开提示词、得到单独批准且所有 rank 一致时，可用 `python3 deploy/ascend/feedback.py --run "$OUT" --round "$ROUND" --route-profile "$PROFILE"` 生成独立回放包。禁止传出业务路由。
+- `--operators` 默认关闭，需要本版或更新的镜像，标签为 `io.dsv41.operators=1`。每组正式计时及可选的 `--diagnose` 结束后，各输入长度另发一个 96 token 请求。默认仅 rank 0 采集 Level0 NPU 数据。引擎退出后在同一容器中解析，避免守护进程再启动子进程。原始文件保留在对应组的 `operators/<长度>/raw/`，预留足够磁盘空间。
 - `summary.operators.md` 只列固定的组名、指标和数值，便于回传。每组的 `operators/<长度>/summary.json` 留在内网，`by_name` 提供每个算子的平均调用次数、每次耗时和每步累计耗时。脚本核对跨步的 40 层主干和 3 层草稿，按时间和持续时长去掉可识别的 HCCL 重复记录。内核耗时可能重叠，包含空隙的设备周期与正式的未插桩平均 step 也可能有差别。
 - 稳态算子序列恒定时，`position_medians_ms` 按每个位置的设备执行时间取中位数后求和。只有命中已校验的原生或 Q_B 序列且阶段覆盖可验证时，才会给出与 Track F、MIX 对应的近似分组和各阶段的起点间隔。序列无法识别时为 `unsupported`，继续保留算子汇总。表中的缺项不按零处理。
 - 每轮反馈写明代码版本、镜像、W2 K、配置、各长度的 mean/P95、实际 TPS、接受长度、折算 TPS、贪心一致性、GSM8K 进度和首次出错原因。附 `summary.operators.md` 及 `summary.json` 内 `diagnostics` 的事件均值即可。正式速度以未插桩数据为准。对外反馈前检查内容，勿发送原始日志、trace、权重、敏感地址或凭据。
@@ -374,6 +382,9 @@ cat "$OUT/summary.operators.md"
 
 | 选项 | 实际执行顺序 |
 |---|---|
+| `--suite tail-ep` | `native-ep,fast-qb-wo-overlap-ep,fast-qb-wo-tail-ep` |
+| `--suite tail-tp` | `native,fast-qb-wo-overlap-dq,fast-qb-wo-tail-dq`，K=288 改用 `native,fast-qb,fast-qb-wo-add` |
+| `--suite tail` | 先 tail-ep 后 tail-tp，详情见[位置查表和输出合并](tail-910.md) |
 | `--suite adaptive` | `native-ep,fast-qb-ep,fast-qb-wo-core-ep,native,fast-qb,fast-qb-wo-core-dq`，K=288 时仅末组改为 `fast-qb-wo-add` |
 | `--suite core-ep` | `native-ep,fast-qb-ep,fast-qb-wo-add-ep,fast-qb-wo-core-ep` |
 | `--suite overlap-tp` | `native,fast-qb,fast-qb-wo-core-dq,fast-qb-wo-overlap-dq`，K=288 时采用 `native,fast-qb,fast-qb-wo-add` |

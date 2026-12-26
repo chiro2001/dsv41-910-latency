@@ -153,7 +153,7 @@ def install():
                 os.getenv('LX_TP8_W2_PAD')!='1' or os.getenv('LX_SHARE_MODE')!='1,1'):
             raise ValueError('Dual quantization needs TP8, W2 K=320, W8 shared MLP and mHC projections')
         _dual_mode=int(os.environ['LX_DUAL_MODE'])
-        if _dual_mode not in range(6):
+        if _dual_mode not in range(7) or (_dual_mode==6 and os.getenv('LX_TAIL')!='1'):
             raise ValueError('Invalid dual quantizer mode')
         import nz8910,share8
         nz8910._from_gate=share8._from_gate=consume_quant

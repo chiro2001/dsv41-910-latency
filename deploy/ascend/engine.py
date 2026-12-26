@@ -14,7 +14,7 @@ from time import perf_counter
 from board import classify
 from report import (AUX_PROFILES, W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES, SPARSE_PROFILES, DUAL_PROFILES, INVERSE_PROFILES, ADD_PROFILES, PROFILES,
                     NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, CORE_PROFILES, REUSE_PROFILES,
-                    OVERLAP_EP, OVERLAP_DQ, check_inspection, measure, save)
+                    EP_OVERLAP, TP_OVERLAP, TAIL_PROFILES, TAIL_DQ, check_inspection, measure, save)
 from weights import require, validate
 
 ROOT = Path('/results')
@@ -189,16 +189,21 @@ def configure_profile(a, prefix=''):
         os.environ['LX_SHARE_ADD']='1'
     if a.profile in DUAL_PROFILES:
         require(a.w2_k==320, 'Dual quantization requires TP8 W2 physical K=320')
-        os.environ['LX_DUAL_MODE']='4'
+        os.environ['LX_DUAL_MODE']='6' if a.profile==TAIL_DQ else '4'
     if a.profile in REUSE_PROFILES:
         os.environ['LX_REUSE']='1'
         os.environ['LX_PATCH']+=',bias910,c2meta910'
     if a.profile in CORE_PROFILES:
         os.environ['LX_KERNEL_CORES']=a.kernel_cores
-    if a.profile==OVERLAP_DQ:
+    if a.profile in TP_OVERLAP:
         os.environ['LX_TP_OVERLAP']='1'
-    if a.profile==OVERLAP_EP:
+    if a.profile in EP_OVERLAP:
         os.environ['LX_EP_OVERLAP']='1'
+    if a.profile in TAIL_PROFILES:
+        os.environ['LX_TAIL']='1'
+        os.environ['LX_PATCH']+=',tail910'
+    if getattr(a,'record_routes',False):
+        os.environ['LX_PATCH']=(os.getenv('LX_PATCH','')+',routes910').lstrip(',')
 
 
 def run(a):
@@ -240,7 +245,10 @@ def run(a):
     if a.operators:
         from operators import collect
         collect(llm, generate, prompt, SamplingParams, tokenizer, a, ROOT)
-    return dict(options=options, diagnose=a.diagnose, operators=a.operators, w2_k=a.w2_k, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''),
+    if a.record_routes:
+        from route_data import collect
+        collect(llm, generate, prompt, SamplingParams, tokenizer, a, ROOT)
+    return dict(options=options, record_routes=a.record_routes, diagnose=a.diagnose, operators=a.operators, rank_trace=a.rank_trace, w2_k=a.w2_k, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''),
                 qb_mode=int(os.environ.get('LX_QB_ROPE', -1)), wo8=os.getenv('LX_WO8') == '1',
                 stream_ep=os.getenv('LX_STREAM_EP') == '1', aux=os.getenv('LX_AUX') == '1',
                 share8=os.getenv('LX_SHARE_MODE'), wkv='nd' if os.getenv('LX_WKV_NZ')=='0' else None,
@@ -248,6 +256,7 @@ def run(a):
                 shared_add=os.getenv('LX_SHARE_ADD')=='1',
                 ep_overlap=os.getenv('LX_EP_OVERLAP')=='1',
                 tp_overlap=os.getenv('LX_TP_OVERLAP')=='1',
+                tail=os.getenv('LX_TAIL')=='1',
                 reuse=os.getenv('LX_REUSE')=='1',
                 kernel_cores=os.getenv('LX_KERNEL_CORES'),
                 inverse=os.getenv('LX_PAGED_INVERSE')=='1',
@@ -261,7 +270,7 @@ def main():
     p.add_argument('profile', choices=['check', *PROFILES])
     p.add_argument('--w2-k', type=int, choices=(288, 320, 2304))
     p.add_argument('--kernel-cores', choices=('auto','20','24'), default='auto')
-    p.add_argument('--hccl-mode', choices=('inherit','default','aiv'), default='inherit')
+    p.add_argument('--hccl-mode', choices=('inherit','default','aiv','deterministic'), default='inherit')
     p.add_argument('--soc', choices=['a2', 'a3'], required=True)
     p.add_argument('--lengths', required=True)
     for name in ('tokens', 'repeat', 'context', 'seed'):
@@ -271,8 +280,11 @@ def main():
     p.add_argument('--draft', choices=['graph', 'eager'], required=True)
     p.add_argument('--trust-remote-code', action='store_true')
     p.add_argument('--diagnose', action='store_true')
+    p.add_argument('--rank-trace',action='store_true')
+    p.add_argument('--record-routes',action='store_true')
     p.add_argument('--operators', action='store_true')
     a = p.parse_args()
+    if a.rank_trace and not a.operators:p.error('--rank-trace requires --operators')
     from comm910 import apply_mode
     env=apply_mode(a.hccl_mode)
     checkpoint = validate(MODEL)

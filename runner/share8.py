@@ -178,7 +178,7 @@ def install():
             return True
         Runner._shared_gate_add_enabled=property(gate_add)
     tp_overlap=os.getenv('LX_TP_OVERLAP')=='1'
-    if tp_overlap and (not merge or os.getenv('LX_NZ8')!='1' or os.getenv('LX_DUAL_MODE')!='4'
+    if tp_overlap and (not merge or os.getenv('LX_NZ8')!='1' or os.getenv('LX_DUAL_MODE')!=('6' if os.getenv('LX_TAIL')=='1' else '4')
                        or (u,d)!=(1,1) or os.getenv('LX_STREAM_EP')=='1'):
         raise ValueError('TP8 overlap needs the K320 dual quantizer and 32-column W8 up weights')
     if os.getenv('LX_EP_OVERLAP')=='1':

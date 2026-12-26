@@ -141,6 +141,7 @@ def launch(a):
             assert all(len(ts)==len(values[0]) for ts in values)
             emit(kind='timing',prompt=length,tokens=a.tokens,seed=77+k,ms=values,
                  upper=[row.get('graph_limit',0) for row in details[0]['rows']] if 'dynamic910' in a.extras else [],
+                 hbm=[dict(s.get('memory',{}),peak=s['peak']) for s in details],
                  output=r['output_sha256'],counters=r['counters'],decode_s=r['decode_s'],
                  hooks=[s['hooks'] for s in details] if not k else [])
             print('SHARD8 step',length,k,len(values[0]),list(map(mean,values)),flush=True)
@@ -158,11 +159,20 @@ def launch(a):
             continue
         # Separate request after all wall-time samples and event diagnostics.
         ids=engine.prompt(tok,size)
-        llm.collective_rpc('lx_profile0',args=(str(path.resolve()),))
+        llm.collective_rpc('lx_rank0_profile',args=(str(path.resolve()),a.rank_trace))
         try:
             engine.generate(llm,SamplingParams,ids,64,1.,77)
         finally:
-            llm.collective_rpc('lx_profile0',args=('',))
+            llm.collective_rpc('lx_rank0_profile',args=('',a.rank_trace))
+
+
+    if a.record_routes:
+        from route_data import collect
+        a.record_routes.mkdir(parents=True,exist_ok=False)
+        a.lengths='128,2048'
+        a.temperature=1.
+        a.seed=77
+        collect(llm,engine.generate,engine.prompt,SamplingParams,tok,a,a.record_routes,n)
 
 
 if __name__=='__main__':
@@ -184,11 +194,13 @@ if __name__=='__main__':
     p.add_argument('--draft-bias',action='store_true',help='fold draft Markov bias into the two categorical kernels')
     p.add_argument('--validate-aux',action='store_true',help='run eager host comparisons, invalidates timings')
     p.add_argument('--extras',default='',help='comma-separated extra experiments')
+    p.add_argument('--record-routes',type=Path,help='write separate untimed route samples in a new directory')
+    p.add_argument('--rank-trace',action='store_true',help='capture each physical rank under its own profile directory')
     p.add_argument('--profdir',type=Path,help='optional Level0 capture for rank 0 only')
     p.add_argument('--profdir-long',type=Path,help='independent Level0 capture for L=2048, rank 0 only')
     p.add_argument('--w2-k',type=int,choices=(288,320),default=320)
     p.add_argument('--kernel-cores',choices=('auto','20','24'),default='auto')
-    p.add_argument('--hccl-mode',choices=('inherit','default','aiv'),default='inherit')
+    p.add_argument('--hccl-mode',choices=('inherit','default','aiv','deterministic'),default='inherit')
     p.add_argument('--profile',choices=['native-ep','fast-qb-ep','fast-qb-stream-ep','fast-qb-wo-stream-ep',
                                         'native','nz','nz-draft','fast-qb','fast-qb-wo','fast-qb-wo-nz-draft',
                                         'fast-qb-wo-stream-aux-ep','fast-qb-wo-nz-draft-aux',
@@ -201,10 +213,14 @@ if __name__=='__main__':
                                         'fast-qb-wo-inverse','fast-qb-wo-inverse-dq','fast-qb-wo-inverse-ep',
                                         'fast-qb-wo-add','fast-qb-wo-add-dq','fast-qb-wo-add-ep',
                                         'fast-qb-wo-reuse-dq','fast-qb-wo-core-dq','fast-qb-wo-core-ep',
-                                        'fast-qb-wo-overlap-ep','fast-qb-wo-overlap-dq'],default='native-ep')
+                                        'fast-qb-wo-overlap-ep','fast-qb-wo-overlap-dq',
+                                        'fast-qb-wo-tail-ep','fast-qb-wo-tail-dq'],default='native-ep')
     a=p.parse_args()
-    if a.kernel_cores!='auto' and a.profile not in ('fast-qb-wo-core-dq','fast-qb-wo-core-ep','fast-qb-wo-overlap-ep','fast-qb-wo-overlap-dq'):
+    from report import CORE_PROFILES
+    if a.kernel_cores!='auto' and a.profile not in CORE_PROFILES:
         p.error('--kernel-cores is only used by the core profile')
+    if a.rank_trace and (a.physical!=2 or not a.profdir or not a.profdir_long):
+        p.error('--rank-trace requires two physical ranks and both profile directories')
     if a.profdir and a.profdir_long and a.profdir.resolve()==a.profdir_long.resolve():
         p.error('Use separate output directories for the two profiles')
     launch(a)

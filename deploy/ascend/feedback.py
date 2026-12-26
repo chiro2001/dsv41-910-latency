@@ -1,4 +1,4 @@
-"""Build one local, reviewable JSON from an existing 8-rank benchmark or communication probe."""
+"""Build one local, reviewable JSON from an existing benchmark or model-free probe."""
 import argparse
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
@@ -15,7 +15,7 @@ import report
 from weights import require
 
 SCHEMA='dsv41-910-feedback-v1'
-SETTINGS=('lengths','context','memory','repeat','tokens','temperature','seed','diagnose','operators','rank_trace')
+SETTINGS=('lengths','context','memory','repeat','tokens','temperature','seed','diagnose','operators','rank_trace','record_routes')
 GRID=('physical','effective','grid','w1_blocks','w2_blocks','shared_up_blocks','shared_down_blocks')
 COMMS=('world','repeats','reduces','mean_ms','p50_ms','p95_ms','us_per_call','compute_ms','combined_ms',
        'added_ms','exact_elements','fp_replay_stable','fp_ranks_equal','fp_max_abs')
@@ -53,6 +53,29 @@ def communication(path):
     return result
 
 
+def micro(path):
+    import micro910
+    report=micro910.read(path)
+    cfg=report['config']
+    return dict(kind='micro',soc=cfg['soc'],revision=cfg['revision'],micro=report)
+
+
+def route_packet(root,profile):
+    from route_data import inspect_samples
+    plan=json.loads((root/'plan.json').read_text())
+    require(plan.get('record_routes') is True and profile in report.PROFILES and
+            profile in plan['profiles'] and plan['soc'] in ('a2','a3'), 'Choose a recorded profile')
+    revision=plan.get('image_revision') or plan['revision']
+    require(re.fullmatch(r'[0-9a-f]{7,40}(-dirty)?',revision),'Need the benchmark image revision')
+    lengths=plan['lengths']
+    require(all(type(n) is int and 16<=n<=16384 for n in lengths),'Invalid lengths')
+    labels,stats=inspect_samples(root/profile/'routes.json',profile,lengths)
+    require(all(all(entry['agreement'].values()) for entry in stats.values()),
+            'Route IDs differ across ranks. Export only the aggregate benchmark.')
+    return dict(soc=plan['soc'],revision=revision,kind='routes',profile=profile,
+                settings=fields(plan,SETTINGS),world=8,samples=labels)
+
+
 def benchmark(root,selected=None):
     plan=json.loads((root/'plan.json').read_text())
     groups=plan['profiles'] if selected is None else selected
@@ -85,7 +108,7 @@ def benchmark(root,selected=None):
              profiles={},comparisons={},failed_comparisons=audit['failed_comparisons'])
     for profile in groups:
         item=dict(metrics=numbers(audit['profiles'][profile]))
-        for key in ('wo_native_fallback','paged_native_fallback','diagnostics'):
+        for key in ('wo_native_fallback','paged_native_fallback','diagnostics','route_load'):
             if profile in audit.get(key,{}):
                 item[key]=numbers(audit[key][profile])
         if profile in audit.get('expert_grids',{}):
@@ -112,15 +135,33 @@ def benchmark(root,selected=None):
     return out
 
 
+def accuracy(packet,results):
+    """Attach operator-provided GSM8K counts. They never change the latency audit."""
+    require(packet['kind']=='bench','Accuracy applies only to model benchmark packets')
+    counts={}
+    for s in results:
+        match=re.fullmatch(r'([a-z0-9-]+)=([0-9]{1,5})/([0-9]{1,5})',s)
+        require(match and match[1] in packet['profiles'] and match[1] not in counts,
+                'Expected a unique completed group and GSM8K counts, such as native-ep=198/200')
+        correct,total=map(int,match.groups()[1:])
+        require(0<=correct<=total and total>0,'Invalid correct/total counts')
+        counts[match[1]]=dict(correct=correct,total=total)
+    packet['reported_gsm8k']=counts
+
+
 def write(packet,dest,round_id,assessment):
     require(type(round_id) is int and 0<=round_id<=99999,'Invalid round number')
     require(assessment in ('observe','retest','rollback','review'),'Unknown assessment')
     date=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     body=dict(schema=SCHEMA,round=round_id,created_utc=date,assessment=assessment,**packet)
-    data=(json.dumps(body,ensure_ascii=False,allow_nan=False,sort_keys=True,indent=2)+'\n').encode()
+    opts=dict(separators=(',',':')) if body['kind']=='routes' else dict(indent=2)
+    data=(json.dumps(body,ensure_ascii=False,allow_nan=False,sort_keys=True,**opts)+'\n').encode()
     require(len(data)<16*1024*1024,'Reduce the number of profiles in this packet')
     digest=hashlib.sha256(data).hexdigest()
-    file=dest/f'dsv41-910-{body["soc"]}-r{round_id}-{body["kind"]}-{date}-{digest[:12]}.json'
+    label=body['kind']
+    if label=='micro':
+        label+='-'+body['micro']['config']['suite']
+    file=dest/f'dsv41-910-{body["soc"]}-r{round_id}-{label}-{date}-{digest[:12]}.json'
     dest.mkdir(parents=True,exist_ok=True)
     with os.fdopen(os.open(file,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'wb') as stream:
         stream.write(data)
@@ -135,19 +176,32 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     src=p.add_mutually_exclusive_group(required=True)
     src.add_argument('--run',type=Path,help='bench8 output directory')
+    src.add_argument('--micro',type=Path,help='standalone micro.json, no checkpoint required')
     src.add_argument('--comm',type=Path,help='comm-check output comm.json')
     p.add_argument('--soc',choices=('a2','a3'),help='required for communication only')
+    p.add_argument('--route-profile',choices=report.PROFILES,
+                   help='separately export reindexed load labels for one approved benchmark profile')
     p.add_argument('--profiles',help='comma-separated completed groups to export from a partial run')
     p.add_argument('--round',type=int,required=True)
+    p.add_argument('--gsm8k',action='append',metavar='GROUP=CORRECT/TOTAL',
+                   help='optional operator-reported counts for one completed group. Repeat for each group')
     p.add_argument('--assessment',choices=('observe','retest','rollback','review'),default='observe')
     p.add_argument('--dest',type=Path,default=Path('runs/feedback'))
     a=p.parse_args()
-    if a.run:
+    if a.micro:
+        if a.profiles or a.route_profile or a.soc or a.gsm8k:
+            p.error('Use --micro without model, accuracy or communication options')
+        body=micro(a.micro)
+    elif a.run:
         if a.soc:p.error('The benchmark already records the device series')
-        body=benchmark(a.run,a.profiles.split(',') if a.profiles else None)
+        if a.profiles and a.route_profile:p.error('Choose a benchmark or a route sample, not both')
+        body=(route_packet(a.run,a.route_profile) if a.route_profile else
+              benchmark(a.run,a.profiles.split(',') if a.profiles else None))
     else:
-        if not a.soc or a.profiles:p.error('--comm requires --soc and no --profiles')
+        if not a.soc or a.profiles or a.route_profile:p.error('--comm requires --soc and no --profiles')
         body=dict(soc=a.soc,kind='comm',passes=communication(a.comm))
+    if a.gsm8k:
+        accuracy(body,a.gsm8k)
     write(body,a.dest,a.round,a.assessment)
 
 

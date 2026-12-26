@@ -17,6 +17,7 @@ import comm910
 import engine
 import host
 import report
+import rank_trace
 import weights
 
 
@@ -39,7 +40,8 @@ class HostTests(unittest.TestCase):
                 self.assertNotIn('/weights',' '.join(cmd))
                 self.assertTrue(cmd[-1].endswith('inside.sh comm-check'))
                 records=[]
-                for mode in ('inherit','aiv','aiv','inherit'):
+                alt = 'deterministic' if 'DSV41_COMM_COMPARE=deterministic' in cmd else 'aiv'
+                for mode in ('inherit',alt,alt,'inherit'):
                     rows=[dict(rank=i,env=comm910.settings(comm910.configured(mode)),
                                ms=[1+i*.1]*64,compute_ms=[8.]*64,combined_ms=[10.]*64,fp_hashes=['fp']*6,fp_max_abs=.01,
                                exact_elements=comm910.ELEMENTS*15) for i in range(8)]
@@ -49,6 +51,11 @@ class HostTests(unittest.TestCase):
                     records.append(summary)
                 (dest/'comm.json').write_text(json.dumps(records))
             with patch.object(sys,'argv',args),patch.object(host.subprocess,'run',side_effect=fake):
+                host.main()
+            args[-1]=str(Path(tmp)/'det')
+            dest=Path(args[-1])
+            args+=['--hccl-mode','deterministic']
+            with patch.object(sys,'argv',args),patch.object(host.subprocess,'run',side_effect=fake),patch.dict(os.environ,{'HCCL_DETERMINISTIC':'false'}):
                 host.main()
             rows=json.loads((dest/'comm.json').read_text())[0]['ranks']
             rows[5]['fp_hashes'][1]='drift'
@@ -353,8 +360,10 @@ def trace(rank, fast, count, graph):
         hooks['share8'].update(add=43)
     if os.getenv('LX_EP_OVERLAP')=='1' or os.getenv('LX_TP_OVERLAP')=='1':
         hooks['share8'].update(overlap=43)
-    if os.getenv('LX_DUAL_MODE')=='4':
-        hooks['boundary910']['dual']=dict(mode=4,routed=40,shared=40)
+    if os.getenv('LX_TAIL')=='1':
+        hooks['tail910']=dict(rope_checked=[5,6], rope_used=[5,6], head_checked=[5,6], head_captured=[5,6])
+    if os.getenv('LX_DUAL_MODE') in ('4','6'):
+        hooks['boundary910']['dual']=dict(mode=int(os.environ['LX_DUAL_MODE']),routed=40,shared=40)
     if os.getenv('LX_REUSE')=='1':
         hooks['boundary910'].update(piece=39)
         hooks['paged910'].update(gathers=8,reused=30)
@@ -422,6 +431,22 @@ class FakeLLM:
                          if os.getenv('LX_NZ5') == '1' else {},
                          w2_pad=dict(layers=43, rows=[15,36]) if padded else {},
                          speculator='AscendDSparkSpeculator') for i in reversed(range(8))]
+        if method == 'lx_route_begin':
+            assert not getattr(self,'profile_active',False)
+            self.routes_started=True
+            return list(range(8))
+        if method == 'lx_route_finish':
+            import route_data
+            assert self.routes_started
+            self.routes_started=False
+            ids={}
+            for name,(layers,t,k,cap) in route_data.SPECS.items():
+                rows=[[[(i*13+layer+j)%(8*cap) for j in range(t*k)] for layer in range(layers)]
+                      for i in range(10)]
+                ids[name]=route_data.aliases(rows,name)
+            return [dict(rank=i,steps=10,first_step=1,target_sha256='sensitive-target',
+                         draft_sha256='sensitive-draft',**({'ids':ids} if i==0 else {}))
+                    for i in reversed(range(8))]
         if method == 'lx_rank0_profile':
             if args[0]:
                 assert not getattr(self, 'profile_active', False)
@@ -445,8 +470,27 @@ class FakeLLM:
         return details
 
 
+def synthetic_traces():
+    traces=[]
+    for rank in range(8):
+        # Clocks do not agree. The two slowest FFNs alternate by layer.
+        rows=[]
+        for step in range(7):
+            now=rank*1e7+step*880
+            events=[(now,'attn',1)]
+            for j in range(88):
+                if j in [*range(1,80,2),82,84,86]:
+                    events.append((now+1,'MoeGatingTopKHash',2))
+                gap=8 if (j%8)==rank else 5
+                events.append((now+gap,'hcom_allReduce',10-gap))
+                now+=10
+            rows.append((880,events))
+        traces.append(rows)
+    return traces
+
+
 class FlowTests(unittest.TestCase):
-    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1', stream_label='1', diagnose_label='1', operators_label='1', aux_label='1', share_label='1', wkv_label='1', boundary_label='1', paged_label='1', dual_label='1', sparse_label='1', inverse_label='1', add_label='1', reuse_label='1'):
+    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1', stream_label='1', diagnose_label='1', operators_label='1', aux_label='1', share_label='1', wkv_label='1', boundary_label='1', paged_label='1', dual_label='1', sparse_label='1', inverse_label='1', add_label='1', reuse_label='1', tail_label='1'):
         def docker_read(cmd):
             if 'info' in cmd:
                 return '{"ascend":{}}'
@@ -457,7 +501,11 @@ class FlowTests(unittest.TestCase):
             labels['io.dsv41.ep-grid'] = '1'
             labels['io.dsv41.ep-overlap'] = '1'
             labels['io.dsv41.tp-overlap'] = '1'
+            labels['io.dsv41.tail'] = tail_label
+            labels['io.dsv41.rank-trace']='1'
+            labels['io.dsv41.record-routes']='1'
             labels['io.dsv41.hccl-mode'] = '1'
+            labels['io.dsv41.hccl-deterministic'] = '1'
             return json.dumps([dict(Id='sha256:test', Config=dict(Labels=labels))])
 
         def docker_start(cmd, **kw):
@@ -474,6 +522,10 @@ class FlowTests(unittest.TestCase):
                     data=json.loads(file.read_text())
                     data.update(cycles=10, records_per_cycle=400, device_cycle_ms=9.,
                                 fixed_order=False, by_name=[], stage_map='unsupported')
+                    if data.get('rank_trace'):
+                        traces=synthetic_traces()
+                        data['cycles']=len(traces[0])
+                        report.save(file.parent/'ranks.json',rank_trace.summarize(traces))
                     report.save(file.parent/'summary.json',data)
             return NS(wait=lambda timeout: 0)
 
@@ -559,6 +611,34 @@ class FlowTests(unittest.TestCase):
                 meta=json.loads((src/'operators'/str(length)/'capture.json').read_text())
                 self.assertEqual((meta['length'],meta['tokens'],meta['rank'],meta['steady_intervals']),
                                  (length,96,0,18))
+
+    def test_rank_trace(self):
+        self.launch('--profiles','native-ep','--rank-trace','--diagnose')
+        note=(self.root/'summary.operators.md').read_text()
+        self.assertIn('target_ffn',note)
+        self.assertIn('0.7040',note)
+        file=self.root/'native-ep/operators/128/ranks.json'
+        item=json.loads(file.read_text())
+        parts=rank_trace.validate(item,8,7)
+        self.assertAlmostEqual(parts['all']['spread_ms'],.231)
+        self.assertAlmostEqual(parts['all']['cycle_ms'],.880)
+        self.assertAlmostEqual(parts['all']['residual_ms'],.176)
+        self.assertEqual(parts['all']['longest_gap_counts'],[66]*8)
+        item['intervals'][0]['max_gap_us']+=1
+        file.write_text(json.dumps(item))
+        with self.assertRaisesRegex(ValueError,'does not reconcile'):
+            report.report(self.root)
+
+    def test_incomplete_rank_trace(self):
+        traces=synthetic_traces()
+        traces[1].pop()
+        with self.assertRaisesRegex(ValueError,'cycle counts'):
+            rank_trace.summarize(traces)
+        traces[3][4][1].pop()
+        with self.assertRaisesRegex(ValueError,'Expected 88'):
+            rank_trace.summarize(traces)
+        with self.assertRaisesRegex(ValueError,'two or eight'):
+            rank_trace.summarize(traces[:7])
 
     def test_operators_require_image(self):
         with self.assertRaisesRegex(ValueError,'--operators'):
@@ -918,8 +998,10 @@ class FlowTests(unittest.TestCase):
         for name in report.BOUNDARY_PROFILES:
             self.assertTrue(result['comparisons'][name]['greedy_match'])
             done=json.loads((self.root/name/'done.json').read_text())
-            patches=done['patches'].removesuffix(',bias910,c2meta910')
-            self.assertEqual(done['patches']!=patches,name in report.REUSE_PROFILES)
+            self.assertEqual(done['patches'].endswith(',tail910'), name in report.TAIL_PROFILES)
+            trimmed = done['patches'].removesuffix(',tail910')
+            patches = trimmed.removesuffix(',bias910,c2meta910')
+            self.assertEqual(trimmed!=patches,name in report.REUSE_PROFILES)
             self.assertEqual(done['reuse'],name in report.REUSE_PROFILES)
             self.assertEqual(patches.removesuffix(',paged910').endswith(',engram_tp8,boundary910'),name in report.WKV_PROFILES)
             self.assertEqual(done['boundary'],'both')
@@ -928,7 +1010,7 @@ class FlowTests(unittest.TestCase):
             self.assertEqual(done['inverse'],name in report.INVERSE_PROFILES)
             self.assertEqual(done['shared_add'],name in report.ADD_PROFILES)
             self.assertEqual(done['paged'],name in report.PAGED_PROFILES)
-            self.assertEqual(done['dual'],'4' if name in report.DUAL_PROFILES else None)
+            self.assertEqual(done['dual'],('6' if name==report.TAIL_DQ else '4') if name in report.DUAL_PROFILES else None)
             if name in report.PAGED_PROFILES:
                 self.assertTrue(patches.endswith(',paged910'))
                 for field in ('t6','t5','c1','c2','checked'):
@@ -943,7 +1025,8 @@ class FlowTests(unittest.TestCase):
                       report.ADD_TP:report.INVERSE_TP,report.ADD_DQ:report.INVERSE_DQ,
                       report.ADD_EP:report.INVERSE_EP,report.REUSE_DQ:report.ADD_DQ,
                       report.CORE_DQ:report.REUSE_DQ,report.CORE_EP:report.ADD_EP,
-                      report.OVERLAP_EP:report.CORE_EP,report.OVERLAP_DQ:report.CORE_DQ}[name]
+                      report.OVERLAP_EP:report.CORE_EP,report.OVERLAP_DQ:report.CORE_DQ,
+                      report.TAIL_EP:report.OVERLAP_EP,report.TAIL_DQ:report.OVERLAP_DQ}[name]
                 self.assertTrue(result['comparisons'][name+'_vs_'+base]['greedy_match'])
                 for field in ('sparse_c1','sparse_c2','sparse_checked'):
                     bad=deepcopy(req)
@@ -1011,6 +1094,19 @@ class FlowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'worker HCCL'):
             report.report(self.root)
 
+    def test_deterministic(self):
+        with patch.dict(os.environ,{'HCCL_OP_EXPANSION_MODE':'AIV','HCCL_DETERMINISTIC':'false'}):
+            self.launch('--profiles','native,fast-qb','--hccl-mode','deterministic')
+        result=json.loads((self.root/'summary.json').read_text())
+        self.assertEqual(result['hccl_env']['HCCL_DETERMINISTIC'],'true')
+        self.assertEqual(result['hccl_env']['HCCL_OP_EXPANSION_MODE'],'AIV')
+        f=self.root/'check'/'done.json'
+        data=json.loads(f.read_text())
+        data['hccl_env']['HCCL_DETERMINISTIC']='false'
+        f.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError,'Deterministic HCCL'):
+            report.report(self.root)
+
     def test_comm_default(self):
         with patch.dict(os.environ,{'HCCL_OP_EXPANSION_MODE':'AIV'}):
             self.launch('--profiles','native','--hccl-mode','default')
@@ -1065,6 +1161,34 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(host.suite_profiles('adaptive',288),
                          ['native-ep','fast-qb-ep',report.CORE_EP,'native','fast-qb',report.ADD_TP])
 
+    def test_tail(self):
+        self.launch('--suite','tail',w2_k=320)
+        summary=json.loads((self.root/'summary.json').read_text())
+        for name, base in ((report.TAIL_DQ, report.OVERLAP_DQ), (report.TAIL_EP, report.OVERLAP_EP)):
+            self.assertTrue(summary['comparisons'][name]['greedy_match'])
+            self.assertTrue(summary['comparisons'][name+'_vs_'+base]['greedy_match'])
+            path=self.root/name
+            self.assertTrue(json.loads((path/'done.json').read_text())['tail'])
+            req=json.loads((path/'requests.jsonl').read_text().splitlines()[0])
+            for key in ('rope_checked','rope_used','head_checked','head_captured'):
+                bad=deepcopy(req)
+                bad['details'][4]['hooks']['tail910'][key]=[6]
+                with self.assertRaisesRegex(ValueError,'Incomplete tail'):
+                    report.measure(bad,name,'graph')
+            if name==report.TAIL_DQ:
+                req['details'][7]['hooks']['boundary910']['dual']['mode']=4
+                with self.assertRaisesRegex(ValueError,'dual quantization'):
+                    report.measure(req,name,'graph')
+        self.assertEqual(host.suite_profiles('tail',288),
+                         ['native-ep',report.OVERLAP_EP,report.TAIL_EP,'native','fast-qb',report.ADD_TP])
+        with TemporaryDirectory() as d:
+            files=host.context(Path(d),stream_ep=True,share8=True,boundary=True,paged=True,reuse=True,core=True)
+            self.assertIn('runner/tail910.py',files)
+
+    def test_tail_image(self):
+        with self.assertRaisesRegex(ValueError,'tail support'):
+            self.launch('--suite','tail-ep',tail_label='0')
+
     def test_overlap_tp(self):
         self.launch('--suite','overlap-tp',w2_k=320)
         result=json.loads((self.root/'summary.json').read_text())
@@ -1103,7 +1227,7 @@ class FlowTests(unittest.TestCase):
         self.assertTrue(result['comparisons'][name+'_vs_fast-qb-ep']['greedy_match'])
         self.assertEqual([r['grid'] for r in result['expert_grids'][name]], [20]*8)
         self.assertTrue(json.loads((self.root/name/'done.json').read_text())['ep_overlap'])
-        for profile in report.EP_GRIDS:
+        for profile in (report.CORE_EP,report.OVERLAP_EP):
             req=json.loads((self.root/profile/'requests.jsonl').read_text().splitlines()[0])
             req['details'][4]['hooks']['share8']['overlap']=42
             with self.assertRaisesRegex(ValueError,'shared overlap'):

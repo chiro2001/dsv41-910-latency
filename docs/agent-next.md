@@ -2,9 +2,9 @@
 
 内网执行者每次更新仓库后先读此页。通用环境、模型和回滚步骤见 [Agent 指南](agent-bench8.md)。此页给出本轮增量。相同任务和相同构建已有结果时，复用已完成的组，不重复加载模型。
 
-## 当前任务 02A · 只做已有结果导出和无权重通信
+## 当前任务 02B · 先做单卡算子筛选
 
-**本轮完整模型新增加载次数为 0。** 若已有测试在运行，先让它完成，保留结果。每次拉取后按本页的任务编号、变更路径和已有结果选择最小测试集。不要因提交号变化就全量重建、重跑六组。文档或导出程序变动只需离线处理。
+**本轮完整模型新增加载次数为 0。** 已完成 02A 的机器直接做下面的 P1。**不要运行 `all`、`run`、`--suite both` 或精度回归。** 若已有测试在运行，先让它完成，保留结果。每次拉取后按本页的任务编号、变更路径和已有结果选择最小测试集。不要因提交号变化就全量重建、重跑六组。文档或导出程序变动只需离线处理。
 
 | 优先级 | 设备与工作 | 何时执行 |
 |---|---|---|
@@ -14,6 +14,8 @@
 | P2 | 一路，独立 dummy 专家权重，多层回放 | 单算子正确且稳定获益后，用同一批路由和相同核数复核 |
 | P3 | 八路，真实权重，仅同布局对照与入围候选 | 只在本页点名时执行。精度和吞吐须由这一层确认 |
 
+### P0 · 复用任务 02A
+
 先按下节导出已有的完整结果，优先含 `fast-qb-wo-add-ep`、`fast-qb-wo-add-dq` 的一轮。然后在已分配且空闲的八路运行下列命令。使用本地 0.35 openEuler 基础镜像，沿用 `DEVICES`，可自动识别 A2、A3。没有八路空闲时先做 CPU 项，避免与模型跑分同时占用设备。已有相同环境的 `comm.json` 时直接复用。
 
 ```bash
@@ -21,7 +23,45 @@ COMM_OUT="runs/comm-$(git rev-parse --short HEAD)-$(date +%Y%m%d-%H%M%S)"
 env -u MODEL_DIR ./bench8.sh comm-check --version 0.35 --offline --output "$COMM_OUT"
 ```
 
-按下节导出通信数据。比较 ABBA 两次的方向、均值、P95、`added_ms` 和 BF16 重放一致性。[判读方法](agent-bench8.md#无权重八路通信对照)说明了两种通信模式。完成后等本页下一项任务，保留可复用的记录。
+按下节导出通信数据。比较 ABBA 两次的方向、均值、P95、`added_ms` 和 BF16 重放一致性。[判读方法](agent-bench8.md#无权重八路通信对照)说明了两种通信模式。八路当前不方便时，直接做 P1。只有在需要排查贪心漂移时，才另开新输出目录，在这条通信命令中加 `--hccl-mode deterministic`。请保留对照的两份数据。
+
+### P1 · 单卡快速筛选
+
+A2 和 A3 分开测。在一张已分配的空闲逻辑设备上运行，沿用现场设备选择和本地 0.35 openEuler 基础镜像。脚本自动识别 A2/A3，不组装全量模型镜像，不读取 checkpoint。使用 Bash。将 `ROUND` 设置为本地记录的轮号，将 `DEVICE` 设置为这次分配的一个逻辑设备编号。已有八路 `DEVICES` 且首个设备空闲时可用 `DEVICE=${DEVICES%%,*}`。
+
+```bash
+: "${DEVICE:?set one allocated and free device}" "${ROUND:?set a numeric round}"
+run_micro() {
+  local suite="$1"
+  shift
+  local out="runs/micro-${suite}-$(git rev-parse --short HEAD)-$(date +%Y%m%d-%H%M%S)"
+  env -u MODEL_DIR ./bench8.sh micro --micro-suite "$suite" --version 0.35 \
+    --offline --devices "$DEVICE" --kernel-cores auto --output "$out" "$@" || return
+  python3 deploy/ascend/feedback.py --micro "$out/micro.json" --round "$ROUND"
+}
+run_micro tail
+run_micro tp --micro-layers 4 --micro-samples 32
+run_micro ep --micro-layers 4 --micro-samples 32
+```
+
+1. 每项独立落盘，跑完一项就先反馈一项。优先看 T6 的 `routed_vs_cann`、`overlap_vs_serial` 和 `overlap_vs_cann_shared`。TP8 测 W2 物理 K=320，EP8 默认逐层把触及最多不同专家的分片映射到本地。两者均包含三层 T5 对照。
+2. 任一路出现逐值错误，停止该路升级，保留错误位置与失败组，其他独立组可继续。若只有共享分支可疑，单独执行 `run_micro shared`。若 EP8 双流变慢，可加测 `run_micro ep --micro-owner 0`，用固定分片对照逐层最忙负载。
+3. 上述三项建立一次基线。之后只补受改动影响的项，任务编号、源码和环境都没变化时跳过。测试范围和判读见[单卡微基准](micro-910.md)。
+
+### P2 · 仅复测入围项
+
+逐值通过后，查看 `micro.json` 中 `summary.results.t6.comparisons`。只有相关比较的 `promising` 为真，才把该布局升级至 40 层主干。若路由专家有收益而双流变慢，保留串行候选，不把双流标为通过。下列两条只执行符合条件的行。
+
+```bash
+run_micro tp --micro-layers 40 --micro-samples 64
+run_micro ep --micro-layers 40 --micro-samples 64
+```
+
+同一轮里检查 T5 的方向。主干四十层和草稿三层的局部变化分别保留，避免用四层时间直接乘十。结果有争议时用 `--micro-length 2048` 复核另一批路由。此阶段不验证模型接受长度或准确率。完成反馈后停止，等待新的任务编号。
+
+### P3 · 本轮不启动
+
+等后续任务点名布局、对照和入围组，才运行同布局的两个真实模型组。只有需要定位残差时附加 `--rank-trace --record-routes`。分阶段保留已完成结果，不为重新导出而再加载。正式放行仍需同构建基线、贪心重放、真实接受率和精度。
 
 ## 生成一份可核对的反馈
 
@@ -35,7 +75,8 @@ python3 deploy/ascend/feedback.py --run "$OUT" --round "$ROUND" --assessment obs
 - 正式测试若仅因贪心配对或重放失败而返回非零，仍运行导出命令。导出程序在临时目录重新计算审计，保留不合格的配对。结果中的 `lowest_observed_step` 仅按均值排序。判断加速有效性需查 `failed_comparisons`、同布局原生对照和精度。不要删掉失败轮次。
 - 遇到中途启动错误时可加 `--profiles native-ep,fast-qb-wo-add-ep`，按实际情况只列完成的组。注明未完成的组名和已脱敏错误类型。缺原生基线时不声称已验证提速。
 - `--assessment` 只记录执行方建议。可选 `observe`（观察）、`retest`（复测）、`rollback`（回退）和 `review`（待复核）。该标记不会改变审计结论。
-- 通信探针另行导出。A3 机器把下面的 `a2` 改成 `a3`。
+- 同一轮已经完成精度复核时，可给性能导出命令附加一个或多个 `--gsm8k 组名=正确数/总数`。仅填本轮实测，缺失时省略。它会保存在 `reported_gsm8k` 中，不改变一致性判定。
+- 算子探针使用 `python3 deploy/ascend/feedback.py --micro "$OUT/micro.json" --round "$ROUND"`。先根据原始样本重算统计，只导出测量摘要。通信探针另行导出。A3 机器把下面的 `a2` 改成 `a3`。
 
 ```bash
 python3 deploy/ascend/feedback.py --comm "$COMM_OUT/comm.json" --soc a2 --round "$ROUND"
@@ -43,6 +84,6 @@ python3 deploy/ascend/feedback.py --comm "$COMM_OUT/comm.json" --soc a2 --round 
 
 ## 回传范围
 
-1. 先在本地复核生成的 JSON。保留实际步时、P95、实际吞吐、接受长度、按 4.661 折算吞吐、显存、阶段和已启用的通信诊断。另附一小段结论，写明该轮触发的回退、首次分歧位置、精度样本量和建议。没有测的项目直接注明未测。
+1. 先在本地复核生成的 JSON。算子阶段附上布局、核数、层数、逐值状态、相对耗时和是否建议升级，其余未测项不填。完整引擎阶段再补充以下信息。保留实际步时、P95、实际吞吐、接受长度、按 4.661 折算吞吐、显存、阶段和已启用的通信诊断。另附一小段结论，写明该轮触发的回退、首次分歧位置、精度样本量和建议。没有测的项目直接注明未测。
 2. 只通过项目负责人指定并批准的结果通道上传已复核的文件。导出脚本只写本地文件。上传时保留原文件名，记录成功回执 ID、文件名、字节数和 SHA-256。按轮号区分不同测试。使用通道原有的鉴权方式。
 3. 不提交上传地址、鉴权信息、内部主机名、IP、绝对目录、原始日志、原始 profiler 数据、权重、输入输出文本、请求 ID 或业务路由。不要把内网原始数据作为 Git 提交、Issue 或 PR 公开。发现异常时只反馈脱敏的错误类型、发生阶段和复现条件。

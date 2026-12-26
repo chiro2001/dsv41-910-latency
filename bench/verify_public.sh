@@ -9,6 +9,7 @@ python3 probes/engine8/verify_t6probe.py
 python3 probes/engine8/verify_reuse.py
 python3 probes/engine8/verify_core.py
 python3 probes/engine8/verify_tp_overlap.py
+python3 probes/engine8/verify_tail.py
 python3 probes/engine8/verify_comm.py
 python3 bench/critical.py results/finalA.kernels.csv
 python3 bench/footprint.py results/audit384.jsonl
@@ -47,4 +48,5 @@ python3 probes/w4a8/verify_ep8pair.py
 (cd probes/w4a8 && python3 verifyfast.py)
 python3 -m unittest discover -s deploy/ascend -p test_bench8.py
 python3 -m unittest discover -s deploy/ascend -p test_feedback.py
+python3 -m unittest discover -s deploy/ascend -p test_micro910.py
 echo "PASS - archived CPU checks"

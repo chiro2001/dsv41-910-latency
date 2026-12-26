@@ -14,6 +14,11 @@ export VLLM_ASCEND_DIR=${VLLM_ASCEND_DIR:-/vllm-workspace/vllm-ascend/vllm_ascen
 source env/base.sh
 source moe/vendor.sh
 export PYTHONPATH="$PWD/runner:$PWD:$PWD/deploy/ascend:${PYTHONPATH:-}"
+if [[ $1 == micro ]]; then
+    shift
+    export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
+    exec python3 -u deploy/ascend/micro910.py "$@"
+fi
 if [[ $1 == wo-check ]]; then
     TORCH_DEVICE_BACKEND_AUTOLOAD=0 bash qkv/build_wo8.sh
     exec python3 -u qkv/check_wo8.py --mixed --allow-native --summary-only
@@ -66,11 +71,11 @@ export VLLM_DISABLE_COMPILE_CACHE=1 VLLM_CACHE_ROOT=$PWD/cache/vllm
 export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 export HCCL_BUFFSIZE=256 HCCL_CONNECT_TIMEOUT=1200 VLLM_ENGINE_READY_TIMEOUT_S=36000
 if [[ $1 == comm-check ]]; then
-    exec python3 -u deploy/ascend/comm910.py --output /results/comm.json
+    exec python3 -u deploy/ascend/comm910.py --compare "${DSV41_COMM_COMPARE:-expansion}" --output /results/comm.json
 fi
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
 export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
-unset LX_PATCH LX_QB_ROPE LX_WO8 LX_NZ8 LX_NZ5 LX_STREAM_EP LX_TP8_W2_PAD LX_EP_OVERLAP LX_TP_OVERLAP
+unset LX_PATCH LX_QB_ROPE LX_WO8 LX_NZ8 LX_NZ5 LX_STREAM_EP LX_TP8_W2_PAD LX_EP_OVERLAP LX_TP_OVERLAP LX_TAIL
 for flag in "$@"; do
     if [[ $flag == --operators && $1 != check ]]; then
         python3 -u deploy/ascend/engine.py "$@"
