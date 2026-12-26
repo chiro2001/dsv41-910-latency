@@ -104,7 +104,7 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
         files.extend(['runner/boundary910.py','qkv/boundary_binding.cpp','qkv/build_boundary.sh',
                       'mhc/quant/quant.h','probes/w4a8/mix.asc','probes/w4a8/gate.asc'])
     if paged:
-        files.extend(['runner/paged910.py','runner/paged_reference.py',
+        files.extend(['runner/paged910.py','runner/paged_reference.py','deploy/ascend/paged_check.py',
                       'qkv/paged_binding.cpp','qkv/build_paged.sh',
                       'probes/w4a8/shortkv.asc','probes/w4a8/paged_prefix.h','probes/w4a8/prefix_gather.h'])
     if dual:
@@ -174,13 +174,20 @@ def runtime_flags(a,ids):
 
 
 def standalone(a, base):
-    """Mount only the source allowlist and, for comm-check, a fresh output directory."""
+    """Single-device probes are offline. Only paged-check can read a checkpoint."""
     name = 'dsv41-' + a.action + '-' + uuid.uuid4().hex[:12]
-    if a.action=='wo-check':
+    if a.action in ('wo-check','paged-check'):
         ids=[a.devices] if ',' not in a.devices else devices(a.devices)[:1]
         if not re.fullmatch(r'0|[1-9][0-9]*', ids[0]):
-            raise ValueError('Choose one nonnegative device ID for wo-check')
+            raise ValueError('Choose one nonnegative device ID for '+a.action)
         extra=['--network=none','--shm-size=1g']
+        if a.action=='paged-check' and a.model:
+            model=a.model.resolve(strict=True)
+            if ':' in str(model) or not model.is_dir() or not any(
+                    (model/p).is_file() for p in ('quant_model_weights.safetensors.index.json',
+                                                 'model.safetensors.index.json')):
+                raise ValueError('Expected a local indexed checkpoint for paged-check')
+            extra+=['-v',str(model)+':/weights:ro','-e','PAGED_CHECK_MODEL=/weights']
     else:
         ids=devices(a.devices)
         dest=(a.output or ROOT/'runs'/name).resolve()
@@ -190,7 +197,7 @@ def standalone(a, base):
         print('Output',dest,flush=True)
         extra=['--network=host','--ipc=host','-v',str(dest)+':/results:rw']
     with tempfile.TemporaryDirectory(prefix='dsv41-probe-') as tmp:
-        context(Path(tmp))
+        context(Path(tmp),paged=a.action=='paged-check')
         cmd = [a.docker, 'run', '--rm', '--name', name, *extra, '--init',
                '--pull=never' if a.offline else '--pull=missing',
                '--ulimit', 'memlock=-1:-1', *runtime_flags(a,ids), '-v', tmp + ':/source:ro',
@@ -243,7 +250,7 @@ def run_one(a,flags,path,profile):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action',choices=['plan','build','wo-check','comm-check','check','run','all','report','audit'],nargs='?',default='all')
+    p.add_argument('action',choices=['plan','build','wo-check','paged-check','comm-check','check','run','all','report','audit'],nargs='?',default='all')
     p.add_argument('--soc',type=str.lower,choices=['auto','a2','a3'],default=os.getenv('SOC','auto'))
     p.add_argument('--base-image',default=os.getenv('BASE_IMAGE'))
     p.add_argument('--version',default=VERSION,help='vLLM-Ascend openEuler version (default 0.35)')
@@ -276,7 +283,7 @@ def main():
     p.add_argument('--diagnose',action='store_true',help='after timing, repeat greedy requests and measure graph stages')
     p.add_argument('--operators',action='store_true',help='after timing, capture and summarize separate rank-zero Level0 NPU traces')
     a=p.parse_args()
-    if a.action in ('wo-check','comm-check'):
+    if a.action in ('wo-check','paged-check','comm-check'):
         if a.suite or a.profiles or a.native_only or a.timeout < 1 or a.hccl_mode!='inherit':
             p.error('Standalone probes choose their own profiles and HCCL modes and require a positive timeout')
         if a.soc=='auto':a.soc=detect()

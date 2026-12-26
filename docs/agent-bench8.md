@@ -249,6 +249,18 @@ args=(--offline --version 0.35 --profiles native-ep,fast-qb-ep,fast-qb-wo-core-e
 
 ### 分页注意力预检与回退
 
+在启动八卡引擎前可先用一张空闲设备检查跨页 T5、T6、C1、C2。使用与正式测试相同的 0.35 openEuler 基础镜像，单独编译分页核，无需启动 vLLM 引擎或初始化通信。在 A3 将 `--soc a2` 换为 `--soc a3`。
+
+```bash
+set -o pipefail
+./bench8.sh paged-check --soc a2 --version 0.35 --offline --devices 0 \
+  --model "$MODEL_DIR" --timeout 3600 | tee "paged-check-$(git rev-parse --short HEAD).log"
+```
+
+指定 `--model` 或设置 `MODEL_DIR` 时，容器只读挂载模型，按索引仅读取 43 个注意力 sink 张量。在一张卡上依次模拟 8 个 rank 各自的 8 头切片，Q 和 KV 使用与加载预检相同的随机输入。输出只含计数与差异位置等诊断信息。确认 `PAGED_SUMMARY` 中 `source=checkpoint`、`ranks=8`、`checked=93683712`、`rejected=[]`。不提供模型且未设置 `MODEL_DIR` 时测合成数据，期望 `source=synthetic`、`ranks=1`、`checked=12140544`。两种模式都覆盖 T5 跨页用例和两种稀疏图。单卡预检不能代替真实八卡的重放及精度测试。
+
+若出现差异，单卡探针在汇总后返回非零。保存 `PAGED_SUMMARY` 和对应的 `PAGED_CHECK` 行。若仅有有限值不一致，八卡引擎仍可按下面的规则运行。设备错误、缺失权重或非有限值需先排查。
+
 重新组装镜像即可生效，无需调大误差阈值。每个 rank 用已加载的 sink 逐值对照 CANN。若出现有限值差异，日志会打印 `LX_PAGED native fallback`。仅该 rank 的对应路径改用原生注意力和原生逆旋转。形状、类型、非有限值和设备错误仍会中止。C1 或 C2 的短前缀与长稀疏图一起切换。
 
 1. 在 `summary.json` 查 `paged_native_fallback[组名]` 和按 rank 排序的 `paged_paths[组名]`。将每个回退 rank 的 `native`、`rejected` 连同 Wo 覆盖、canary 及 greedy replay 一起反馈。各请求路径必须一致。含回退的耗时只能用于比较整组配置。

@@ -93,6 +93,43 @@ class HostTests(unittest.TestCase):
         self.assertEqual(topology(24,48,{'cube_core_num':0,'vector_core_num':0})['grid'],24)
         self.assertEqual(topology(20,40,{'cube_core_num':24,'vector_core_num':48})['grid'],20)
 
+    def test_paged_probe(self):
+        import paged_check
+        args = ['host.py','paged-check','--devices','0','--soc','a3','--offline','--runtime','ascend']
+        with TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            for filename in ('a.safetensors','b.safetensors'):
+                (root/filename).touch()
+            mapping = {f'{prefix}.{i}.attn.attn_sink': name+'.safetensors'
+                       for prefix,n,name in [('layers',40,'a'),('mtp',3,'b')] for i in range(n)}
+            mapping['ignored.experts.weight'] = 'unmounted.safetensors'
+            index = root/'quant_model_weights.safetensors.index.json'
+            index.write_text(json.dumps(dict(weight_map=mapping)))
+            plan = paged_check.sink_plan(root)
+            self.assertEqual([len(plan[root/f'{k}.safetensors']) for k in ('a','b')], [40,3])
+            self.assertEqual([i for k,i,_ in plan[root/'a.safetensors'] if k=='c2'], list(range(2,20)))
+            for opts in ([],['--model',str(root)]):
+                with patch.object(sys,'argv',args+opts), patch.object(host.subprocess,'run') as run:
+                    with patch.dict(os.environ, {'BASE_IMAGE':''}):
+                        os.environ.pop('MODEL_DIR',None)
+                        host.main()
+                cmd = run.call_args.args[0]
+                self.assertIn('--network=none', cmd)
+                self.assertIn('--pull=never', cmd)
+                self.assertIn('ASCEND_VISIBLE_DEVICES=0', cmd)
+                self.assertEqual(str(root)+':/weights:ro' in cmd, bool(opts))
+                self.assertEqual('PAGED_CHECK_MODEL=/weights' in cmd, bool(opts))
+                self.assertTrue(cmd[-1].endswith('inside.sh paged-check'))
+            for value in ['../a.safetensors','a.bin',str(root/'a.safetensors'),None]:
+                key = 'mtp.0.attn.attn_sink'
+                if value is None:
+                    del mapping[key]
+                else:
+                    mapping[key] = value
+                index.write_text(json.dumps(dict(weight_map=mapping)))
+                with self.assertRaises(ValueError):
+                    paged_check.sink_plan(root)
+
     def test_wkv_planner(self):
         with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[2] / 'runner'), *sys.path]):
             from wkv_layout import layout, stripe_shape

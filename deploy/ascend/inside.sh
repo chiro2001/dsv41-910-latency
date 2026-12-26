@@ -18,6 +18,11 @@ if [[ $1 == wo-check ]]; then
     TORCH_DEVICE_BACKEND_AUTOLOAD=0 bash qkv/build_wo8.sh
     exec python3 -u qkv/check_wo8.py --mixed --allow-native --summary-only
 fi
+if [[ $1 == paged-check ]]; then
+    TORCH_DEVICE_BACKEND_AUTOLOAD=0 bash qkv/build_paged.sh
+    export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
+    exec python3 -u deploy/ascend/paged_check.py
+fi
 if [[ $1 == build ]]; then
     python3 -c 'import importlib.metadata as m; print({k:m.version(k) for k in ("torch","torch-npu","vllm","vllm-ascend")})'
     if [[ $2 == 1 ]]; then
