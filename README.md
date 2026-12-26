@@ -1,6 +1,6 @@
 # DeepSeek V4.1 Flash on Ascend 910B / 910C
 
-**八卡测试入口**　请先读[本轮任务与离线结果导出](docs/agent-next.md)，再选择组别。
+**八卡测试入口**　请先读[本轮任务与离线结果导出](docs/agent-next.md)，再选择组别。日常先做无权重测试，按任务编号决定是否加载模型。
 
 **W4A8 低时延推理实验** · [MITNC-1.1](LICENSE) · [算子清单与 SuperKernel](docs/kernels-910.md) · [八卡验证计划](docs/tp8-plan.md) · [计时方法](docs/measurement.md)
 
@@ -57,7 +57,7 @@ MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1214-w4a8-Ascend ./bench8.sh
 
 已确认 TP8 的 W2 物理 K=320 时，优先按[最新增量测试](docs/agent-bench8.md#tp8-复用测试)跑 `native,fast-qb,fast-qb-wo-add-dq,fast-qb-wo-reuse-dq`。最后一组增加 W1、草稿采样、C2、mHC 和跨层 KV 复用。[单分片与双分片实验](docs/tp8-reuse.md)仅用于选候选，真实权重和八路通信仍需实测。
 
-**循环测试建议**　已知 K=320 时，先用 [`--suite overlap-tp`](docs/agent-bench8.md#纯-tp8-分核对照) 对比纯 TP8 共享和路由专家的串行与分核执行。EP8 的并行对照仍为 `--suite overlap-ep`。已设置 `MODEL_DIR`、`DEVICES` 且有本地基础镜像时，运行 `./bench8.sh --offline --version 0.35 --suite adaptive --diagnose --operators`。共六组，EP8 和纯 TP8 各保留原生、fast-qb 和按核数选型的候选。若只想先验证 EP8 的最新路径，选 `--profiles native-ep,fast-qb-ep,fast-qb-wo-core-ep`。历史的 `--suite both` 保留共享加法优化组。见[增量验证](docs/agent-bench8.md#增量验证)和[EP8 排布](docs/agent-bench8.md#ep8-按核数选专家排布)。
+**循环测试建议**　只执行[当前任务指定的优先级](docs/agent-next.md)。需要比较共享与路由专家分核时，参考[TP8](docs/agent-bench8.md#纯-tp8-分核对照)和[EP8](docs/agent-bench8.md#ep8-共享专家与路由专家并行)的独立说明。
 
 在常规基线之外，优先验证下列两条路径。可合入同一轮，已在同一轮选中的组无需重复添加。A2 和 A3 使用相同的配置名。先测 EP8 的连续专家归属，再测纯 TP8 的 W2 补齐和 NZ 直读。两种并行方式分别与自己的原生组比较。
 

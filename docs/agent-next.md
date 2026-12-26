@@ -2,21 +2,26 @@
 
 内网执行者每次更新仓库后先读此页。通用环境、模型和回滚步骤见 [Agent 指南](agent-bench8.md)。此页给出本轮增量。相同任务和相同构建已有结果时，复用已完成的组，不重复加载模型。
 
-## 当前任务 01
+## 当前任务 02A · 只做已有结果导出和无权重通信
 
-1. **先导出已有的完整六组结果**。优先包含 `fast-qb-wo-add-ep` 和 `fast-qb-wo-add-dq` 的那轮，按下文导出。这一步只需 Python 标准库，无需 Docker 和 NPU。
-2. 若八路机器已完成两种布局的 Wo 和分页校验，且确认 W2 为 K=320，补齐下面的同构建分核对照。已经在跑同组实验时等它结束。仅有 K=288 环境时改用 `--suite overlap-ep`。
-3. 卡时允许时另做一次 [无权重通信对照](agent-bench8.md#无权重八路通信对照)。独立保存该轮 `comm.json`。不得让通信探针与模型测试争抢设备。
+**本轮完整模型新增加载次数为 0。** 若已有测试在运行，先让它完成，保留结果。每次拉取后按本页的任务编号、变更路径和已有结果选择最小测试集。不要因提交号变化就全量重建、重跑六组。文档或导出程序变动只需离线处理。
 
-以下命令沿用已授权的 `MODEL_DIR`、`DEVICES` 和本地 0.35 openEuler 基础镜像。自动区分 A2/A3。输出目录必须是新目录。
+| 优先级 | 设备与工作 | 何时执行 |
+|---|---|---|
+| P0 | CPU，复用已有六组输出，先导出本轮数据和结论 | 已有结果尚未回传时立即做 |
+| P0 | 八路，无权重，独立测 88 次归约及其与计算交错的成本 | 每种机器和通信环境建立一次基线，通信策略变化再补 |
+| P1 | 一路，算子逐值检查和图回放 | 只测变更涉及的算子。已通过的 Wo、paged 检查不重复 |
+| P2 | 一路，独立 dummy 专家权重，多层回放 | 单算子正确且稳定获益后，用同一批路由和相同核数复核 |
+| P3 | 八路，真实权重，仅同布局对照与入围候选 | 只在本页点名时执行。精度和吞吐须由这一层确认 |
+
+先按下节导出已有的完整结果，优先含 `fast-qb-wo-add-ep`、`fast-qb-wo-add-dq` 的一轮。然后在已分配且空闲的八路运行下列命令。使用本地 0.35 openEuler 基础镜像，沿用 `DEVICES`，可自动识别 A2、A3。没有八路空闲时先做 CPU 项，避免与模型跑分同时占用设备。已有相同环境的 `comm.json` 时直接复用。
 
 ```bash
-OUT="runs/pair-$(git rev-parse --short HEAD)-$(date +%Y%m%d-%H%M%S)"
-./bench8.sh all --version 0.35 --offline --kernel-cores auto \
-  --profiles native-ep,fast-qb-wo-add-ep,fast-qb-wo-overlap-ep,native,fast-qb-wo-add-dq,fast-qb-wo-overlap-dq \
-  --diagnose --operators --lengths 128,2048 --tokens 512 --repeat 3 \
-  --temperature 1 --seed 77 --context 8192 --memory 0.90 --output "$OUT"
+COMM_OUT="runs/comm-$(git rev-parse --short HEAD)-$(date +%Y%m%d-%H%M%S)"
+env -u MODEL_DIR ./bench8.sh comm-check --version 0.35 --offline --output "$COMM_OUT"
 ```
+
+按下节导出通信数据。比较 ABBA 两次的方向、均值、P95、`added_ms` 和 BF16 重放一致性。[判读方法](agent-bench8.md#无权重八路通信对照)说明了两种通信模式。完成后等本页下一项任务，保留可复用的记录。
 
 ## 生成一份可核对的反馈
 
