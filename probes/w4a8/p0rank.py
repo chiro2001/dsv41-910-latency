@@ -166,10 +166,9 @@ class LocalLayers(mod.Layers):
                 if self.overlap_kv:self.stream.wait_stream(self.side)
                 elif self.publisher:self.publisher(a,y,step)
                 else:a.publish(y,step)
-            if self.short and a.ratio:
-                hidden=self.short(a,query,step)
-            else:hidden=a.attend(query,step)
-            if self.short and a.ratio and self.short.mode:
+            attention=self.short if a.ratio else self.window
+            hidden=attention(a,query,step) if attention else a.attend(query,step)
+            if attention and attention.mode:
                 z=self.wo[j](hidden)
             elif self.inverse:
                 z=self.inverse(self.wo[j],hidden,rope)

@@ -21,6 +21,7 @@ def measure(args,stages,stream,inputs,banks,packed):
     inverse={}
     publish={}
     short={}
+    windows={}
     wob={}
     shares={}
     duals={}
@@ -84,6 +85,11 @@ def measure(args,stages,stream,inputs,banks,packed):
                     from flatend import End
                     assert name in flat and name not in downs
                     ends[name]=End(stream,int(flag[3:]))
+                elif flag.startswith('win'):
+                    from window import Window
+                    for stage in stages:
+                        w=windows[stage.main,name]=Window(stream,int(flag[3:]),stage.t)
+                        w.bind(stage.pos)
                 elif flag.startswith('sa'):
                     from shortkv import Short
                     short[name]=Short(stream,int(flag[2:]))
@@ -183,6 +189,7 @@ def measure(args,stages,stream,inputs,banks,packed):
             stage.shared_mm=shares.get((stage.main,name),FastMoE.shared)
             stage.wob=wob.get(name)
             stage.short=short.get(name) if stage.main else None
+            stage.window=windows.get((stage.main,name))
             stage.publisher=publish.get(name) if stage.main else None
             stage.inverse=inverse.get(name)
             stage.qb_fused=qb.get(name)

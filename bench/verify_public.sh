@@ -27,6 +27,7 @@ python3 probes/w4a8/verify_rotation.py
 python3 probes/w4a8/verify_pair.py
 python3 probes/w4a8/verify_shared.py
 python3 probes/w4a8/verify_wo_worker.py
+python3 probes/w4a8/verify_window.py
 (cd probes/w4a8 && python3 verifyfast.py)
 python3 -m unittest discover -s deploy/ascend -p test_bench8.py
 echo "PASS - archived CPU checks"
