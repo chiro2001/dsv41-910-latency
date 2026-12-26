@@ -1,4 +1,6 @@
-"""TP8 one rank, identical inputs and 40+3 independent expert banks.
+"""TP8 shard replay with identical inputs and 40+3 independent expert banks.
+
+The optional --pair-ep run reduces only two of the eight TP8/EP8 shards.
 
 With --packed, each physical W4 slot alternates between NZ and offline packed bytes.
 36 GiB per layout cannot both fit in 64 GiB alongside the rest of
@@ -9,6 +11,7 @@ import ctypes as ct
 import argparse,os,time
 from pathlib import Path
 import torch,torch_npu as n
+import torch.distributed as dist
 import numpy as np
 import faststack as mod
 import p0
@@ -117,7 +120,9 @@ class Packed:
 
 class LocalLayers(mod.Layers):
     def run(self,mode):
-        assert self.cfg.live and not self.cfg.pair
+        assert self.cfg.live
+        if self.cfg.pair:
+            assert self.cfg.ep == 8 and self.local_nz is not None
         p,t=self.plan,self.t
         tile=self.tile
         if '@' in mode:
@@ -176,6 +181,8 @@ class LocalLayers(mod.Layers):
                 rotated=p.rotary(hidden,rope,inverse=True)
                 z=self.wo[j](rotated)
             att=self.wob(z,self.b_banks[j]) if self.wob else z @ a.ob
+            if self.cfg.pair:
+                dist.all_reduce(att)
             gate=self.gate[j]
             if self.flat:
                 if self.dual:ff,bits,xs,sq,ss=self.dual(self.gs[j],att,r,pre,post,comb)
@@ -246,6 +253,8 @@ class LocalLayers(mod.Layers):
                         if self.finish:result=self.finish(routed,wb[2],sm,idx,labels,scores,shared)
                         elif merged:result=torch.ops.lx_a3_moe.combine(routed,idx,scores,shared)
                         else:result=collapsed+shared
+            if self.cfg.pair:
+                dist.all_reduce(result)
             state=(result,r2,pre2,post2,comb2)
             outputs.append((att,r2,x,post2,comb2,pre2,logits,scores,labels,shared,routed,state[0],idx,tags,qi,qs,a.swa[126:126+t],query))
         return outputs
@@ -255,7 +264,15 @@ class LocalLayers(mod.Layers):
 def main(args):
     seed=args.seed
     count=args.count
-    torch.npu.set_device(0)
+    rank=int(os.environ['LOCAL_RANK']) if args.pair_ep else 0
+    torch.npu.set_device(rank)
+    device=f'npu:{rank}'
+    if args.pair_ep:
+        dist.init_process_group('hccl')
+        assert dist.get_world_size()==2 and dist.get_rank()==rank
+        check=torch.tensor([rank+1.],device=device)
+        dist.all_reduce(check)
+        assert check.item()==3.
     torch.npu.config.allow_internal_format=True
     torch.manual_seed(seed)
     mod.load_custom()
@@ -281,9 +298,9 @@ def main(args):
     stream=torch.npu.Stream()
     stream.wait_stream(torch.npu.current_stream())
     with torch.npu.stream(stream):
-        plan=mod.AttentionPlan('npu:0',tp=8,max_len=512,nz='kn',wo_a='tbmm',wo_b='nd')
+        plan=mod.AttentionPlan(device,rank=rank,tp=8,max_len=512,nz='kn',wo_a='tbmm',wo_b='nd')
         trace=np.load('routes.npz')
-        cfg=SimpleNamespace(seed=seed,pair=False,tp=True,live=True,ep=args.ep,routed_weights=weights)
+        cfg=SimpleNamespace(seed=seed,pair=args.pair_ep,tp=True,live=True,ep=args.ep,routed_weights=weights)
         stages=[LocalLayers(plan,t,stream,cfg,trace) for t in (6,5)]
         target,draft=stages
         draft.ctx=torch.randn(6,5120,device='npu',dtype=torch.bfloat16)
@@ -309,8 +326,8 @@ def main(args):
         # Build the remaining 36 independent banks once outside capture.
         gen=target.data[-1]
         for j in range(4,40):
-            up=mod._w8(5120,576,'npu:0',gen)
-            target.shared.append(SimpleNamespace(fused_shared=True,s13=up,s13_fp=up[1].float(),s2=mod._w8(288,5120,'npu:0',gen)))
+            up=mod._w8(5120,576,device,gen)
+            target.shared.append(SimpleNamespace(fused_shared=True,s13=up,s13_fp=up[1].float(),s2=mod._w8(288,5120,device,gen)))
             target.routed.append(weights(384,gen))
             if (j+1)%8==0:
                 stream.synchronize()
@@ -318,6 +335,8 @@ def main(args):
         for matrix in (0,1):
             assert len({w[matrix][0].data_ptr() for stage in stages for w in stage.routed})==43
         run(args,stages,stream,inputs)
+    if args.pair_ep:
+        dist.destroy_process_group()
 
 def run(args,stages,stream,inputs):
     if args.s4_width:
@@ -346,7 +365,11 @@ if __name__=='__main__':
     ap.add_argument('--check-outputs',nargs='+',default=[])
     ap.add_argument('--ep',type=int,choices=(1,4,8),default=1)
     ap.add_argument('--stream-ep',type=int,choices=range(8),help='rotate each busiest owner onto this EP8 rank')
+    ap.add_argument('--pair-ep',action='store_true',help='torchrun with a second EP8 owner and two-rank reductions')
     args=ap.parse_args()
+    if args.pair_ep:
+        assert args.stream_ep is not None and args.stream_ep < 7 and args.ep==8
+        assert not args.profile
     if args.stream_ep is not None:
         assert not (args.convert or args.packed or args.s4_width or args.w2_width) and args.ep==8
         assert args.modes[0]=='direct' and all(k.startswith('ep') for k in args.modes[1:])

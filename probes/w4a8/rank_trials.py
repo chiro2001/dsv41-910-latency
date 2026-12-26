@@ -1,5 +1,6 @@
-"""Block-interleaved local rank graph timing. No communication."""
+"""Block-interleaved rank graph timing, optionally with two EP8 owners."""
 import torch,random,statistics as st,json
+import torch.distributed as dist
 
 def measure(args,stages,stream,inputs,banks,packed):
     count=args.count
@@ -35,11 +36,14 @@ def measure(args,stages,stream,inputs,banks,packed):
         local['direct']=Local(stream,0)
     if args.stream_ep is not None:
         from ep8rank import Local as EpLocal
-        local['direct']=EpLocal(args.stream_ep,0)
+        # Use the same global ID rotation on both participants. The second
+        # participant looks up its own experts in that same set of IDs.
+        owner=args.stream_ep+(dist.get_rank() if args.pair_ep else 0)
+        local['direct']=EpLocal(owner,0)
     for name in args.modes:
         if name.startswith('ep'):
             assert args.stream_ep is not None
-            local[name]=EpLocal(args.stream_ep,int(name.split('+')[0][2:]))
+            local[name]=EpLocal(owner,int(name.split('+')[0][2:]))
             methods[name]=methods['direct']
             assert set(name.split('+')[1:]) <= {'qb9','wb5','cmp4','sa2','cp9','win2','b'}
         if name.startswith('nz'):
@@ -286,6 +290,13 @@ def measure(args,stages,stream,inputs,banks,packed):
                 kv=torch.cat(targets).cpu()
                 assert torch.isfinite(kv).all() and torch.equal(kv_refs.setdefault(i,kv),kv),(name,i,'compressed KV')
             rows=[[a.cpu() for a in row] for row in out]
+            if args.pair_ep and name=='direct':
+                for col in (0, 8, 11):
+                    v=torch.cat([row[col].flatten() for row in rows]).npu()
+                    other=v.clone()
+                    dist.broadcast(other,0)
+                    assert torch.equal(other.cpu(),v.cpu()), ('ranks disagree',i,col)
+                print('two EP8 ranks agree',owner,i,flush=True)
             if fronts:
                 for row in rows:
                     assert (row[16]!=-77.).any(-1).all()
@@ -377,7 +388,17 @@ def measure(args,stages,stream,inputs,banks,packed):
                     for name,(a,b) in ev.items():times[layout,name][j]=round(a.elapsed_time(b),6)
         print('completed',start+args.chunk,flush=True)
     for (layout,name),ms in times.items():
-        print(json.dumps(dict(layout=layout,mode=name,seed=args.seed,**({'ep':ep} if ep>1 else {}),avg=st.mean(ms),p95=sorted(ms)[int(.95*len(ms))],ms=ms)),flush=True)
+        meta={'ep':ep} if ep>1 else {}
+        if args.pair_ep:
+            vec=torch.tensor(ms,dtype=torch.float32,device='npu')
+            both=[torch.empty_like(vec) for _ in range(2)]
+            dist.all_gather(both,vec)
+            if dist.get_rank():
+                continue
+            pair_ms=[v.cpu().tolist() for v in both]
+            ms=list(map(max,zip(*pair_ms)))
+            meta.update(pair_ms=pair_ms,owners=[owner,owner+1],allreduces=86)
+        print(json.dumps(dict(layout=layout,mode=name,seed=args.seed,**meta,avg=st.mean(ms),p95=sorted(ms)[int(.95*len(ms))],ms=ms)),flush=True)
     if banks:
         reset('nz')
         validate('nz','direct')
