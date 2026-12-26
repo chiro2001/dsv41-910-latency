@@ -6,23 +6,27 @@ import torch
 _seen={6:set(),5:set()}
 _compressed={1:set(),2:set()}
 _checked=0
+_sparse={1:set(),2:set()}
+_sparse_checked=0
 
 
 def coverage():
     stats={f't{k}':len(v) for k,v in _seen.items()}
     if any(_compressed.values()):stats.update({f'c{k}':len(v) for k,v in _compressed.items()})
     if _checked:stats['checked']=_checked
+    if _sparse_checked:
+        stats.update(sparse_c1=len(_sparse[1]),sparse_c2=len(_sparse[2]),sparse_checked=_sparse_checked)
     return stats
 
 
-def validate_sinks():
+def validate_sinks(use_sparse):
     from vllm_ascend.models.deepseek_v41.model import DeepseekV41DecoderLayer as Layer
     from vllm_ascend.worker.v2.model_runner import NPUModelRunner as Runner
     from paged_reference import case
     load=Runner.load_model
     @torch.inference_mode()
     def loaded(self,*args,**kwargs):
-        global _checked
+        global _checked,_sparse_checked
         result=load(self,*args,**kwargs)
         groups={(6,0):[],(5,0):[],(6,1):[],(6,2):[]}
         for model,t in ((self.model,6),(self.speculator.model,5)):
@@ -36,6 +40,10 @@ def validate_sinks():
             raise ValueError('Unexpected paged layer counts')
         _checked=sum(case(t,sinks[0].device,torch.npu.current_stream(),ratio=r,sinks=sinks)
                      for (t,r),sinks in groups.items())
+        if use_sparse:
+            _sparse_checked=sum(case(t,sinks[0].device,torch.npu.current_stream(),ratio=r,
+                                     sinks=sinks,sparse=True) for (t,r),sinks in groups.items() if r)
+            print('LX_SPARSE checked',_sparse_checked,'BF16 outputs using loaded sinks',flush=True)
         print('LX_PAGED checked',_checked,'BF16 outputs using loaded attention sinks',flush=True)
         return result
     Runner.load_model=loaded
@@ -56,15 +64,19 @@ def install():
     use_prefix=os.getenv('LX_PAGED_PREFIX')=='1'
     if use_prefix and not hasattr(Impl,'_lx_visible_prefix'):
         raise ValueError('Paged prefixes require length-specialized graphs')
+    use_sparse=os.getenv('LX_PAGED_SPARSE')=='1'
+    if use_sparse and not use_prefix:
+        raise ValueError('Sparse attention requires the paged prefix path')
     if use_prefix:
-        validate_sinks()
+        validate_sinks(use_sparse)
 
     def run(self,attn,q,metadata,compressed_indices,*,source_cache=None):
         if not torch.npu.is_current_stream_capturing() or q.shape[0] not in (5,6):
             return orig(self,attn,q,metadata,compressed_indices,source_cache=source_cache)
         t=q.size(0)
         ratio=self.role.compress_ratio if self.role.has_long_context else 0
-        if ratio and not (use_prefix and t==6 and self._lx_visible_prefix()):
+        prefix=ratio and use_prefix and t==6 and self._lx_visible_prefix()
+        if ratio and not (prefix or (use_sparse and t==6)):
             return orig(self,attn,q,metadata,compressed_indices,source_cache=source_cache)
         swa=metadata.swa
         cache=attn.dsa_attn.swa_cache_layer.kv_cache
@@ -91,6 +103,15 @@ def install():
                 print('LX_PREFIX',ratio,tuple(source_cache.shape),source_cache.stride(),
                       tuple(ct.shape),ct.stride(),tuple(cache.shape),cache.stride(),flush=True)
             wait_for_device_metadata(DeviceMetadataStage.ATTENTION,id(metadata.attention.smla_metadata))
+            if not prefix:
+                state=attn.shared_state
+                if (state.topk_lengths is None or self.topology.index_topk!=512 or compressed_indices is None
+                    or compressed_indices.data_ptr()!=state.topk_indices.data_ptr()):
+                    raise ValueError('Sparse attention requires sorted indices and live counts')
+                out=torch.ops.lxr_paged.window(q,cache,sink,seq,table,source_cache,ct,ratio,
+                                               compressed_indices,state.topk_lengths[:6])
+                _sparse[ratio].add(id(attn))
+                return out
             out=torch.ops.lxr_paged.window(q,cache,sink,seq,table,source_cache,ct,ratio)
             _compressed[ratio].add(id(attn))
             return out

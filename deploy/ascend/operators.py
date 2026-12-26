@@ -59,7 +59,7 @@ def windows(rows):
     # Align on the first target attention after each three-layer draft,
     # regardless of how many pieces were needed for the initial prefill.
     def attention(name):
-        return name=='SparseFlashMlaVllm' or 'lx_paged_swa' in name or 'lx_paged_prefix' in name
+        return name=='SparseFlashMlaVllm' or 'lx_paged_swa' in name or 'lx_paged_prefix' in name or 'lx_paged_sparse' in name
     mids = [i for i, (_, key, _) in enumerate(rows) if key == 'prepare_dflash_inputs']
     starts = []
     for a,b in zip(mids, mids[1:]):
@@ -210,6 +210,8 @@ def feedback(root, plan, profiles):
                         ('mhc_gate',r'^lxr_ffn_gate$|lx_dual_gate'),
                         ('paged_swa','lx_paged_swa'),
                         ('paged_prefix','lx_paged_prefix'),
+                        ('paged_gather','lx_sparse_gather'),
+                        ('paged_sparse','lx_paged_sparse'),
                         ('query','lx_qb8'),
                         ('smla','^SparseFlashMlaVllm$'),
                         ('plans','Metadata|plan_lookup'),

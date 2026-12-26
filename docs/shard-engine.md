@@ -198,6 +198,21 @@ EP8 与 TP8 双量化的短输入平均只差 0.024 ms。长输入中 TP8 少 0.
 
 本组 dummy logits 的平均产出约 5.69 到 5.79，表中仍按 4.661 折算。八路实测要重新核对真实路由、最慢 rank 等待、采样结果与精度。
 
+## 索引稀疏注意力
+
+完整可见前缀仍使用分页核。长上下文沿用模型的 Top-K、压缩层映射、索引排序和有效长度。新增的 [Ascend C 搬运核](../probes/w4a8/prefix_gather.h)为每个查询分配 6 个向量核，在独立工作区按页表取出至多 512 行 BF16。随后 [MIX 核](../probes/w4a8/paged_prefix.h)计算窗口、稀疏前缀及 sink 的联合注意力。每次调用的临时工作区为 3 MiB。遇到相邻键跨物理页的情况，需要复现 CANN 成对搬运时的物理地址顺序。最初总按逻辑顺序读，使用乱序物理页和带 -1 尾部的输入时能复现少量 BF16 末位差异。
+
+修正后，独立验证覆盖 C1、C2，页表容量 1152、8192、16384，单页步长 65536 和 73856，含零个有效键、半满、全满及窗口跨页。每组 192 个 eager 样本和 136 次图回放检查，共 68,419,584 个 BF16 输出与 CANN 逐值一致，其中图回放同时检查原生和自研输出。计时仅取选满 512 项的 64 次交错采集，每次回放 32 个调用。容量 8192 时，[每次调用的中位数](../probes/engine8/sparsecheck.jsonl)在 C1 为 36.665 → 22.525 µs，C2 为 36.848 → 22.472 µs，后者均包含索引搬运。真实图还有前后算子和其他显存访问。
+
+| 双 DIE，原生拒绝采样 | L128 平均 / P95 ms | L2048 平均 / P95 ms | 折算 token/s | L2048 设备主干注意力 ms |
+|---|---:|---:|---:|---:|
+| [EP8 分页](../probes/engine8/eppgrej2.jsonl) | 13.242 / 14.828 | 15.245 / 16.218 | 352.0 / 305.7 | [1.390](../probes/engine8/eppgrej2Lkernels.csv) |
+| [EP8 加稀疏](../probes/engine8/epsprej2.jsonl) | **13.041 / 14.350** | **14.633 / 15.539** | 357.4 / 318.5 | [1.150](../probes/engine8/epsprej2Lkernels.csv) |
+| [TP8 分页与双量化](../probes/engine8/tpdqrej2.jsonl) | 13.213 / 14.167 | 14.927 / 15.097 | 352.8 / 312.3 | [1.358](../probes/engine8/tpdqrej2Lkernels.csv) |
+| [TP8 双量化加稀疏](../probes/engine8/tpsprej2.jsonl) | **13.114 / 13.876** | **14.428 / 14.634** | 355.4 / 323.0 | [1.140](../probes/engine8/tpsprej2Lkernels.csv) |
+
+两组稀疏候选各自通过本布局的 7 个输出哈希和 6 组接受计数检查。L2048 独立设备采样中每周期 38 次稀疏搬运和 38 次压缩层注意力，加上 5 次窗口注意力。算入搬运后，主干注意力区间分别缩短 0.240 和 0.217 ms。正式 512 输出的平均 step 分别缩短 0.612 和 0.498 ms，其他区间也存在波动。L128 的 64 输出采样全程使用可见前缀，正式计时的 512 输出在生成途中会切入稀疏图。
+
 ## 复跑与复核
 
 在 [A3 环境](reproduce.md)中准备清单中的 1214 元数据后，按实际分配设置 `DIES`。以下在仓库根目录执行。一次只启动一组。每次在 `probes/engine8/test.XXXXXX` 下单独输出，失败时查 `log`。
@@ -209,7 +224,8 @@ source moe/vendor.sh
 python3 runner/reduce.py --source conf/1214 --output models/e384 --experts 384 --draft-experts 128
 bash deploy/ascend/inside.sh build 1 1 1 1 1 1 1 1
 ASCEND_RT_VISIBLE_DEVICES=0 python3 probes/engine8/check_paged.py
-for profile in native-ep fast-qb-ep fast-qb-wo-paged-ep native fast-qb fast-qb-wo-paged-dq; do
+ASCEND_RT_VISIBLE_DEVICES=0 python3 probes/engine8/check_paged.py --sparse
+for profile in native-ep fast-qb-ep fast-qb-wo-paged-ep fast-qb-wo-sparse-ep native fast-qb fast-qb-wo-paged-dq fast-qb-wo-sparse-dq; do
   DIES=0,1 TRACE_RANK0=1 TRACE_LONG=1 bash probes/engine8/replay.sh --profile "$profile" --reject || break
 done
 DIES=0 bash probes/engine8/replay.sh --profile native-ep

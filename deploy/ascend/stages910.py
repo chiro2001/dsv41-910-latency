@@ -35,7 +35,12 @@ def stages(dt, records):
         parts[tag]+=t(j)-t(i)
     parts=defaultdict(float)
     att=[i for i in range(len(records)) if key(i)=='SparseFlashMlaVllm'
-         or 'lx_paged_swa' in key(i) or 'lx_paged_prefix' in key(i)]
+         or 'lx_paged_swa' in key(i) or 'lx_paged_prefix' in key(i) or 'lx_paged_sparse' in key(i)]
+    def attention_start(a):
+        if 'lx_paged_sparse' not in key(a):
+            return a
+        assert a>0 and 'lx_sparse_gather' in key(a-1)
+        return a-1
     pre=ids('HcPre')
     post=ids('HcPost')
     front=ids('lxr_qkv_norm')
@@ -77,9 +82,9 @@ def stages(dt, records):
         if i:
             qend=q[i-1]+width if native else front[i-1]+2
             put('qkv',q[i-1],qend)
-            put('index_kv',qend,a)
+            put('index_kv',qend,attention_start(a))
         assert key(a+1)=='InplacePartialRotaryMul'
-        put('smla',a,a+1)
+        put('smla',attention_start(a),a+1)
         h=all_post[2*i] if native else next(j for j in range(a,att[i+1]) if key(j)=='lxr_mhc910_fast' or j in fused_gate)
         r=[j for j in range(a,att[i+1]) if key(j)=='hcom_allReduce']
         if r:
@@ -131,7 +136,7 @@ def stages(dt, records):
     # Target groups start with attention after the source-layer front.
     # A boundary with Engram or the final layer ends at HcPost.
     ends=[q[7],post[1],q[19],q[23],q[27],q[31],q[35],post[2]]
-    bounds=[(att[start],end) for start,end in zip(starts,ends)]
+    bounds=[(attention_start(att[i]),end) for i,end in zip(starts,ends)]
     groups=[t(end)-t(start) for start,end in bounds]
     # Exclude draft HC boot, include its first QKV and the three FFNs.
     groups.append(t(post[3])-t(q[39]))

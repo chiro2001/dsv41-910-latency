@@ -219,6 +219,8 @@ def trace(rank, fast, count, graph):
         hooks['boundary910']=dict(qa=dict(ready=39,captured=39),gate=dict(ready=43,captured=43))
     if os.getenv('LX_PAGED_PREFIX')=='1':
         hooks['paged910']=dict(c1=20,c2=18,t5=3,t6=2,checked=4177920)
+    if os.getenv('LX_PAGED_SPARSE')=='1':
+        hooks['paged910'].update(sparse_c1=20,sparse_c2=18,sparse_checked=3735552)
     if os.getenv('LX_DUAL_MODE')=='4':
         hooks['boundary910']['dual']=dict(mode=4,routed=40,shared=40)
     hooks['stream_ep'] = stream_stats(rank, graph)
@@ -296,12 +298,12 @@ class FakeLLM:
 
 
 class FlowTests(unittest.TestCase):
-    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1', stream_label='1', diagnose_label='1', operators_label='1', aux_label='1', share_label='1', wkv_label='1', boundary_label='1', paged_label='1', dual_label='1'):
+    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1', stream_label='1', diagnose_label='1', operators_label='1', aux_label='1', share_label='1', wkv_label='1', boundary_label='1', paged_label='1', dual_label='1', sparse_label='1'):
         def docker_read(cmd):
             if 'info' in cmd:
                 return '{"ascend":{}}'
             self.assertIn('inspect', cmd)
-            labels = {'io.dsv41.paged':paged_label,'io.dsv41.dual':dual_label,'io.dsv41.boundary':boundary_label,'io.dsv41.wkv': wkv_label, 'io.dsv41.share8': share_label, 'io.dsv41.aux': aux_label, 'io.dsv41.operators': operators_label, 'io.dsv41.diagnose': diagnose_label, 'io.dsv41.stream-ep': stream_label, 'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
+            labels = {'io.dsv41.sparse':sparse_label,'io.dsv41.paged':paged_label,'io.dsv41.dual':dual_label,'io.dsv41.boundary':boundary_label,'io.dsv41.wkv': wkv_label, 'io.dsv41.share8': share_label, 'io.dsv41.aux': aux_label, 'io.dsv41.operators': operators_label, 'io.dsv41.diagnose': diagnose_label, 'io.dsv41.stream-ep': stream_label, 'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
                       'org.opencontainers.image.revision': 'test'}
             return json.dumps([dict(Id='sha256:test', Config=dict(Labels=labels))])
 
@@ -345,7 +347,7 @@ class FlowTests(unittest.TestCase):
         self.assertIn('SHARE8='+str(int(any(p in report.W8_PROFILES for p in selected))),build)
         self.assertIn('BOUNDARY='+str(int(any(p in report.BOUNDARY_PROFILES for p in selected))),build)
         self.assertIn('PAGED='+str(int(any(p in report.PAGED_PROFILES for p in selected))),build)
-        self.assertIn('DUAL='+str(int(report.DUAL_TP in selected)),build)
+        self.assertIn('DUAL='+str(int(any(p in report.DUAL_PROFILES for p in selected))),build)
         stream_ep = any(p in report.STREAM_PROFILES for p in selected)
         self.assertIn('STREAM_EP='+str(int(stream_ep)), build)
         if nz or stream_ep:
@@ -719,8 +721,9 @@ class FlowTests(unittest.TestCase):
             self.assertEqual(done['patches'].removesuffix(',paged910').endswith(',engram_tp8,boundary910'),name in report.WKV_PROFILES)
             self.assertEqual(done['boundary'],'both')
             req=json.loads((self.root/name/'requests.jsonl').read_text().splitlines()[0])
+            self.assertEqual(done['sparse'],name in report.SPARSE_PROFILES)
             self.assertEqual(done['paged'],name in report.PAGED_PROFILES)
-            self.assertEqual(done['dual'],'4' if name==report.DUAL_TP else None)
+            self.assertEqual(done['dual'],'4' if name in report.DUAL_PROFILES else None)
             if name in report.PAGED_PROFILES:
                 self.assertTrue(done['patches'].endswith(',paged910'))
                 for field in ('t6','t5','c1','c2','checked'):
@@ -728,7 +731,16 @@ class FlowTests(unittest.TestCase):
                     bad['details'][1]['hooks']['paged910'][field]-=1
                     with self.assertRaisesRegex(ValueError,'Incomplete paged'):
                         report.measure(bad,name,'graph')
-            if name==report.DUAL_TP:
+            if name in report.SPARSE_PROFILES:
+                base={report.SPARSE_TP:report.PAGED_TP,report.SPARSE_EP:report.PAGED_EP,
+                      report.SPARSE_DQ:report.DUAL_TP}[name]
+                self.assertTrue(result['comparisons'][name+'_vs_'+base]['greedy_match'])
+                for field in ('sparse_c1','sparse_c2','sparse_checked'):
+                    bad=deepcopy(req)
+                    bad['details'][7]['hooks']['paged910'][field]-=1
+                    with self.assertRaisesRegex(ValueError,'Incomplete paged'):
+                        report.measure(bad,name,'graph')
+            if name in report.DUAL_PROFILES:
                 for field in ('shared','routed','mode'):
                     bad=deepcopy(req)
                     bad['details'][1]['hooks']['boundary910']['dual'][field]-=1
@@ -750,11 +762,19 @@ class FlowTests(unittest.TestCase):
             files=host.context(Path(tmp),nz8=True,share8=True,boundary=True,paged=True,dual=True)
             for name in ('runner/paged_reference.py','runner/paged910.py','qkv/paged_binding.cpp',
                          'qkv/build_paged.sh','probes/w4a8/shortkv.asc','probes/w4a8/paged_prefix.h',
+                         'probes/w4a8/prefix_gather.h',
                          'probes/w4a8/dualgen.py','probes/w4a8/dualbuild.sh','probes/w4a8/splitgen.py'):
                 self.assertIn(name,files)
     def test_paged_image(self):
         with self.assertRaisesRegex(ValueError,'paged attention'):
             self.launch('--profiles',report.PAGED_EP,paged_label='0')
+    def test_sparse_image(self):
+        with self.assertRaisesRegex(ValueError,'sparse attention'):
+            self.launch('--profiles',report.SPARSE_EP,sparse_label='0')
+        with self.assertRaisesRegex(ValueError,'dual quantization'):
+            self.launch('--profiles',report.SPARSE_DQ,dual_label='0')
+        with self.assertRaisesRegex(ValueError,'K=320'):
+            self.launch('--profiles',report.SPARSE_DQ,w2_k=288)
     def test_dual_image(self):
         with self.assertRaisesRegex(ValueError,'dual quantization'):
             self.launch('--profiles',report.DUAL_TP,dual_label='0')

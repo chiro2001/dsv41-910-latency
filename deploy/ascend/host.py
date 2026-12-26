@@ -14,7 +14,7 @@ import uuid
 
 from weights import validate
 from report import (PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES,
-                    W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES, DUAL_TP)
+                    W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES, DUAL_PROFILES, SPARSE_PROFILES)
 from board import classify, detect
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -85,7 +85,7 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
     if paged:
         files.extend(['runner/paged910.py','runner/paged_reference.py',
                       'qkv/paged_binding.cpp','qkv/build_paged.sh',
-                      'probes/w4a8/shortkv.asc','probes/w4a8/paged_prefix.h'])
+                      'probes/w4a8/shortkv.asc','probes/w4a8/paged_prefix.h','probes/w4a8/prefix_gather.h'])
     if dual:
         files.extend('probes/w4a8/'+x for x in
                      ('dualgen.py','dualbuild.sh','splitgen.py','gate_split.h'))
@@ -211,7 +211,8 @@ def main():
     a.wkv=any(k in WKV_PROFILES for k in profiles)
     a.boundary=any(k in BOUNDARY_PROFILES for k in profiles)
     a.paged=any(k in PAGED_PROFILES for k in profiles)
-    a.dual=DUAL_TP in profiles
+    a.dual=any(k in DUAL_PROFILES for k in profiles)
+    a.sparse=any(k in SPARSE_PROFILES for k in profiles)
     if a.aux and (a.draft!='graph' or not 1026<=a.context<=16384):
         p.error('aux requires --draft graph and --context from 1026 to 16384')
     needs_fast=any(k.startswith('fast') for k in profiles)
@@ -266,6 +267,8 @@ def main():
         raise ValueError('rebuild the image with a fused profile')
     if a.action!='check' and a.paged and labels.get('io.dsv41.paged')!='1':
         raise ValueError('rebuild the image with paged attention')
+    if a.action!='check' and a.sparse and labels.get('io.dsv41.sparse')!='1':
+        raise ValueError('rebuild the image with sparse attention')
     if a.action!='check' and a.dual and labels.get('io.dsv41.dual')!='1':
         raise ValueError('rebuild the image with dual quantization')
     if a.operators and labels.get('io.dsv41.operators')!='1':

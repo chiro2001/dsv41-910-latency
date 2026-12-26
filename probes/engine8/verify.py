@@ -8,7 +8,8 @@ import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'deploy/ascend'))
 from report import (AUX_TP, AUX_EP, W8_EP, W8_TP, WKV_EP, WKV_TP, WKV_PROFILES, FUSED_WKV_EP, FUSED_WKV_TP,
-                    PAGED_EP, PAGED_TP, DUAL_TP, PAGED_PROFILES, check_hooks, DRAFTS, ACCEPTED, PROPOSED)
+                    PAGED_EP, PAGED_TP, DUAL_TP, PAGED_PROFILES, DUAL_PROFILES, SPARSE_PROFILES,
+                    SPARSE_DQ, SPARSE_EP, check_hooks, DRAFTS, ACCEPTED, PROPOSED)
 import operators
 
 DUAL_PROBES={'tpdual1','tpdual2','tppd2','tpfx2'}
@@ -123,6 +124,27 @@ def check_paged_reference(path):
     assert sum(x['checked'] for x in tests)==30900224
 
 
+def check_sparse_reference(path):
+    tests=list(map(json.loads,path.read_text().splitlines()))
+    assert [(x['ratio'],x['cap']) for x in tests]==[(r,c) for r in (1,2) for c in (8192,1152,16384)]
+    for x in tests:
+        r,cap=x['ratio'],x['cap']
+        assert x['t']==6 and x['sparse'] is True and x['window_stride']==73856
+        assert x['seed']==16042+r*10
+        ends=x['eager_ends']
+        assert len(ends)==192 and min(ends)==6 and max(ends)==cap
+        assert {127,128,129,511,512,513,1023,1024,1025,1029,cap-1}.issubset(ends)
+        assert (x['captures'],x['replays'])==(32,136)
+        assert x['checked']==(len(ends)+2*x['replays'])*6*8*512
+        assert len(x['timed_ends'])==64 and all(512*r+5<=n<=cap for n in x['timed_ends'])
+        assert len(x['us'])==2 and all(len(v)==64 for v in x['us'])
+        assert all(math.isfinite(y) and y>0 for v in x['us'] for y in v)
+        assert x['medians']==list(map(median,x['us']))
+        print('sparse ratio',r,'capacity',cap,'native / gather + attention us',
+              *[round(v,4) for v in x['medians']])
+    assert sum(x['checked'] for x in tests)==68419584
+
+
 def check_paged_trace(root, name, profile, physical, *, long=False):
     path=root/(name+('L' if long else '')+'kernels.csv')
     info=operators.summarize(path)
@@ -134,7 +156,7 @@ def check_paged_trace(root, name, profile, physical, *, long=False):
     calls={row['op']:row['calls_per_step'] for row in info['by_name']}
     def count(needle):
         return sum(v for k,v in calls.items() if needle in k)
-    dual=name in DUAL_PROBES or profile==DUAL_TP
+    dual=name in DUAL_PROBES or profile in DUAL_PROFILES
     prefix=(name in PREFIX_PROBES or profile in PAGED_PROFILES) and not long
     paged=prefix or name in WINDOW_PROBES or profile in PAGED_PROFILES
     assert calls['lx_roll']==39 and calls['lxr_ffn_gate']==(3 if dual else 43)
@@ -142,8 +164,14 @@ def check_paged_trace(root, name, profile, physical, *, long=False):
     assert count('lx_paged_swa')==(5 if paged else 0)
     assert count('lx_paged_prefixILi1')==(20 if prefix else 0)
     assert count('lx_paged_prefixILi2')==(18 if prefix else 0)
-    assert calls.get('SparseFlashMlaVllm',0)==(0 if prefix else 38 if paged else 43)
+    sparse=profile in SPARSE_PROFILES and long
+    assert count('lx_sparse_gather')==(38 if sparse else 0)
+    assert count('lx_paged_sparseILi1')==(20 if sparse else 0)
+    assert count('lx_paged_sparseILi2')==(18 if sparse else 0)
+    assert calls.get('SparseFlashMlaVllm',0)==(0 if prefix or sparse else 38 if paged else 43)
     assert calls.get('hcom_allReduce',0)==(88 if physical==2 else 0)
+    if long and profile in SPARSE_PROFILES:
+        assert info['records_per_cycle']==(1430 if physical==2 else 1331)-80*dual
     if not long:
         assert info['records_per_cycle']==(1210 if physical==1 else 1309)-80*dual
     print(path.name,'cycles',info['cycles'],'records',info['records_per_cycle'],
@@ -155,17 +183,18 @@ def check_rejection_pair(root, prefix, optimized, dyn):
     ep=prefix=='ep'
     suffix='-ep' if ep else ''
     expected=None
+    sparse=SPARSE_EP if ep else SPARSE_DQ
     for name,profile in ((prefix+'rej2','native'+suffix),(prefix+'qbrej2','fast-qb'+suffix),
-                         ('eppgrej2' if ep else 'tpdqrej2',optimized)):
+                         ('eppgrej2' if ep else 'tpdqrej2',optimized),(prefix+'sprej2',sparse)):
         path=root/(name+'.jsonl')
-        out,_=read(path,2,profile,dyn if profile==optimized else '',reject=True)
+        out,_=read(path,2,profile,dyn if profile in (optimized,sparse) else '',reject=True)
         with path.open() as f:
             counters=[x['counters'] for x in map(json.loads,f) if x['kind']=='timing']
         if expected is None:
             expected=out,counters
         assert len(out)==7 and len(counters)==6 and (out,counters)==expected,(prefix,name)
         for long in (False,True):
-            if profile==optimized:
+            if profile in (optimized,sparse):
                 check_paged_trace(root,name,profile,2,long=long)
                 continue
             trace=root/(name+('L' if long else '')+'kernels.csv')
@@ -184,6 +213,7 @@ def main():
     ap.add_argument('root',type=Path,nargs='?',default=Path(__file__).resolve().parent)
     a=ap.parse_args()
     check_paged_reference(a.root/'pagedcheck.jsonl')
+    check_sparse_reference(a.root/'sparsecheck.jsonl')
     meta='meta910,engram910,scan910'
     dyn=meta+',dynamic910'
     check_rejection_pair(a.root,'ep',PAGED_EP,dyn)

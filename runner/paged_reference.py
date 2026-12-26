@@ -5,8 +5,12 @@ import random
 import torch
 
 
-def case(t,device,stream,cap=8192,ratio=0,sinks=None):
+def case(t,device,stream,cap=8192,ratio=0,sinks=None,sparse=False):
     seed=15036+t+10*ratio
+    if sparse:
+        if t!=6 or ratio not in (1,2) or cap%128 or not 1152<=cap<=16384:
+            raise ValueError('Expected at least 9 sparse pages for T6')
+        seed+=1000
     rng=random.Random(seed)
     gen=torch.Generator(device=device).manual_seed(seed)
     def alloc(*s,dtype=torch.bfloat16):
@@ -23,6 +27,7 @@ def case(t,device,stream,cap=8192,ratio=0,sinks=None):
         physical=73856 if ratio==1 else 65536
         cmp=alloc(pages+5,physical)[:,:65536//ratio].view(pages+5,128//ratio,1,512)
     ids=alloc(t,1,512,dtype=torch.int32) if ratio else None
+    selected=alloc(t,1,dtype=torch.int32) if sparse else None
     lens_c=alloc(1,dtype=torch.int32) if ratio else None
     residual=alloc(1,dtype=torch.int32) if ratio==2 else None
     q=alloc(t,8,512)
@@ -39,7 +44,7 @@ def case(t,device,stream,cap=8192,ratio=0,sinks=None):
     op=torch.ops._C_ascend.npu_sparse_flash_mla_metadata
     # Bypass the model's metadata table when building independent references.
     metadata=getattr(op,'__wrapped__',op)
-    def prepare(end):
+    def prepare(end, *, full=False):
         tbl=rng.sample(range(1,pages+5),pages)
         table.copy_(torch.tensor([tbl],dtype=torch.int32))
         seq.fill_(end)
@@ -49,7 +54,16 @@ def case(t,device,stream,cap=8192,ratio=0,sinks=None):
             if ratio==2:residual.fill_(end%2)
             ix=torch.arange(512,dtype=torch.int32)
             lengths=torch.arange(end-t+1,end+1,dtype=torch.int32)//ratio
-            ids.copy_(torch.where(ix<lengths[:,None,None],ix,-1))
+            if sparse:
+                # Reproduce the sorted prefix and -1 tail written by the indexer.
+                choices=[]
+                for n in lengths.tolist():
+                    budget=512 if full or end%3 else rng.choice([0,1,31,33,99,120,256,315,320,321,383,478,511])
+                    choices.append(sorted(rng.sample(range(n),min(budget,n))))
+                selected.copy_(torch.tensor([[len(v)] for v in choices],dtype=torch.int32))
+                ids.copy_(torch.tensor([v+[-1]*(512-len(v)) for v in choices],dtype=torch.int32)[:,None])
+            else:
+                ids.copy_(torch.where(ix<lengths[:,None,None],ix,-1))
         if draft:
             first=max(0,end-133)
             valid=end-first
@@ -63,6 +77,8 @@ def case(t,device,stream,cap=8192,ratio=0,sinks=None):
     meta=prepare(133)
     def run(key):
         if key:
+            if sparse:
+                return torch.ops.lxr_paged.window(q,cache,sink,seq,table,cmp,ctab,ratio,ids[:,0],selected)
             return torch.ops.lxr_paged.window(q,cache,sink,seq,table,cmp,ctab,ratio)
         return torch.ops._C_ascend.npu_sparse_flash_mla(
             q,ori_kv=cache,sinks=sink,ori_block_table=table,ori_sparse_indices=slots,
@@ -82,12 +98,15 @@ def case(t,device,stream,cap=8192,ratio=0,sinks=None):
             raise RuntimeError(('Attention output shape or type mismatch',t,ratio))
         if not torch.isfinite(y).all() or not torch.equal(y,z):
             where=torch.nonzero(y!=z)
-            raise RuntimeError((t,end,len(where),where[:2].tolist(),float((y.float()-z.float()).abs().max())))
+            raise RuntimeError(('Attention mismatch',t,ratio,sparse,end,len(where),where[:2].tolist(),
+                                float((y.float()-z.float()).abs().max())))
         checked+=z.numel()
     if sinks is not None:
         # Validate each loaded head bias before graph capture, without changing
         # model tensors, model RNG state or the lookup table signature.
         limits={0:(t,133,260,min(2048,cap)),1:(6,133,321,512),2:(6,259,642,1025)}
+        if sparse:
+            limits[ratio]=(512*ratio,512*ratio+1,min(2048,cap),min(2559,cap-1))
         for j,bias in enumerate(sinks):
             if (bias.dtype!=sink.dtype or bias.device!=sink.device or bias.shape!=sink.shape
                     or not bias.is_contiguous() or not torch.isfinite(bias).all().item()):
@@ -106,6 +125,10 @@ def case(t,device,stream,cap=8192,ratio=0,sinks=None):
         ends=[i for i in ends if i<=limit]
         ends+=[x*ratio+y for x in (127,128,129,158,160,161,255,256,257,319,320,321,383,384,385,511,512)
                for y in range(ratio)]
+    if sparse:
+        limit=cap
+        ends=[x for x in [2048,2561,4095,8192,1023,1024,1025,1026,1027,1028,1029,1030,1031,1032,1033,
+                            512,513,514,515,516,517,518,519,520,cap-1,cap]+ends if x<=cap][:130]
     ends+=[rng.randint(t,limit) for _ in range(192-len(ends))]
     for j,end in enumerate(ends):
         reset(j)
@@ -120,9 +143,16 @@ def case(t,device,stream,cap=8192,ratio=0,sinks=None):
             ys=[run(key) for _ in range(count)]
         graphs[key]=graph,ys
     times=[[],[]]
-    for i,end in enumerate(ends[:68]):
+    # The first graph replays include partial selections and short visible
+    # ranges. For sparse timings also replay the full 512 valid indices
+    # encountered during a long decode, with a different page table each time.
+    bench=ends[:68]
+    if sparse:
+        lo=min(cap-64,max(2048,512*ratio+5))
+        bench=bench+[lo+((7*i+3)%min(cap-lo+1,512)) for i in range(68)]
+    for i,end in enumerate(bench):
         reset(i)
-        meta.copy_(prepare(end))
+        meta.copy_(prepare(end,full=i>=68))
         ev=[]
         for key in rng.sample([0,1],2):
             a,b=torch.npu.Event(enable_timing=True),torch.npu.Event(enable_timing=True)
@@ -132,9 +162,9 @@ def case(t,device,stream,cap=8192,ratio=0,sinks=None):
             ev.append((key,a,b))
         stream.synchronize()
         for key,a,b in ev:
-            if i>=4:times[key].append(a.elapsed_time(b)*1000/count)
+            if i>=(72 if sparse else 4):times[key].append(a.elapsed_time(b)*1000/count)
         ref=run(0)
         validate(ref,graphs[0][1][-1],end)
         validate(ref,graphs[1][1][i%count],end)
-    print("PAGED_RESULT",json.dumps(dict(t=t,ratio=ratio,seed=seed,cap=cap,window_stride=rows,eager_ends=ends,checked=checked,
-          captures=count,replays=68,us=times,medians=list(map(median,times)))),flush=True)
+    print("PAGED_RESULT",json.dumps(dict(t=t,ratio=ratio,sparse=sparse,seed=seed,cap=cap,window_stride=rows,eager_ends=ends,checked=checked,
+          captures=count,replays=len(bench),timed_ends=bench[-64:],us=times,medians=list(map(median,times)))),flush=True)

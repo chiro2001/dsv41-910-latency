@@ -12,7 +12,7 @@ import sys
 from time import perf_counter
 
 from board import classify
-from report import (AUX_PROFILES, W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES, DUAL_TP, PROFILES,
+from report import (AUX_PROFILES, W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES, SPARSE_PROFILES, DUAL_PROFILES, PROFILES,
                     NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, check_inspection, measure, save)
 from weights import require, validate
 
@@ -180,7 +180,9 @@ def configure_profile(a, prefix=''):
     if a.profile in PAGED_PROFILES:
         os.environ['LX_PATCH'] += ',paged910'
         os.environ['LX_PAGED_PREFIX'] = '1'
-    if a.profile == DUAL_TP:
+    if a.profile in SPARSE_PROFILES:
+        os.environ['LX_PAGED_SPARSE']='1'
+    if a.profile in DUAL_PROFILES:
         require(a.w2_k==320, 'Dual quantization requires TP8 W2 physical K=320')
         os.environ['LX_DUAL_MODE']='4'
 
@@ -228,6 +230,7 @@ def run(a):
                 stream_ep=os.getenv('LX_STREAM_EP') == '1', aux=os.getenv('LX_AUX') == '1',
                 share8=os.getenv('LX_SHARE_MODE'), wkv='nd' if os.getenv('LX_WKV_NZ')=='0' else None,
                 boundary=os.getenv('LX_BOUNDARY'),
+                sparse=os.getenv('LX_PAGED_SPARSE')=='1',
                 paged=os.getenv('LX_PAGED_PREFIX')=='1', dual=os.getenv('LX_DUAL_MODE'),
                 nz8=os.getenv('LX_NZ8') == '1', nz5=os.getenv('LX_NZ5') == '1')
 

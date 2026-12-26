@@ -173,7 +173,8 @@ if __name__=='__main__':
                                         'fast-qb-wo-stream-aux-w8-wkv-ep','fast-qb-wo-nz-draft-aux-w8-wkv',
                                         'fast-qb-wo-fused','fast-qb-wo-fused-ep',
                                         'fast-qb-wo-fused-wkv','fast-qb-wo-fused-wkv-ep',
-                                        'fast-qb-wo-paged','fast-qb-wo-paged-dq','fast-qb-wo-paged-ep'],default='native-ep')
+                                        'fast-qb-wo-paged','fast-qb-wo-paged-dq','fast-qb-wo-paged-ep',
+                                        'fast-qb-wo-sparse','fast-qb-wo-sparse-dq','fast-qb-wo-sparse-ep'],default='native-ep')
     a=p.parse_args()
     if a.profdir and a.profdir_long and a.profdir.resolve()==a.profdir_long.resolve():
         p.error('Use separate output directories for the two profiles')

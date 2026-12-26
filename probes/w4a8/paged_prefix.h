@@ -1,9 +1,15 @@
 // Included by shortkv.asc. One T6 query and eight local heads per Cube.
 // When every compressed key is visible the logical order is [0, end / ratio).
+#include "prefix_gather.h"
 namespace {
-template<int Ratio>
+template<int Ratio,bool Sparse>
 __aicore__ inline void read_cmp(const LocalTensor<B>& dst, GM_ADDR cache, GM_ADDR table,
                                int rows, int k, int channels, int stride, int pages) {
+    if constexpr(Sparse) {
+        Nd2NzParams cp{1,(uint16_t)rows,(uint16_t)channels,0,H,(uint16_t)width(rows),1,0};
+        DataCopy(dst,gm<B>(cache)[k],cp);
+        return;
+    }
     constexpr int Page=128/Ratio;
     for(int i=0;i<rows;i+=Page){
         int page=gm<int32_t>(table).GetValue(i/Page);
@@ -33,10 +39,10 @@ __aicore__ inline void gemm_tile(const LocalTensor<B>& a,const LocalTensor<B>& b
     WaitFlag<HardEvent::M_MTE1>(0);
     WaitFlag<HardEvent::M_MTE1>(1);
 }
-template<int Ratio>
+template<int Ratio,bool Sparse>
 __aicore__ inline void prefix_cube(GM_ADDR query, GM_ADDR swa, GM_ADDR cmp, GM_ADDR score,
                                    GM_ADDR prob, GM_ADDR pv, int end, int t, GM_ADDR ot, GM_ADDR ct,
-                                   int pages, int windowStride, int cpages, int stride){
+                                   int pages, int windowStride, int cpages, int stride,int count){
     // 64 KiB reserved for Q and P, 128 KiB for SWA, 320 KiB for the prefix.
     auto q=LocalTensor<B>(TPosition::A1,0,M*H);
     auto p=LocalTensor<B>(TPosition::A1,16384,M*MaxRows*2);
@@ -45,14 +51,14 @@ __aicore__ inline void prefix_cube(GM_ADDR query, GM_ADDR swa, GM_ADDR cmp, GM_A
     auto a=LocalTensor<B>(TPosition::A2,0,M*(H+2*MaxRows));
     auto b=LocalTensor<B>(TPosition::B2,0,32768);
     auto c=LocalTensor<float>(TPosition::CO1,0,2*M*(MaxRows+H));
-    int rows=len(end,Ratio,0), count=end/Ratio;
+    int rows=len(end,Ratio,0);
     int span=count>320 ? 256 : H;
     read(q,gm<B>(query)[t*Heads*H],Heads,H,M);
     SetFlag<HardEvent::MTE2_MTE1>(2);
     read_pages<128>(win,swa,ot,end-rows,rows,pages,windowStride);
     SetFlag<HardEvent::MTE2_MTE1>(0);
     if(count) {
-        read_cmp<Ratio>(cm,cmp,ct,count,0,span,stride,cpages);
+        read_cmp<Ratio,Sparse>(cm,cmp,ct,count,0,span,stride,cpages);
         SetFlag<HardEvent::MTE2_MTE1>(1);
     }
     WaitFlag<HardEvent::MTE2_MTE1>(2);
@@ -69,7 +75,7 @@ __aicore__ inline void prefix_cube(GM_ADDR query, GM_ADDR swa, GM_ADDR cmp, GM_A
         else gemm_tile<false,32>(a,b,right,cm,0,span,count);
         if(span<H) {
             fence<HardEvent::MTE1_MTE2>();
-            read_cmp<Ratio>(cm,cmp,ct,count,span,span,stride,cpages);
+            read_cmp<Ratio,Sparse>(cm,cmp,ct,count,span,span,stride,cpages);
             fence<HardEvent::MTE2_MTE1>();
             gemm_tile<false,32>(a,b,right,cm,span,span,count);
         }
@@ -92,7 +98,7 @@ __aicore__ inline void prefix_cube(GM_ADDR query, GM_ADDR swa, GM_ADDR cmp, GM_A
             gemm_tile<true,32>(pa,b,dest,cm,H-span,span,count);
             if(span<H){
                 fence<HardEvent::MTE1_MTE2>();
-                read_cmp<Ratio>(cm,cmp,ct,count,0,span,stride,cpages);
+                read_cmp<Ratio,Sparse>(cm,cmp,ct,count,0,span,stride,cpages);
                 fence<HardEvent::MTE2_MTE1>();
                 gemm_tile<true,32>(pa,b,dest,cm,0,span,count);
             }
@@ -103,22 +109,49 @@ __aicore__ inline void prefix_cube(GM_ADDR query, GM_ADDR swa, GM_ADDR cmp, GM_A
     }
 }
 }
+template<int Ratio,bool Sparse>
+__aicore__ inline void lx_attention_body(GM_ADDR q,GM_ADDR swa,GM_ADDR sink,GM_ADDR seq,
+        GM_ADDR score,GM_ADDR prob,GM_ADDR pv,GM_ADDR out,GM_ADDR table,GM_ADDR cmp,GM_ADDR ct,
+        int capacity,int pages,int windowStride,int cpages,int stride,GM_ADDR lengths){
+
+    int i=GetBlockIdx();
+    int t=i;
+    if ASCEND_IS_AIV t=i/2;
+    int total=gm<int32_t>(seq).GetValue(0);
+    if(total<6 || total>capacity || (!Sparse && total/Ratio>512))total=6;
+    int end=total-5+t;
+    int count=end/Ratio;
+    if constexpr(Sparse){
+        int k=gm<int32_t>(lengths).GetValue(t);
+        count=(k>=0 && k<=512 && k<=count)?k:0;
+        cmp+=t*512*H*sizeof(B);
+    }
+    if ASCEND_IS_AIC prefix_cube<Ratio,Sparse>(q,swa,cmp,score,prob,pv,end,t,table,ct,pages,windowStride,cpages,stride,count);
+    if ASCEND_IS_AIV {
+        if(count>0)vector<0,2>(sink,score,prob,pv,out,end,Ratio,t,i%2,nullptr,nullptr,nullptr,count);
+        else vector<0,1>(sink,score,prob,pv,out,end,Ratio,t,i%2,nullptr,nullptr,nullptr,count);
+    }
+}
 template<int Ratio>
 __global__ __aicore__ void lx_paged_prefix(GM_ADDR q,GM_ADDR swa,GM_ADDR sink,GM_ADDR seq,
         GM_ADDR score,GM_ADDR prob,GM_ADDR pv,GM_ADDR out,GM_ADDR table,GM_ADDR cmp,GM_ADDR ct,
         int capacity,int pages,int windowStride,int cpages,int stride){
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
-    int i=GetBlockIdx();
-    int t=i;
-    if ASCEND_IS_AIV t=i/2;
-    int total=gm<int32_t>(seq).GetValue(0);
-    if(total<6 || total>capacity || total/Ratio>512)total=6;
-    int end=total-5+t;
-    if ASCEND_IS_AIC prefix_cube<Ratio>(q,swa,cmp,score,prob,pv,end,t,table,ct,pages,windowStride,cpages,stride);
-    if ASCEND_IS_AIV {
-        if(end/Ratio>0)vector<0,2>(sink,score,prob,pv,out,end,Ratio,t,i%2,nullptr,nullptr,nullptr);
-        else vector<0,1>(sink,score,prob,pv,out,end,Ratio,t,i%2,nullptr,nullptr,nullptr);
-    }
+    lx_attention_body<Ratio,false>(q,swa,sink,seq,score,prob,pv,out,table,cmp,ct,
+                                   capacity,pages,windowStride,cpages,stride,nullptr);
+}
+template<int Ratio>
+__global__ __aicore__ void lx_paged_sparse(GM_ADDR q,GM_ADDR swa,GM_ADDR sink,GM_ADDR seq,
+        GM_ADDR score,GM_ADDR prob,GM_ADDR pv,GM_ADDR out,GM_ADDR table,GM_ADDR cmp,GM_ADDR lens,
+        int capacity,int pages,int windowStride){
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
+    lx_attention_body<Ratio,true>(q,swa,sink,seq,score,prob,pv,out,table,cmp,nullptr,
+                                  capacity,pages,windowStride,0,0,lens);
+}
+#define LX_SPARSE_CALL(R) lx_paged_sparse<R><<<6,nullptr,stream>>>(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[12],a[13],capacity,pages,windowStride)
+extern "C" void lx_sparse(void *stream,int ratio,int capacity,int pages,int windowStride,int cpages,int stride,uint8_t** a){
+    if(ratio==1){LX_G(1,36);LX_SPARSE_CALL(1);}
+    if(ratio==2){LX_G(2,36);LX_SPARSE_CALL(2);}
 }
 #define LX_PREFIX_CALL(R) lx_paged_prefix<R><<<6,nullptr,stream>>>(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[9],a[10],capacity,pages,windowStride,cpages,stride)
 extern "C" void lx_prefix(void *stream,int ratio,int capacity,int pages,int windowStride,int cpages,int stride,uint8_t** a){
