@@ -161,7 +161,7 @@ case "${1:-confirm}" in
         paired_tp8
         python3 verify_ep8rank.py "$out"
         ;;
-    sh|sx|win|long|nz|draft)
+    sh|sx|win|long|nz|draft|resident)
         build_tp8
         bash compbuild.sh
         bash shortbuild.sh
@@ -173,12 +173,32 @@ case "${1:-confirm}" in
         python3 cporder.py > "$out/cporder.log" 2>&1
         python3 wborder.py > "$out/wborder.log" 2>&1
         b=s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5
-        if [[ $1 == nz || $1 == draft ]]; then
+        if [[ $1 == nz || $1 == draft || $1 == resident ]]; then
             tag=nr
             bash windowbuild.sh
             bash nz8build.sh
             bash nz8worker.sh
             local_att=qb9+wb5+cmp4+sa2+cp9+win2
+            if [[ $1 == resident ]]; then
+                bash nz5build.sh
+                bash nz_resident_build.sh
+                python3 nz_resident_screen.py >"$out/screen.log" 2>&1 || { tail -24 "$out/screen.log"; exit 1; }
+                sed -n 's/^NZSTAT //p' "$out/screen.log" >"$out/nz_resident_screen.jsonl"
+                # Capture once in each order. The second run checks both copies in full.
+                for seed in 4918 6591; do
+                    order=(412 4 437 434)
+                    if [[ $seed == 6591 ]]; then order=(434 437 4 412); fi
+                    modes=()
+                    for i in "${order[@]}"; do modes+=("nz$i+$local_att"); done
+                    check=("${modes[@]}")
+                    for i in 3 2 1 0; do modes+=("${modes[i]}+b"); done
+                    if [[ $seed == 6591 ]]; then check=("${modes[@]}"); fi
+                    measure nz_resident_ "nz_resident_$seed" --seed "$seed" --modelslim-nz --count 96 \
+                        --modes direct "${modes[@]}" --check-outputs "${check[@]}"
+                done
+                python3 verify_nz_resident.py "$out"
+                exit 0
+            fi
             gate_nz=nz2+early+gs0+dg4+$local_att
             keys=(nz0 nz1 nz0+qb9+wb5 nz1+qb9+wb5 "nz1+$local_att" "$gate_nz" "$gate_nz+sh11x-1")
             indices=(6 2 4 1 3 5 0)
@@ -490,5 +510,5 @@ case "${1:-confirm}" in
         done
         python3 verify_ep.py "$out"
         ;;
-    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp, sa, sr, rx, sh, sx, win, long, nz, draft, stream-ep or slots' >&2; exit 2 ;;
+    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp, sa, sr, rx, sh, sx, win, long, nz, draft, resident, stream-ep or slots' >&2; exit 2 ;;
 esac

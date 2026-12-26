@@ -1,0 +1,46 @@
+nz_resident_4918
+initial GiB 7.3741912841796875
+banks 8 GiB 10.77396297454834
+banks 16 GiB 17.571815490722656
+banks 24 GiB 24.36979389190674
+banks 32 GiB 31.167768001556396
+banks 40 GiB 37.965742111206055
+checked nz direct [0, 48, 95]
+checked nz nz412+qb9+wb5+cmp4+sa2+cp9+win2 [0, 48, 95]
+checked nz nz4+qb9+wb5+cmp4+sa2+cp9+win2 [0, 48, 95]
+checked nz nz437+qb9+wb5+cmp4+sa2+cp9+win2 [0, 48, 95]
+checked nz nz434+qb9+wb5+cmp4+sa2+cp9+win2 [0, 48, 95]
+checked nz nz434+qb9+wb5+cmp4+sa2+cp9+win2+b [0, 48, 95]
+checked nz nz437+qb9+wb5+cmp4+sa2+cp9+win2+b [0, 48, 95]
+checked nz nz4+qb9+wb5+cmp4+sa2+cp9+win2+b [0, 48, 95]
+checked nz nz412+qb9+wb5+cmp4+sa2+cp9+win2+b [0, 48, 95]
+completed 16
+completed 32
+completed 48
+completed 64
+completed 80
+completed 96
+all outputs 96 43 125337600 nz412+qb9+wb5+cmp4+sa2+cp9+win2 nz4+qb9+wb5+cmp4+sa2+cp9+win2 nz437+qb9+wb5+cmp4+sa2+cp9+win2 nz434+qb9+wb5+cmp4+sa2+cp9+win2
+nz_resident_6591
+initial GiB 7.3741912841796875
+banks 8 GiB 10.77396297454834
+banks 16 GiB 17.571815490722656
+banks 24 GiB 24.36979389190674
+banks 32 GiB 31.167768001556396
+banks 40 GiB 37.965742111206055
+checked nz direct [0, 48, 95]
+checked nz nz434+qb9+wb5+cmp4+sa2+cp9+win2 [0, 48, 95]
+checked nz nz437+qb9+wb5+cmp4+sa2+cp9+win2 [0, 48, 95]
+checked nz nz4+qb9+wb5+cmp4+sa2+cp9+win2 [0, 48, 95]
+checked nz nz412+qb9+wb5+cmp4+sa2+cp9+win2 [0, 48, 95]
+checked nz nz412+qb9+wb5+cmp4+sa2+cp9+win2+b [0, 48, 95]
+checked nz nz4+qb9+wb5+cmp4+sa2+cp9+win2+b [0, 48, 95]
+checked nz nz437+qb9+wb5+cmp4+sa2+cp9+win2+b [0, 48, 95]
+checked nz nz434+qb9+wb5+cmp4+sa2+cp9+win2+b [0, 48, 95]
+completed 16
+completed 32
+completed 48
+completed 64
+completed 80
+completed 96
+all outputs 96 43 125337600 nz434+qb9+wb5+cmp4+sa2+cp9+win2 nz437+qb9+wb5+cmp4+sa2+cp9+win2 nz4+qb9+wb5+cmp4+sa2+cp9+win2 nz412+qb9+wb5+cmp4+sa2+cp9+win2 nz412+qb9+wb5+cmp4+sa2+cp9+win2+b nz4+qb9+wb5+cmp4+sa2+cp9+win2+b nz437+qb9+wb5+cmp4+sa2+cp9+win2+b nz434+qb9+wb5+cmp4+sa2+cp9+win2+b

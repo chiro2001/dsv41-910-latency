@@ -34,6 +34,7 @@ python3 probes/w4a8/verify_pad.py
 python3 probes/w4a8/verify_nz8.py
 python3 probes/w4a8/verify_nzrank.py
 python3 probes/w4a8/verify_nz5.py
+python3 probes/w4a8/verify_nz_resident.py
 python3 probes/w4a8/verify_ep8worker.py
 python3 probes/w4a8/verify_ep8rank.py
 python3 probes/w4a8/verify_ep8pair.py
