@@ -8,6 +8,7 @@ import torch
 import torch.distributed as dist
 
 _calls = Counter()
+_reducer = None
 
 
 def adapt_group(g, physical, name):
@@ -65,6 +66,11 @@ def install():
         # Ascend's EP AllGather finalizer issues its in-place sum directly
         # through torch.distributed, bypassing GroupCoordinator.all_reduce.
         actual_sum=dist.all_reduce
+        if os.getenv('LX_SHARD_SUM'):
+            from reduce910 import HiddenSum
+            global _reducer
+            _reducer=HiddenSum(get_tp_group().device_group,physical,os.environ['LX_SHARD_SUM'])
+            actual_sum=_reducer
         def counted(tensor,*args,**kwargs):
             if torch.npu.is_current_stream_capturing() and kwargs.get('group') is get_tp_group().device_group:
                 _calls[str(('hccl','sum',tuple(tensor.shape),-1))]+=1
@@ -127,6 +133,8 @@ class ShardTiming(TimingExtension):
     def lx_shard(self):
         r=self.model_runner
         extra={}
+        if _reducer is not None:
+            extra['reduction']=_reducer.coverage()
         import sys
         if 'bias910' in sys.modules:
             import bias910

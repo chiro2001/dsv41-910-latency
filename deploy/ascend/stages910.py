@@ -18,6 +18,29 @@ def operations(records):
             if not k.startswith(('hcom_allReduce__', 'hcom_allGather__'))]
 
 
+def reduction_spans(records):
+    """Map the fixed-order local kernel to its own gather, ignoring unrelated gathers."""
+    direct=[(i,t,d) for i,(t,k,d) in enumerate(records) if k=='hcom_allReduce']
+    sums=[i for i,(_,k,_) in enumerate(records) if k=='lx_rank_order_sum']
+    if not sums:
+        return direct
+    if direct or len(sums)!=88:
+        raise ValueError('Expected 88 ordered sums with no mixed AllReduce')
+    spans=[]
+    for end in sums:
+        start=end-1
+        while start>=0 and records[start][1]=='allgatherAicpuKernel':
+            start-=1
+        if start<0 or records[start][1]!='hcom_allGather':
+            raise ValueError('Missing AllGather for the local rank sum')
+        begin,_,duration=records[start]
+        final,_,local=records[end]
+        if duration<=0 or local<=0 or begin+duration>final+.01:
+            raise ValueError('Inconsistent gather and local sum timing')
+        spans.append((start,begin,final+local-begin))
+    return spans
+
+
 def stages(dt, records):
     records=operations(records)
     tags=[None]*len(records)
@@ -64,7 +87,8 @@ def stages(dt, records):
         assert len(front)==43 and len(pre)==len(post)==4
     assert sum(len(ids(k)) for k in ('categorical_sample', 'lxr_categorical_sample_1k',
                                       'lxr_bias_categorical_sample_1k')) == 5
-    assert len(ids('hcom_allReduce')) in (88,0)
+    sums={i for i,_,_ in reduction_spans(records)}
+    assert len(sums) in (88,0)
     # The leading QKV for L0 sits at the very end of this cyclic window.
     if native:
         q=[i+2 for i in all_pre[1::2]]
@@ -95,7 +119,7 @@ def stages(dt, records):
                 ('lx_wo8' in key(a+1) or 'matmul' in key(a+1).lower()))
         put('smla',attention_start(a),a+1)
         h=all_post[2*i] if native else next(j for j in range(a,att[i+1]) if key(j)=='lxr_mhc910_fast' or j in fused_gate)
-        r=[j for j in range(a,att[i+1]) if key(j)=='hcom_allReduce']
+        r=[j for j in range(a,att[i+1]) if j in sums]
         if r:
             assert r[0]<h<r[1]
             put('att_reduce',r[0],h)

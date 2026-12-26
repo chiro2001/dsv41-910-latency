@@ -4,6 +4,7 @@ from math import isclose, isfinite
 from statistics import mean
 
 from weights import require
+from stages910 import reduction_spans
 
 
 def groups():
@@ -14,20 +15,20 @@ def groups():
 
 
 def intervals(cycles):
-    """Local start to end intervals between successive AllReduce completions."""
+    """Local start to end intervals between successive hidden-state sum completions."""
     require(len(cycles)>=6,'Need at least six complete cycles on every rank')
     previous = None
     result = []
     expected = groups()
     for dt, rows in cycles:
-        reductions = [(t,d) for t,k,d in rows if k=='hcom_allReduce']
+        reductions = [(t,d) for _,t,d in reduction_spans(rows)]
         gates = [t for t,k,d in rows if k.startswith('MoeGating')]
-        require(len(reductions)==88 and len(gates)==43, 'Expected 88 AllReduce and 43 MoE routing calls')
+        require(len(reductions)==88 and len(gates)==43, 'Expected 88 reductions and 43 MoE routing calls')
         require(all(reductions[i-1][0] < t < reductions[i][0] for t,i in
                     zip(gates,expected['target_ffn']+expected['draft_ffn'])),
                 'Cannot identify the two reductions in each MoE layer')
         require(all(isfinite(t) and isfinite(d) and d>0 for t,d in reductions),
-                'Invalid AllReduce time')
+                'Invalid reduction time')
         if previous is not None:
             due,last=previous
             require(abs(rows[0][0]-due)<.01,'Incomplete or discontinuous T6/K5 rank trace')
@@ -35,7 +36,7 @@ def intervals(cycles):
             work=[]
             reduce=[]
             for t,d in reductions:
-                require(t>=last, 'Overlapping AllReduce intervals are unsupported')
+                require(t>=last, 'Overlapping reduction intervals are unsupported')
                 work.append(t-last)
                 reduce.append(d)
                 last=t+d

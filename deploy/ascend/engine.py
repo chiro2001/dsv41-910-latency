@@ -38,7 +38,7 @@ def probe_w2():
     return data['k']
 
 
-def check(soc, checkpoint, test_tp8):
+def check(soc, checkpoint, test_tp8, sum_method='native'):
     import torch
     import torch_npu  # noqa: F401
     n = torch.npu.device_count()
@@ -55,7 +55,7 @@ def check(soc, checkpoint, test_tp8):
     if host.get('MemAvailable', 0) < checkpoint['engram_bytes']:
         print('WARNING host memory below size of offloaded Engram tables', flush=True)
     subprocess.run([sys.executable, '-m', 'torch.distributed.run', '--standalone',
-                    '--nproc-per-node=8', str(Path(__file__).with_name('hccl.py'))],
+                    '--nproc-per-node=8', str(Path(__file__).with_name('hccl.py')),sum_method],
                    check=True, timeout=900)
     return dict(chips=chips, host=host, hccl='passed', tp8_w2_k=probe_w2() if test_tp8 else None)
 
@@ -215,6 +215,9 @@ def run(a):
     if a.w2_k == 320:
         os.environ['LX_TP8_W2_PAD'] = '1'
     configure_profile(a)
+    if a.sum_method!='native':
+        os.environ['LX_HIDDEN_SUM']=a.sum_method
+        os.environ['LX_PATCH']=(os.getenv('LX_PATCH','')+',reduce910').lstrip(',')
     from vllm import LLM, SamplingParams
     options = llm_options(a)
     start = perf_counter()
@@ -224,7 +227,7 @@ def run(a):
     inspection = llm.collective_rpc('lx_install', args=(False,))
     save(ROOT / 'inspection.json', inspection)
     from comm910 import settings
-    check_inspection(inspection, a.profile, a.soc, a.w2_k, settings(os.environ))
+    check_inspection(inspection, a.profile, a.soc, a.w2_k, settings(os.environ), a.sum_method)
     tokenizer = llm.get_tokenizer()
     canary = generate(llm, SamplingParams, prompt(tokenizer, 128), 64, 0., a.seed)
     save(ROOT / 'canary.json', canary)
@@ -270,6 +273,7 @@ def main():
     p.add_argument('profile', choices=['check', *PROFILES])
     p.add_argument('--w2-k', type=int, choices=(288, 320, 2304))
     p.add_argument('--kernel-cores', choices=('auto','20','24'), default='auto')
+    p.add_argument('--sum-method',choices=('native','gather','fp32'),default='native')
     p.add_argument('--hccl-mode', choices=('inherit','default','aiv','deterministic'), default='inherit')
     p.add_argument('--soc', choices=['a2', 'a3'], required=True)
     p.add_argument('--lengths', required=True)
@@ -284,14 +288,16 @@ def main():
     p.add_argument('--record-routes',action='store_true')
     p.add_argument('--operators', action='store_true')
     a = p.parse_args()
+    if a.sum_method!='native' and a.draft!='graph':
+        p.error('Hidden sum probes require graph mode for both target and draft')
     if a.rank_trace and not a.operators:p.error('--rank-trace requires --operators')
     from comm910 import apply_mode
     env=apply_mode(a.hccl_mode)
     checkpoint = validate(MODEL)
     info = dict(profile=a.profile, soc=a.soc, versions=versions(), checkpoint=checkpoint,
-                hccl_mode=a.hccl_mode,hccl_env=env)
+                hccl_mode=a.hccl_mode,hccl_env=env,sum_method=a.sum_method)
     print('Starting', info, flush=True)
-    info.update(check(a.soc, checkpoint, a.w2_k != 2304) if a.profile == 'check' else run(a))
+    info.update(check(a.soc, checkpoint, a.w2_k != 2304, a.sum_method) if a.profile == 'check' else run(a))
     save(ROOT / 'done.json', info)
 
 

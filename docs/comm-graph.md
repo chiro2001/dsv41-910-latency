@@ -56,3 +56,19 @@ python3 probes/engine8/verify_comm.py
 | C · BF16 AllGather 与本地 FP32 求和 | 0.795 | 0.798 | 0.822 | 是 |
 
 每个方法使用同一组整数先逐值检查，再额外用固定随机 BF16 输入分别在连续图和穿插单位投影的图中各复测 6 次。`consistent_across_passes` 在反馈中表示同一方法、所有 rank、重放、图形和两轮结果的摘要全部相等。`fp_ref_mismatches` 和 `spaced_fp_ref_mismatches` 是两种图各自相对于 CPU 逐 rank FP32 加法再转 BF16 的逐元素不等数，取该轮所有 rank 和重放的最大值。两个加数时三种方法都得到零差异。多加数时 FP32 也有舍入顺序的影响。判断加速前仍须复核真实八路输出和精度。
+
+
+## 双路裁剪引擎内的归约替换
+
+同一 0.35 openEuler 构建，两个 A3 DIE，逻辑 EP8 的两份分片。40+3 层独立 dummy 权重，`fast-qb-wo-tail-ep`，W4 网格 20，Engram 主机卸载，AIV，拒绝采样。每组预热后两个输入长度各测 3 次，每次生成 512 token。下表是每步均值和 P95，单位为 ms。默认对照本身已启用模型算子优化，只隔离归约的变化。
+
+| 归约方法 | L128 均值 / P95 | L2048 均值 / P95 |
+|---|---:|---:|
+| [原生 BF16 SUM](../probes/engine8/comm/stepPlainEp20a.jsonl) | 11.321 / 12.573 | 12.464 / 13.397 |
+| [FP32 SUM](../probes/engine8/comm/stepFloatEp20a.jsonl) | 12.172 / 13.721 | 13.297 / 14.244 |
+| [AllGather 后固定顺序求和](../probes/engine8/comm/stepGatherEp20a.jsonl) | 11.585 / 13.168 | 12.796 / 13.933 |
+| [固定顺序求和复测](../probes/engine8/comm/stepGatherTraceEp.jsonl) | 11.696 / 13.031 | 12.792 / 13.673 |
+
+四组的预热和六次生成输出摘要、接受计数一致。固定顺序求和比同构建双路原生多用 0.26–0.38 ms。双路只有两个加数，这个实验的用途是确认调用覆盖并估算额外成本。八路需实测稳定性与吞吐。
+
+复测在计时之后额外采集两个 rank 的算子时间线。每个周期内有 92 次 AllGather，其中 88 次紧跟本地求和。只对这 88 对做归约边界对齐，得到跨 rank 平均归约区间合计 1.526 / 1.466 ms，包含等待较晚分片的时间。核验命令为 `python3 probes/engine8/verify_comm.py`。复现时参照[裁剪引擎](shard-engine.md)，双路命令选用 `--profile fast-qb-wo-tail-ep --reject --kernel-cores 20 --hccl-mode aiv`，分别追加 `--sum-method native`、`--sum-method fp32`、`--sum-method gather`。

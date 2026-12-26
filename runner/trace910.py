@@ -47,6 +47,8 @@ def install(worker, diagnostics=True):
         value=getattr(cache,'values',None)
         if isinstance(value,torch.Tensor):
             meta['draft_cache']=[list(value.shape),str(value.dtype)]
+    if os.getenv('LX_HIDDEN_SUM'):
+        meta['hidden_sum']=sys.modules['reduce910'].coverage()
     if 'ep8910' in sys.modules:
         meta['stream_ep']=sys.modules['ep8910'].coverage()
     if 'nz8910' in sys.modules:

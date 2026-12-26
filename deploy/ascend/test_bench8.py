@@ -452,6 +452,9 @@ class FakeLLM:
                     'w2_weight': ['w2', [e, 320 if padded else width, 640], 'torch.int32']})
             return [dict(rank=i, target=model(384), draft=model(128), chip='Ascend910B3',
                          hccl_env=comm910.settings(os.environ),
+                         hidden_sum=dict(method=os.environ['LX_HIDDEN_SUM'],world=8,t5=7,
+                                         t6=243 if os.getenv('LX_AUX')=='1' else 81)
+                         if os.getenv('LX_HIDDEN_SUM') else None,
                          stream_ep=stream_stats(i,True),
                          nz8=dict(validated=40, captured=40, t6=40, widths=[320 if padded else 288])
                          if os.getenv('LX_NZ8') == '1' else {},
@@ -533,6 +536,7 @@ class FlowTests(unittest.TestCase):
             labels['io.dsv41.rank-trace']='1'
             labels['io.dsv41.record-routes']='1'
             labels['io.dsv41.hccl-mode'] = '1'
+            labels['io.dsv41.hidden-sum'] = '1'
             labels['io.dsv41.hccl-deterministic'] = '1'
             return json.dumps([dict(Id='sha256:test', Config=dict(Labels=labels))])
 
@@ -657,6 +661,25 @@ class FlowTests(unittest.TestCase):
         file.write_text(json.dumps(item))
         with self.assertRaisesRegex(ValueError,'does not reconcile'):
             report.report(self.root)
+
+    def test_gather_rank_trace(self):
+        traces=synthetic_traces()
+        ref=rank_trace.summarize(traces)
+        for rank in traces:
+            for _,rows in rank:
+                paired=[]
+                for t,k,d in rows:
+                    if k=='hcom_allReduce':
+                        paired.extend([(t,'hcom_allGather',d-1),(t+d-1,'lx_rank_order_sum',1)])
+                    else:
+                        paired.append((t,k,d))
+                rows[:]=[(rows[0][0],'hcom_allGather',.5),*paired]
+        self.assertEqual(rank_trace.summarize(traces),ref)
+        records=traces[0][0][1]
+        idx=next(i for i,r in enumerate(records) if r[1]=='lx_rank_order_sum')
+        records.pop(idx-1)
+        with self.assertRaisesRegex(ValueError,'Missing AllGather'):
+            rank_trace.summarize(traces)
 
     def test_incomplete_rank_trace(self):
         traces=synthetic_traces()
@@ -996,6 +1019,32 @@ class FlowTests(unittest.TestCase):
                          'probes/w4a8/sharegen.py','probes/w4a8/sharebuild.sh','qkv/qb8.asc',
                          'runner/wkv_layout.py','runner/engram_tp8.py'):
                 self.assertIn(name,files)
+
+    def test_gather_sum(self):
+        self.launch('--profiles','native-ep,'+report.TAIL_EP,'--hccl-mode','aiv','--sum-method','gather')
+        self.assertEqual(json.loads((self.root/'summary.json').read_text())['sum_method'],'gather')
+        for group,t6 in [('native-ep',81),(report.TAIL_EP,243)]:
+            data=json.loads((self.root/group/'inspection.json').read_text())
+            self.assertEqual([r['hidden_sum'] for r in data],[dict(method='gather',world=8,t5=7,t6=t6)]*8)
+            data[-1]['hidden_sum']['t5']-=1
+            with self.assertRaisesRegex(ValueError,'coverage'):
+                report.check_inspection(data,group,'a2',sum_method='gather')
+        file=self.root/'native-ep/done.json'
+        data=json.loads(file.read_text())
+        data['sum_method']='native'
+        file.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError,'hidden sum'):
+            report.report(self.root)
+
+    def test_fp32_sum(self):
+        self.launch('--profiles','native,fast-qb','--sum-method','fp32')
+        self.assertEqual(json.loads((self.root/'summary.json').read_text())['sum_method'],'fp32')
+        check=self.root/'check/done.json'
+        raw=json.loads(check.read_text())
+        raw.pop('sum_method')
+        check.write_text(json.dumps(raw))
+        with self.assertRaisesRegex(ValueError,'preflight'):
+            report.report(self.root)
 
     def test_image_build_concurrency(self):
         self.launch('--profiles','native-ep,fast-qb-ep','--build-jobs','8')

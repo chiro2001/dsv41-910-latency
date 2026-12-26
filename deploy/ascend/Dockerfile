@@ -22,6 +22,7 @@ LABEL io.dsv41.tp-overlap=${CORE}
 LABEL io.dsv41.record-routes=1
 LABEL io.dsv41.rank-trace=1
 LABEL io.dsv41.hccl-mode=1
+LABEL io.dsv41.hidden-sum=1
 LABEL io.dsv41.hccl-deterministic=1
 LABEL io.dsv41.reuse=${REUSE}
 LABEL io.dsv41.shared-add=${SHARE8} io.dsv41.inverse=${PAGED} io.dsv41.sparse=${PAGED} io.dsv41.paged=${PAGED} io.dsv41.dual=${DUAL}

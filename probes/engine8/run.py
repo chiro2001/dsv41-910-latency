@@ -37,6 +37,8 @@ def launch(a):
         os.environ['LX_SHARD_LAYOUT']='tp'
         if a.w2_k==320:
             os.environ['LX_TP8_W2_PAD']='1'
+    if a.sum_method!='native':
+        os.environ['LX_SHARD_SUM']=a.sum_method
     engine.configure_profile(a,prefix='shard910,')
     if a.profile in REUSE_PROFILES and (not a.reject or a.shared_stream or a.validate_aux):
         raise ValueError('Use --reject and the standard worker streams with the reuse profile')
@@ -111,8 +113,12 @@ def launch(a):
         raise RuntimeError('Worker HCCL settings do not match the launch configuration')
     if (a.draft_bias or a.profile in REUSE_PROFILES) and any(s.get('bias_steps') != list(range(5)) for s in shards):
         raise RuntimeError('Missing one or more captured draft-bias steps')
+    if a.sum_method!='native':
+        proof=[s.get('reduction') for s in shards]
+        if any(v!=dict(method=a.sum_method,world=2,t5=7,t6=243) for v in proof):
+            raise RuntimeError(f'Incomplete T5 or T6 SUM coverage {proof}')
     emit(kind='config',logical=8,physical=n,profile=a.profile,engram_cpu=not a.device_engram,
-         hccl_env=hccl_env,hccl_mode=a.hccl_mode,
+         hccl_env=hccl_env,hccl_mode=a.hccl_mode,sum_method=a.sum_method,
          load='dummy',extras=a.extras,validate_aux=a.validate_aux,engram_vocab_size=cfg['engram_vocab_size'],
          share=a.share,wkv=a.wkv,boundary=a.boundary,dual=a.dual,paged=a.paged,prefix=a.prefix,
          synthetic=None if a.reject else 4.661,shared_stream=a.shared_stream,
@@ -200,6 +206,7 @@ if __name__=='__main__':
     p.add_argument('--profdir-long',type=Path,help='independent Level0 capture for L=2048, rank 0 only')
     p.add_argument('--w2-k',type=int,choices=(288,320),default=320)
     p.add_argument('--kernel-cores',choices=('auto','20','24'),default='auto')
+    p.add_argument('--sum-method',choices=('native','gather','fp32'),default='native')
     p.add_argument('--hccl-mode',choices=('inherit','default','aiv','deterministic'),default='inherit')
     p.add_argument('--profile',choices=['native-ep','fast-qb-ep','fast-qb-stream-ep','fast-qb-wo-stream-ep',
                                         'native','nz','nz-draft','fast-qb','fast-qb-wo','fast-qb-wo-nz-draft',
@@ -217,6 +224,8 @@ if __name__=='__main__':
                                         'fast-qb-wo-tail-ep','fast-qb-wo-tail-dq'],default='native-ep')
     a=p.parse_args()
     from report import CORE_PROFILES
+    if a.sum_method!='native' and (a.physical!=2 or a.profile not in CORE_PROFILES or not a.reject):
+        p.error('--sum-method requires two physical ranks, a core profile and --reject')
     if a.kernel_cores!='auto' and a.profile not in CORE_PROFILES:
         p.error('--kernel-cores is only used by the core profile')
     if a.rank_trace and (a.physical!=2 or not a.profdir or not a.profdir_long):

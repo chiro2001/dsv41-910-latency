@@ -109,6 +109,7 @@ def benchmark(root,selected=None):
     mode=plan.get('hccl_mode','inherit')
     require(mode in ('inherit','default','aiv','deterministic'),'Unsupported HCCL mode')
     out=dict(soc=soc,revision=revision,kind='bench',draft=plan['draft'],hccl_mode=mode,
+             sum_method=audit['sum_method'],
              settings=fields(plan,SETTINGS),tp8_w2_k=numbers(audit.get('tp8_w2_k')),
              profiles={},comparisons={},failed_comparisons=audit['failed_comparisons'])
     for profile in groups:

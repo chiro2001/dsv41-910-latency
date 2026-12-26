@@ -5,7 +5,7 @@ import triton.language as tl
 
 
 @triton.jit
-def _sum(x, out, SIZE: tl.constexpr, WORLD: tl.constexpr):
+def _lx_rank_order_sum(x, out, SIZE: tl.constexpr, WORLD: tl.constexpr):
     idx=tl.program_id(0)*1024+tl.arange(0,1024)
     total=tl.load(x+idx).to(tl.float32)
     for i in tl.static_range(1,WORLD):
@@ -19,4 +19,4 @@ def combine(gathered,out,world):
             or not out.is_contiguous() or not gathered.is_contiguous()
             or gathered.device!=out.device or gathered.dtype!=out.dtype or out.dtype!=torch.bfloat16):
         raise ValueError('Expected contiguous T5/T6 contributions in rank order')
-    _sum[(n//1024,)](gathered,out,n,world)
+    _lx_rank_order_sum[(n//1024,)](gathered,out,n,world)

@@ -1,5 +1,6 @@
 """Launched by torchrun, separately from the model workers."""
 from datetime import timedelta
+import sys
 import os
 import torch
 import torch_npu
@@ -14,6 +15,9 @@ try:
         x=torch.full((t,5120),rank+1,dtype=torch.bfloat16,device='npu')
         dist.all_reduce(x)
         if not (x.cpu()==36).all():raise RuntimeError('Wrong HCCL sum')
+    if len(sys.argv)>1 and sys.argv[1]!='native':
+        from reduce910 import preflight
+        preflight(8,sys.argv[1])
     print('HCCL PASS',rank,flush=True)
 finally:
     dist.destroy_process_group()

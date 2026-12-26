@@ -28,6 +28,22 @@
 
 若没有设置 `DEVICES`，请将最后一个参数换成已分配的空闲设备号。回传 6 行 JSON 中的 `cores`、`coverage` 和 `median_us`，覆盖 ND/ND、NZ/NZ、ND/NZ 的 T6 和 T5。计时按原生、仅 Wo_A、仅 Wo_B、同时替换排列，单位为每层微秒。单设备测试使用合成权重。真实引擎仍需重新组装镜像并核对 8 个 rank。
 
+## 引擎内归约选项
+
+只在[本轮任务](agent-next.md)明确安排真实模型时使用。先做 `comm-check --comm-precision`。八个 rank、两种图和两次独立启动均稳定才考虑相应候选。性能与精度未核实时保留默认设置。
+
+| 参数 | T6 与 T5 的隐藏状态 SUM |
+|---|---|
+| `--sum-method native`（默认） | 保留 vLLM / HCCL 原有实现 |
+| `--sum-method gather` | BF16 AllGather 后按 rank 顺序累加 FP32，最后一次舍入为 BF16 |
+| `--sum-method fp32` | 把本地输入转为 FP32，做 FP32 AllReduce，再转回 BF16。归约顺序仍可能影响结果 |
+
+这两个试验方法需用当前版本组装镜像和图模式草稿。使用 `--hccl-mode aiv` 可请求与精度探针相同的展开设置，前提是已核对适用条件。每次运行的所有组使用相同方法，包含原生对照。指定非默认值时，`native-ep` 表示保留原生模型算子并替换相同归约，不能当作官方默认速度。对外比较官方性能需保留独立的默认对照。报告、审计及回传均保留 `sum_method`。
+
+- 在读取完整模型之前，HCCL 预检另外对两种形状做图捕获和交错输入逐值检查。FP32 SUM 预检只用可精确求和的整数。浮点重放仍需看独立通信探针。
+- 仅替换 TP 组捕获中的连续 BF16 同步 SUM，形状为 6×5120 或 5×5120。保留预填充、普通词表 AllGather 和其他形状。`inspection.json` 要求各 rank 捕获 81 次主干与 7 次草稿。动态长度有三个主干图，每个图 81 次，共 243 次。每个实际步骤只回放其中一个主干图。
+- `--rank-trace` 根据紧邻的 AllGather 和 `lx_rank_order_sum` 确认 88 个边界。区间从收集开始计到本地求和结束。`gather_kernel_ms` 包含词表等其他 AllGather，不能与这些边界重复相加。FP32 模式仍按 AllReduce 本身划界，前后类型转换留在相邻间隔。参考[分片结果](comm-graph.md#双路裁剪引擎内的归约替换)。
+
 ## 无权重八路通信对照
 
 有 8 个空闲且已分配的逻辑设备时，先核对单机对称组网。参见 [CANN 的 HCCL_OP_EXPANSION_MODE 说明](https://www.hiascend.com/doc_center/source/zh/canncommercial/900/API/hcclug/hcclenvref_07_0009.html)。AIV 对适用拓扑、数据类型和并行通信域有条件限制。不要在多个通信域并行的配置上强开。以下测试只用一个本地通信组，使用同一台机器已经预载的 0.35 openEuler 基础镜像。A3 将 `--soc a2` 改成 `--soc a3`，也可自动识别。无需加载检查点、组装镜像或设置 `MODEL_DIR`。

@@ -91,7 +91,7 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
            'runner/meta910.py','runner/engram910.py','runner/scan910.py','runner/dynamic910.py','runner/short910.py',
            'probes/w4a8/wogen.py','attention/woa910.asc','deploy/ascend/Dockerfile','deploy/ascend/inside.sh','deploy/ascend/build910.py',
            'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py','deploy/ascend/diagnostics.py',
-           'deploy/ascend/operators.py','deploy/ascend/rank_trace.py','deploy/ascend/route_data.py','runner/routes910.py','deploy/ascend/stages910.py','deploy/ascend/comm910.py','runner/ranksum910.py']
+           'deploy/ascend/operators.py','deploy/ascend/rank_trace.py','deploy/ascend/route_data.py','runner/routes910.py','deploy/ascend/stages910.py','deploy/ascend/comm910.py','runner/ranksum910.py','runner/reduce910.py']
     for directory,names in (
         ('mhc','__init__.py adapter.py mhc910.py build.sh csrc/binding.cpp csrc/mhc910.asc'),
         ('mhc/exact','__init__.py prepare.py binding.cpp build.sh experiment.asc cube.h vector.h'),
@@ -325,6 +325,7 @@ def run_one(a,flags,path,profile):
          '--temperature',str(a.temperature),'--seed',str(a.seed)]
     width=2304 if profile.endswith('-ep') else a.tp8_w2_k
     if width is not None:cmd+=['--w2-k',str(width)]
+    if a.sum_method!='native':cmd+=['--sum-method',a.sum_method]
     if a.hccl_mode!='inherit':cmd+=['--hccl-mode',a.hccl_mode]
     if profile in CORE_PROFILES:cmd+=['--kernel-cores',a.kernel_cores]
     if a.trust_remote_code:cmd+=['--trust-remote-code']
@@ -368,6 +369,8 @@ def main():
     p.add_argument('--micro-jobs',type=int,choices=build910.JOBS,help='micro alias of --build-jobs')
     p.add_argument('--micro-owner',choices=micro910.OWNERS,help='EP8 local owner, default busiest at each layer')
     p.add_argument('--native-only',action='store_true',help='omit local extensions and test only the native engine')
+    p.add_argument('--sum-method',choices=('native','gather','fp32'),default='native',
+                   help='optional T5/T6 TP sum replacement in a model run')
     p.add_argument('--comm-precision',action='store_true',
                    help='comm-check only: AIV BF16, FP32 AllReduce and fixed-order AllGather')
     p.add_argument('--hccl-mode',choices=('inherit','default','aiv','deterministic'),default='inherit',
@@ -401,6 +404,9 @@ def main():
             p.error('--rank-trace is for a real model run')
         a.operators=True
     expert_options=(a.micro_layers,a.micro_samples,a.micro_length,a.micro_owner,a.micro_promote,a.micro_routes)
+    if a.sum_method!='native' and (a.action not in ('plan','check','build','all','run')
+            or a.draft!='graph' or a.native_only):
+        p.error('--sum-method requires a graph model benchmark with extensions enabled')
     if a.comm_precision and (a.action!='comm-check' or a.hccl_mode!='inherit'):
         p.error('Use --comm-precision only with comm-check and no HCCL override')
     if a.build_jobs is not None and (a.action not in ('micro','build','all') or a.micro_jobs is not None):
@@ -486,6 +492,7 @@ def main():
               lengths=lens,tokens=a.tokens,repeat=a.repeat,context=a.context,seed=a.seed,
               temperature=a.temperature,draft=a.draft,memory=a.memory,trust_remote_code=a.trust_remote_code,diagnose=a.diagnose,operators=a.operators)
     plan['hccl_mode']=a.hccl_mode
+    plan['sum_method']=a.sum_method
     plan['rank_trace']=a.rank_trace
     plan['record_routes']=a.record_routes
     if a.core:plan['kernel_cores']=a.kernel_cores
@@ -507,6 +514,8 @@ def main():
     image=json.loads(capture([a.docker,'image','inspect',a.image]))[0]
     labels=image['Config']['Labels'] or {}
     if labels.get('io.dsv41.soc')!=a.soc:raise ValueError('image SoC mismatch, rebuild for this node')
+    if a.sum_method!='native' and labels.get('io.dsv41.hidden-sum')!='1':
+        raise ValueError('Rebuild the image for hidden sum probes')
     if a.hccl_mode=='deterministic' and labels.get('io.dsv41.hccl-deterministic')!='1':
         raise ValueError('Rebuild the image for deterministic reductions')
     if a.hccl_mode!='inherit' and labels.get('io.dsv41.hccl-mode')!='1':

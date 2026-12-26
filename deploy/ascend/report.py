@@ -90,7 +90,7 @@ def check_stream(item, rank, profile, *, run=False, draft='graph'):
                     'The stream worker requires AllGather with contiguous EP8 ownership.')
 
 
-def check_inspection(inspection, profile, soc, w2_k=None, hccl_env=None):
+def check_inspection(inspection, profile, soc, w2_k=None, hccl_env=None, sum_method='native'):
     if w2_k is None:
         w2_k = 2304 if profile.endswith('-ep') else 288
     require(w2_k in ((2304,) if profile.endswith('-ep') else (288, 320)), 'Unexpected W2 physical K')
@@ -98,6 +98,11 @@ def check_inspection(inspection, profile, soc, w2_k=None, hccl_env=None):
         rank = item['rank']
         if hccl_env is not None:
             require(item.get('hccl_env')==hccl_env,f'Unexpected worker HCCL environment on rank {rank}')
+        if sum_method not in ('native','gather','fp32'):
+            raise ValueError('Unknown hidden sum method')
+        hidden=None if sum_method=='native' else dict(method=sum_method,world=8,t5=7,
+                                                       t6=243 if profile in AUX_PROFILES else 81)
+        require(item.get('hidden_sum')==hidden, f'Hidden sum coverage mismatch on rank {rank}')
         check_stream(item, rank, profile)
         require(classify(item['chip']) == soc, f'Unexpected chip on rank {rank}')
         require('dspark' in item['speculator'].lower(), f'DSpark missing on rank {rank}')
@@ -499,6 +504,10 @@ def report(root, requested=None, *, audit=False):
         out = dict(soc=plan['soc'], draft=plan['draft'], tokens=plan['tokens'],
                    temperature=plan['temperature'], tp8_w2_k=check.get('tp8_w2_k'),
                    profiles={}, comparisons={})
+    sum_method=plan.get('sum_method','native')
+    require(sum_method in ('native','gather','fp32') and check.get('sum_method','native')==sum_method
+            and (sum_method=='native' or plan['draft']=='graph'), 'Hidden sum preflight mismatch')
+    out['sum_method']=sum_method
     mode=plan.get('hccl_mode','inherit')
     env=check.get('hccl_env')
     require(check.get('hccl_mode','inherit')==mode and mode in ('inherit','aiv','default','deterministic'),
@@ -530,6 +539,9 @@ def report(root, requested=None, *, audit=False):
     for profile in profiles:
         p = root / profile
         done = json.loads((p / 'done.json').read_text())
+        require(done.get('sum_method','native')==sum_method and
+                ('reduce910' in done.get('patches','').split(','))==(sum_method!='native'),
+                f'{profile} hidden sum differs from preflight')
         require(done.get('hccl_mode','inherit')==mode and done.get('hccl_env')==env,
                 f'{profile} HCCL settings differ from preflight')
         require(done['profile'] == profile and done['soc'] == plan['soc'] and
@@ -573,7 +585,7 @@ def report(root, requested=None, *, audit=False):
         w2_k = 2304 if profile.endswith('-ep') else check.get('tp8_w2_k', 288)
         if 'tp8_w2_k' in check:
             require(w2_k is not None and done.get('w2_k') == w2_k, f'{profile} W2 differs from preflight')
-        check_inspection(json.loads((p / 'inspection.json').read_text()), profile, plan['soc'], w2_k, env)
+        check_inspection(json.loads((p / 'inspection.json').read_text()), profile, plan['soc'], w2_k, env, sum_method)
         warm = json.loads((p / 'canary.json').read_text())
         require(warm['temperature'] == 0 and warm['tokens'] == 64 and warm['seed'] == plan['seed'],
                 f'{profile} missing greedy warmup')

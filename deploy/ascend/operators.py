@@ -307,6 +307,7 @@ def feedback(root, plan, profiles):
                         ('shared_up',r'lx_share_(limited_)?up'),
                         ('shared_down',r'lx_share_(limited_)?down'),
                         ('reduce','hcom_allReduce'),
+                        ('rank_sum','lx_rank_order_sum'),
                         ('gather','hcom_allGather'),
                         ('async_hccl_cpu',r'^(allreduce|allgather)AicpuKernel$'),
                         ('mhc_fast','lxr_mhc910_fast'),
