@@ -140,6 +140,8 @@ def trace(rank, fast, count, graph):
     if os.getenv('LX_NZ8') == '1':
         hooks['nz8'] = dict(validated=40, captured=40, t6=40,
                             widths=[320 if os.getenv('LX_TP8_W2_PAD') == '1' else 288])
+    if os.getenv('LX_NZ5') == '1':
+        hooks['nz5'] = dict(validated=3, t5=3, captured=3 if graph else 0, widths=hooks['nz8']['widths'])
     return dict(rank=rank, hooks=hooks, rows=rows, peak=1 << 30)
 
 
@@ -178,6 +180,8 @@ class FakeLLM:
             return [dict(rank=i, target=model(384), draft=model(128), chip='Ascend910B3',
                          nz8=dict(validated=40, captured=40, t6=40, widths=[320 if padded else 288])
                          if os.getenv('LX_NZ8') == '1' else {},
+                         nz5=dict(validated=3, t5=3, captured=3, widths=[320 if padded else 288])
+                         if os.getenv('LX_NZ5') == '1' else {},
                          w2_pad=dict(layers=43, rows=[15,36]) if padded else {},
                          speculator='AscendDSparkSpeculator') for i in reversed(range(8))]
         assert method == 'lx_fetch'
@@ -186,12 +190,12 @@ class FakeLLM:
 
 
 class FlowTests(unittest.TestCase):
-    def launch(self, *flags, w2_k=288, nz_label='1'):
+    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1'):
         def docker_read(cmd):
             if 'info' in cmd:
                 return '{"ascend":{}}'
             self.assertIn('inspect', cmd)
-            labels = {'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
+            labels = {'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
                       'org.opencontainers.image.revision': 'test'}
             return json.dumps([dict(Id='sha256:test', Config=dict(Labels=labels))])
 
@@ -226,6 +230,7 @@ class FlowTests(unittest.TestCase):
         nz = any(p in report.NZ_PROFILES for p in selected)
         need_fast = any(p.startswith('fast') for p in selected)
         self.assertIn('NZ8='+str(int(nz)), build)
+        self.assertIn('NZ5='+str(int(any(p in report.NZ_DRAFT for p in selected))), build)
         if nz:
             self.assertIn('KERNELS='+str(int(need_fast)), build)
         self.assertIn('--network=none', run.call_args_list[1].args[0])
@@ -351,6 +356,35 @@ class FlowTests(unittest.TestCase):
         self.launch('--profiles', 'native,nz')
         self.assertEqual(json.loads((self.root / 'plan.json').read_text())['image'],
                          'dsv41-8rank:a2-openeuler-nz')
+
+    def test_nz_draft(self):
+        self.launch('--profiles', 'native,nz,nz-draft,fast-qb-wo-nz,fast-qb-wo-nz-draft', w2_k=320)
+        data = json.loads((self.root / 'summary.json').read_text())
+        for key in ('nz-draft', 'nz-draft_vs_nz', 'fast-qb-wo-nz-draft_vs_fast-qb-wo-nz',
+                    'fast-qb-wo-nz-draft_vs_nz-draft'):
+            self.assertTrue(data['comparisons'][key]['greedy_match'])
+        sample = json.loads((self.root / 'nz-draft/requests.jsonl').read_text().splitlines()[0])
+        with self.assertRaisesRegex(ValueError, 'Unexpected draft NZ'):
+            report.measure(sample, 'nz', 'graph')
+        for name in ('t5', 'validated', 'captured', 'widths'):
+            row = deepcopy(sample)
+            del row['details'][3]['hooks']['nz5'][name]
+            with self.assertRaisesRegex(ValueError, 'Incomplete T5 NZ'):
+                report.measure(row, 'nz-draft', 'graph')
+        path = self.root / 'nz-draft/inspection.json'
+        data = json.loads(path.read_text())
+        del data[3]['nz5']
+        with self.assertRaisesRegex(ValueError, 'Incomplete draft NZ'):
+            report.check_inspection(data, 'nz-draft', 'a2', 320)
+
+    def test_nz_draft_eager(self):
+        self.launch('--profiles', 'native,nz-draft', '--draft', 'eager')
+        data = json.loads((self.root / 'summary.json').read_text())
+        self.assertTrue(data['comparisons']['nz-draft']['greedy_match'])
+
+    def test_nz_draft_image_missing(self):
+        with self.assertRaisesRegex(ValueError, 'rebuild the image'):
+            self.launch('--profiles', 'native,nz-draft', draft_label='0')
 
     def test_eager_baseline(self):
         self.launch('--native-only', '--draft', 'eager')

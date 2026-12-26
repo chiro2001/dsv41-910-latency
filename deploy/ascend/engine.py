@@ -12,7 +12,7 @@ import sys
 from time import perf_counter
 
 from board import classify
-from report import PROFILES, NZ_PROFILES, check_inspection, measure, save
+from report import PROFILES, NZ_PROFILES, NZ_DRAFT, check_inspection, measure, save
 from weights import require, validate
 
 ROOT = Path('/results')
@@ -138,6 +138,8 @@ def run(a):
         os.environ['LX_WO8'] = '1'
     if a.profile in NZ_PROFILES:
         os.environ['LX_NZ8'] = '1'
+    if a.profile in NZ_DRAFT:
+        os.environ['LX_NZ5'] = '1'
     from vllm import LLM, SamplingParams
     options = llm_options(a)
     start = perf_counter()
@@ -163,7 +165,7 @@ def run(a):
                       'decode_tps', (a.tokens - 1) / request['decode_s'], flush=True)
     return dict(options=options, w2_k=a.w2_k, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''),
                 qb_mode=int(os.environ.get('LX_QB_ROPE', -1)), wo8=os.getenv('LX_WO8') == '1',
-                nz8=os.getenv('LX_NZ8') == '1')
+                nz8=os.getenv('LX_NZ8') == '1', nz5=os.getenv('LX_NZ5') == '1')
 
 
 def main():

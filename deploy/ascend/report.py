@@ -6,7 +6,8 @@ from statistics import mean, median
 from board import classify
 from weights import require
 
-NZ_PROFILES = ('nz', 'fast-qb-wo-nz')
+NZ_DRAFT = ('nz-draft', 'fast-qb-wo-nz-draft')
+NZ_PROFILES = ('nz', 'fast-qb-wo-nz', *NZ_DRAFT)
 PROFILES = (*NZ_PROFILES, 'native', 'fast', 'fast-qb', 'fast-qb-wo', 'native-ep', 'fast-ep', 'fast-qb-ep', 'fast-qb-wo-ep')
 DRAFTS = 'vllm:spec_decode_num_drafts'
 PROPOSED = 'vllm:spec_decode_num_draft_tokens'
@@ -43,6 +44,12 @@ def check_inspection(inspection, profile, soc, w2_k=None):
                     f'Incomplete NZ validation or wrong W2 layout on rank {rank}')
         else:
             require(not nz, f'Unexpected NZ worker on rank {rank}')
+        d = item.get('nz5', {})
+        if profile in NZ_DRAFT:
+            require(d.get('validated') == 3 and d.get('widths') == [w2_k],
+                    f'Incomplete draft NZ validation or wrong W2 layout on rank {rank}')
+        else:
+            require(not d, f'Unexpected draft NZ worker on rank {rank}')
         for role, experts in (('target', 384), ('draft', 128)):
             expected = experts // 8 if profile.endswith('-ep') else experts
             weights = item[role]['weights']
@@ -55,7 +62,7 @@ def check_inspection(inspection, profile, soc, w2_k=None):
                         f'expected {dims} int32')
 
 
-def check_hooks(item, profile):
+def check_hooks(item, profile, draft='graph'):
     nz = item['hooks'].get('nz8', {})
     if profile in NZ_PROFILES:
         require(all(nz.get(name) == 40 for name in ('validated', 't6', 'captured'))
@@ -63,6 +70,13 @@ def check_hooks(item, profile):
                 f'Incomplete T6 NZ coverage on rank {item["rank"]}, layers {nz}')
     else:
         require(not nz, f'Unexpected NZ coverage on rank {item["rank"]}')
+    d = item['hooks'].get('nz5', {})
+    if profile in NZ_DRAFT:
+        require(d.get('validated') == d.get('t5') == 3 and d.get('widths') == nz['widths'] and
+                (draft != 'graph' or d.get('captured') == 3),
+                f'Incomplete T5 NZ coverage on rank {item["rank"]}, layers {d}')
+    else:
+        require(not d, f'Unexpected draft NZ coverage on rank {item["rank"]}')
     qb = item['hooks'].get('qb_rope', [])
     if profile.startswith('fast-qb'):
         require(6 in qb, f'Fused query RoPE inactive on rank {item["rank"]}, seen {qb}')
@@ -102,7 +116,7 @@ def measure(record, profile, draft):
     spans = []
     ref = None
     for item in ranks(record['details']):
-        check_hooks(item, profile)
+        check_hooks(item, profile, draft)
         rows = item['rows']
         shape = [(r['t'], r['k'], r['new']) for r in rows]
         if ref is None:
@@ -177,6 +191,7 @@ def report(root, requested=None):
             require(done.get('qb_mode') == 9, 'Unexpected or missing Q_B mode')
         require(done.get('wo8', False) is profile.startswith('fast-qb-wo'), 'Unexpected Wo_A/Wo_B configuration')
         require(done.get('nz8', False) is (profile in NZ_PROFILES), 'Unexpected NZ expert configuration')
+        require(done.get('nz5', False) is (profile in NZ_DRAFT), 'Unexpected NZ draft configuration')
         validate_options(done['options'], profile, plan)
         w2_k = 2304 if profile.endswith('-ep') else check.get('tp8_w2_k', 288)
         if 'tp8_w2_k' in check:
@@ -211,7 +226,9 @@ def report(root, requested=None):
              for base, candidate in (('native', 'fast'), ('native', 'fast-qb'), ('fast', 'fast-qb'),
                                      ('native', 'fast-qb-wo'), ('fast-qb', 'fast-qb-wo'))]
     pairs += [('native', 'nz'), ('native', 'fast-qb-wo-nz'), ('fast-qb-wo', 'fast-qb-wo-nz'),
-              ('nz', 'fast-qb-wo-nz')]
+              ('nz', 'fast-qb-wo-nz'), ('native', 'nz-draft'), ('nz', 'nz-draft'),
+              ('native', 'fast-qb-wo-nz-draft'), ('fast-qb-wo-nz', 'fast-qb-wo-nz-draft'),
+              ('nz-draft', 'fast-qb-wo-nz-draft'), ('fast-qb-wo', 'fast-qb-wo-nz-draft')]
     for native, fast in pairs:
         key = fast if native.startswith('native') else fast + '_vs_' + native
         if fast not in canaries:

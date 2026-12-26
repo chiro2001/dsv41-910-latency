@@ -39,7 +39,7 @@ def measure(args,stages,stream,inputs,banks,packed):
             kind=int(name.split('+')[0][2:])
             local[name]=Local(stream,kind)
             methods[name]=methods['direct']
-            if kind==2:
+            if kind in (2,5):
                 assert 'gs0' in name.split('+')
                 flat[name]=SimpleNamespace()
             else:assert 'gs0' not in name.split('+')
@@ -304,6 +304,9 @@ def measure(args,stages,stream,inputs,banks,packed):
                         # Sorted reference has an inverse permutation and packed expert+count.
                         assert torch.equal(row[12],torch.arange(36,dtype=torch.int32))
                         assert torch.equal(row[13],(r[13][r[12].long()]>>8))
+                        continue
+                    if j<40 and col==10 and name in local and local[name].end:
+                        # Fused combine has no standalone weighted BF16 tensor.
                         continue
                     if col==10 and ep>1:x,y=x[:live],y[:live]
                     if col==10 and name in tail and tail[name].mode:continue

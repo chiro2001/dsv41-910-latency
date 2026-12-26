@@ -13,7 +13,7 @@ import tempfile
 import uuid
 
 from weights import validate
-from report import PROFILES, NZ_PROFILES
+from report import PROFILES, NZ_PROFILES, NZ_DRAFT
 from board import classify, detect
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -65,7 +65,7 @@ def context(dst, nz8=False):
         files.extend(['runner/nz8910.py', 'probes/pypto910/s4.hpp',
                       'moe/a3_stream.asc', 'moe/a3_vector.asc', 'moe/a3_nibbles.h'])
         files.extend('probes/w4a8/'+x for x in (
-            'nz8gen.py nz8build.sh nz8worker.sh nz8_binding.cpp p1vec.py flatend.asc '
+            'nz8gen.py nz8build.sh nz8worker.sh nz8_binding.cpp nz5gen.py nz5build.sh p1vec.py flatend.asc '
             'gate_split.h token_down.asc s4tiles.hpp').split())
     for name in files:
         src=ROOT/name
@@ -87,7 +87,8 @@ def build(a,base,rev):
         context(Path(d), a.nz8)
         cmd=[a.docker,'build','-f',d+'/deploy/ascend/Dockerfile','-t',a.image,
              '--build-arg','BASE_IMAGE='+base,'--build-arg','SOC='+a.soc,'--build-arg','REVISION='+rev,
-             '--build-arg','KERNELS='+str(int(a.build_fast)),'--build-arg','NZ8='+str(int(a.nz8))]
+             '--build-arg','KERNELS='+str(int(a.build_fast)),'--build-arg','NZ8='+str(int(a.nz8)),
+             '--build-arg','NZ5='+str(int(a.nz5))]
         if a.offline:
             subprocess.run([a.docker,'image','inspect',base],stdout=subprocess.DEVNULL,check=True)
             cmd+=['--pull=false','--network=none']
@@ -174,6 +175,7 @@ def main():
     profiles=(a.profiles or ('native' if a.native_only else 'native,fast')).split(',')
     if len(set(profiles))!=len(profiles) or not set(profiles)<=set(PROFILES):p.error('invalid profiles')
     a.nz8=any(k in NZ_PROFILES for k in profiles)
+    a.nz5=any(k in NZ_DRAFT for k in profiles)
     needs_fast=any(k.startswith('fast') for k in profiles)
     if a.native_only and (a.nz8 or needs_fast):p.error('fast and nz require kernels')
     a.build_fast=needs_fast or (not a.nz8 and not a.native_only)
@@ -188,6 +190,7 @@ def main():
         else:a.soc=detect()
     base=choose_base(a.soc,a.base_image,a.version)
     suffix=('-full-nz' if a.build_fast else '-nz') if a.nz8 else ''
+    if a.nz5:suffix+='-draft'
     a.image=a.image or 'dsv41-8rank:'+a.soc+'-openeuler'+suffix
     if base==a.image or a.image.startswith('-'):p.error('choose a distinct target image')
     rev=revision()
@@ -210,6 +213,8 @@ def main():
     if labels.get('io.dsv41.soc')!=a.soc:raise ValueError('image SoC mismatch, rebuild for this node')
     if a.action!='check' and a.nz8 and labels.get('io.dsv41.nz8')!='1':
         raise ValueError('rebuild the image with --profiles including nz or fast-qb-wo-nz')
+    if a.action!='check' and a.nz5 and labels.get('io.dsv41.nz5')!='1':
+        raise ValueError('rebuild the image with --profiles including nz-draft or fast-qb-wo-nz-draft')
     if a.action!='check' and needs_fast and labels.get('io.dsv41.kernels')!='1':
         raise ValueError('image was built without kernels')
     a.image_id=image['Id']

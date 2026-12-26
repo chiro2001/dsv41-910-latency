@@ -204,7 +204,10 @@ class LocalLayers(mod.Layers):
                 extra=(bits,xs) if self.flat else ()
                 routed=self.local_nz(wa,wb,x,labels,scores,*extra)
                 self.stream.wait_stream(self.side)
-                result=routed+shared
+                if self.main and self.local_nz.end:
+                    routed,result=self.local_nz.finish(routed,wb[2],labels,scores,shared)
+                else:
+                    result=routed+shared
                 # The validated output here is after expert weighting.
                 idx=tags=labels
             else:
@@ -293,6 +296,9 @@ def main(args):
             stage.recorded=torch.tensor(ids).view(256,stage.count,stage.t,-1).npu()
             if args.modelslim_nz and stage.main:
                 stage.selection=torch.empty((40,40),dtype=torch.int32,device='npu')[:,:36].view(40,6,6)
+                stage.selection.copy_(stage.recorded[0])
+            elif args.modelslim_nz and any(k.startswith(('nz3','nz4','nz5')) for k in args.modes):
+                stage.selection=torch.empty((3,16),dtype=torch.int32,device='npu')[:,:15].view(3,5,3)
                 stage.selection.copy_(stage.recorded[0])
             else:
                 stage.selection=stage.recorded[0].clone()

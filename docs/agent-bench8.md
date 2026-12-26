@@ -95,6 +95,8 @@ OUT="$PWD/runs/tp8-$(date +%Y%m%d-%H%M%S)"
 | `fast-qb-wo` | TP8 | TP8 | 在 fast-qb 上替换 Wo_A、Wo_B 两个 BF16 本地投影 |
 | `nz` | TP8 | TP8 | 仅替换主干 T6 的 384 个 W4A8 路由专家 |
 | `fast-qb-wo-nz` | TP8 | TP8 | 在 fast-qb-wo 上增加与 nz 相同的主干路由专家 |
+| `nz-draft` | TP8 | TP8 | 在 nz 上增加草稿 T5 的 128 个 W4A8 路由专家 |
+| `fast-qb-wo-nz-draft` | TP8 | TP8 | 在 fast-qb-wo-nz 上增加草稿 T5 的路由专家 |
 | `native-ep` | TP8 | EP8 | 无 |
 | `fast-ep` | TP8 | EP8 | 与 fast 相同 |
 | `fast-qb-ep` | TP8 | EP8 | 与 fast-qb 相同 |
@@ -120,9 +122,22 @@ OUT="$PWD/runs/tp8-$(date +%Y%m%d-%H%M%S)"
 ```
 
 - 单测 `native,nz` 时组装镜像名在第 2 节默认名后加 `-nz`，仅编译路由专家。含 fast 系列和 NZ 的镜像加 `-full-nz`，可以复用到其他组。分开 `build` 和 `run` 必须使用相同的 `--profiles` 或显式指定含所需组件的 `--image`。旧镜像缺少 `io.dsv41.nz8=1` 时需重新构建。默认两组不依赖 PTO 头文件。
-- [NZ 路由专家](tp8-nz-worker.md)要求 CANN 中存在 `pto/pto-inst.hpp`、支持 dav-2201 的 bisheng 和匹配的 torch_npu 头文件。只接管 TP8 的 T6、Top6、384 专家、SiLU 上限 10、ModelSlim 逐通道量化。草稿和其他形状走原始实现。每个 rank 加载时对每层做两组逐值检查，无需常驻第二份专家权重。
+- [NZ 路由专家](tp8-nz-worker.md)要求 CANN 中存在 `pto/pto-inst.hpp`、支持 dav-2201 的 bisheng 和匹配的 torch_npu 头文件。主干只接管 TP8 的 T6、Top6、384 专家、SiLU 上限 10、ModelSlim 逐通道量化。默认保留草稿原生实现。每个 rank 加载时对每层做两组逐值检查，无需常驻第二份专家权重。
 - 核对 `done.json` 的 `nz8` 为 true。8 个 rank 的 `inspection.json` 和 `requests.jsonl` 中分别看 `nz8`、`details[].hooks.nz8`。每次实测的 `validated`、`t6`、`captured` 都必须为 40，`widths` 必须与本机 `tp8_w2_k` 相同。若不满足，保留日志，勿将结果标为加速成功。
 - 先看 `comparisons.nz` 和 `comparisons.fast-qb-wo-nz_vs_fast-qb-wo`，再看相对 native 的 `comparisons.fast-qb-wo-nz`。A3 单 DIE 路由专家结果不包含共享专家、通信或调度，A2 和八路完整引擎需要分别实测。
+
+### 可选的草稿专家对照
+
+先验证主干的 `native,nz`，再测 [T5 NZ](tp8-nz-draft.md)。以下两条按需选择。第一条只比较专家，第二条同时测投影组合。
+
+```bash
+./bench8.sh --version 0.35 --offline --profiles native,nz,nz-draft
+./bench8.sh --version 0.35 --offline --profiles native,nz-draft,fast-qb-wo-nz,fast-qb-wo-nz-draft
+```
+
+- 镜像名后缀为 `-nz-draft` 或 `-full-nz-draft`。复用镜像时确认 `io.dsv41.nz5=1`。原有 `nz`、`fast-qb-wo-nz` 只替换主干，EP8 不使用这两个 NZ 实现。
+- 新组的 `done.json` 必须同时有 `nz8=true` 和 `nz5=true`。除主干检查外，在 8 个 rank 核对 `inspection.json` 的 `nz5.validated=3`。在每次请求的 `details[].hooks.nz5` 中核对 `validated=3`、`t5=3`，`widths` 与主干一致。草稿图开启时还需 `captured=3`。缺层时保留日志，不将回退结果报告为加速。
+- 对照 `comparisons.nz-draft_vs_nz` 或 `comparisons.fast-qb-wo-nz-draft_vs_fast-qb-wo-nz` 隔离草稿的变化，并与同轮 `native` 核对贪心摘要。组装镜像没有启用本地短前缀实验或共享专家合并实验。
 
 ### 可选的 Q_B 融合对照
 

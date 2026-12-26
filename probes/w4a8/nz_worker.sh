@@ -12,6 +12,8 @@ echo "Output $out"
 python3 -c 'import sys; sys.exit(0 if __debug__ else "Enable Python assertions")'
 bash nz8build.sh
 bash nz8worker.sh
+bash nz5build.sh
+bash nz8worker.sh draft
 run() {
     local name=$1
     shift
@@ -31,5 +33,10 @@ for seed in 1784 3657; do
     run nzworker$seed check_nzworker.py 40 96 "$seed"
     grep '^{"path":' "$out/nzworker$seed.log" >"$out/nzworker$seed.jsonl"
     grep -E '^prepared 40 |^native and worker eager|^checked ' "$out/nzworker$seed.log" >>"$out/nz8checks.txt"
+done
+for seed in 1294 6531; do
+    run nz5worker$seed check_nzworker.py 3 96 "$seed" 128
+    grep '^{"path":' "$out/nz5worker$seed.log" >"$out/nz5worker$seed.jsonl"
+    grep -E '^prepared 3 |^native and worker eager|^checked ' "$out/nz5worker$seed.log" >>"$out/nz5checks.txt"
 done
 python3 verify_nz8.py "$out"

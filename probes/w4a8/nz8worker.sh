@@ -8,9 +8,14 @@ import importlib.util as u,sysconfig
 print(*(u.find_spec(p).submodule_search_locations[0] for p in ("torch","torch_npu")),sysconfig.get_paths()['include'])
 PY
 )
-g++ -fPIC -O2 -std=c++20 -shared nz8_binding.cpp -o nz8_op.tmp \
+case ${1:-main} in
+    main) lib=nz8; flags=() ;;
+    draft) lib=nz5; flags=(-DLX_DRAFT5) ;;
+    *) echo "Expected main or draft" >&2; exit 2 ;;
+esac
+g++ "${flags[@]}" -fPIC -O2 -std=c++20 -shared nz8_binding.cpp -o "${lib}_op.tmp" \
   -I"$TORCH/include" -I"$TORCH/include/torch/csrc/api/include" \
   -I"$ASCEND_HOME_PATH/include" -I"$NPU/include" -I"$PYINC" \
-  -L. -lnz8 -L"$NPU/lib" -L"$TORCH/lib" -L"$ASCEND_HOME_PATH/lib64" \
+  -L. -l"$lib" -L"$NPU/lib" -L"$TORCH/lib" -L"$ASCEND_HOME_PATH/lib64" \
   -ltorch_npu -ltorch -ltorch_cpu -lc10 -lascendcl -Wl,-rpath,'$ORIGIN'
-mv nz8_op.tmp nz8_op.so
+mv "${lib}_op.tmp" "${lib}_op.so"

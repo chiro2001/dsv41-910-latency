@@ -25,6 +25,10 @@ if [[ $1 == build ]]; then
     if [[ ${3:-0} == 1 ]]; then
         bash probes/w4a8/nz8build.sh
         bash probes/w4a8/nz8worker.sh
+        if [[ ${4:-0} == 1 ]]; then
+            bash probes/w4a8/nz5build.sh
+            bash probes/w4a8/nz8worker.sh draft
+        fi
     fi
     exit 0
 fi
@@ -34,5 +38,5 @@ export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 export HCCL_BUFFSIZE=256 HCCL_CONNECT_TIMEOUT=1200 VLLM_ENGINE_READY_TIMEOUT_S=36000
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
 export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
-unset LX_PATCH LX_QB_ROPE LX_WO8 LX_NZ8 LX_TP8_W2_PAD
+unset LX_PATCH LX_QB_ROPE LX_WO8 LX_NZ8 LX_NZ5 LX_TP8_W2_PAD
 exec python3 -u deploy/ascend/engine.py "$@"

@@ -48,6 +48,7 @@ paired_tp8() {
     local -a modes
     local -a seeds=(831 2479) extra=()
     local -a layout=(--s4-width 144 --w2-width 640) controls=(direct narrow192x2)
+    if [[ $tag == nd ]]; then seeds=(1239 7612); layout=(--modelslim-nz); controls=(direct); fi
     if [[ $tag == nr ]]; then seeds=(5278 6349); layout=(--modelslim-nz); controls=(direct); fi
     if [[ $tag == long ]]; then seeds=(3955 4409); extra=(--count 256 --chunk 32); fi
     for seed in "${seeds[@]}"; do
@@ -139,7 +140,7 @@ case "${1:-confirm}" in
         python3 extract_timeline.py "$out/slimtrace" | tr -d '\r' > "$out/slimkernels.csv"
         python3 verify_projection.py "$out" converted
         ;;
-    sh|sx|win|long|nz)
+    sh|sx|win|long|nz|draft)
         build_tp8
         bash compbuild.sh
         bash shortbuild.sh
@@ -151,7 +152,7 @@ case "${1:-confirm}" in
         python3 cporder.py > "$out/cporder.log" 2>&1
         python3 wborder.py > "$out/wborder.log" 2>&1
         b=s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5
-        if [[ $1 == nz ]]; then
+        if [[ $1 == nz || $1 == draft ]]; then
             tag=nr
             bash windowbuild.sh
             bash nz8build.sh
@@ -160,6 +161,22 @@ case "${1:-confirm}" in
             gate_nz=nz2+early+gs0+dg4+$local_att
             keys=(nz0 nz1 nz0+qb9+wb5 nz1+qb9+wb5 "nz1+$local_att" "$gate_nz" "$gate_nz+sh11x-1")
             indices=(6 2 4 1 3 5 0)
+            if [[ $1 == draft ]]; then
+                tag=nd
+                bash nz5build.sh
+                bash nz64build.sh
+                for op in nz5 nz64; do
+                    python3 "$op.py" > "$out/$op.log" 2>&1 || { tail -24 "$out/$op.log";exit 1; }
+                    grep '^{' "$out/$op.log" > "$out/${op}screen.jsonl"
+                done
+                blend=nz5+early+gs0+dg4+$local_att
+                keys=(nz1+qb9+wb5 nz3+qb9+wb5 "nz1+$local_att" "nz3+$local_att" "nz4+$local_att"
+                      "$blend" "$blend+sh11x-1" "nz4+$local_att+sh11x-1")
+                indices=(4 3 0 6 7 2 5 1)
+                paired_tp8
+                python3 verify_nz5.py "$out"
+                exit 0
+            fi
             paired_tp8
             python3 verify_nzrank.py "$out"
             exit 0
@@ -452,5 +469,5 @@ case "${1:-confirm}" in
         done
         python3 verify_ep.py "$out"
         ;;
-    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp, sa, sr, rx, sh, sx, win, long, nz or slots' >&2; exit 2 ;;
+    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp, sa, sr, rx, sh, sx, win, long, nz, draft or slots' >&2; exit 2 ;;
 esac

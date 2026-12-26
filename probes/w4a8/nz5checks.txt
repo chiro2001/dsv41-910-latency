@@ -1,0 +1,12 @@
+prepared 3 {'validated': 3, 't5': 0, 'captured': 0, 'widths': [320]}
+native and worker eager, T4 fallback, events checked
+checked 0 614400
+checked 32 20275200
+checked 64 39936000
+checked 95 58982400
+prepared 3 {'validated': 3, 't5': 0, 'captured': 0, 'widths': [320]}
+native and worker eager, T4 fallback, events checked
+checked 0 614400
+checked 32 20275200
+checked 64 39936000
+checked 95 58982400

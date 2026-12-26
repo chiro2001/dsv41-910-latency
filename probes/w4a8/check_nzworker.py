@@ -1,4 +1,4 @@
-"""Exercise real vLLM 0.35 AllGatherCommImpl.fused_experts and T6 worker hooks.
+"""Exercise real vLLM 0.35 AllGatherCommImpl.fused_experts and T6/T5 worker hooks.
 
 No process group, expert selection, shared MLP, or rank reduction. The MoE config
 and worker context are constructed locally. Each layer has independent weights.
@@ -21,14 +21,16 @@ from nzcheck import load_custom, scenario
 
 def model(method, moe, i, seed):
     from vllm.model_executor.layers.fused_moe.activation import MoEActivation
-    up, down, *_ = scenario(6, 384, 6, seed+i)
+    e = moe.num_local_experts
+    t, top, _ = nz8910._shapes[e]
+    up, down, *_ = scenario(t, e, top, seed+i)
 
     def w(t):
         return torch.nn.Parameter(n.npu_format_cast(t.view(torch.int8), 2).transpose(1, 2).contiguous(),
                                   requires_grad=False)
 
     def scale(t):
-        return torch.nn.Parameter(t.int().view(torch.float32).view(384, -1, 1), requires_grad=False)
+        return torch.nn.Parameter(t.int().view(torch.float32).view(e, -1, 1), requires_grad=False)
 
     def bias(t):
         return torch.nn.Parameter(t.unsqueeze(-1), requires_grad=False)
@@ -39,7 +41,7 @@ def model(method, moe, i, seed):
                w2_weight=w(down[0]), w13_weight_scale=scale(up[1]), w2_weight_scale=scale(down[1]),
                w13_scale_bias=bias(up[2]), w2_scale_bias=bias(down[2]))
     method.process_weights_after_loading(layer)
-    assert layer._lx_w2_pad and layer.w2_weight.shape == (384, 320, 640)
+    assert layer._lx_w2_pad and layer.w2_weight.shape == (e, 320, 640)
     return layer
 
 
@@ -47,49 +49,56 @@ def model(method, moe, i, seed):
 def measure(stream, method, moe, layers, count, seed):
     rng = random.Random(seed)
     gen = torch.Generator(device='npu').manual_seed(2*seed)
+    e = moe.num_local_experts
+    tokens, top, _ = nz8910._shapes[e]
+    draft = e == 128
+    repeat = 8 if draft else 1
+    length = repeat*layers
+    stride = ((tokens*top+7)//8)*8
     blocks = []
     for i in range(layers):
         blocks.append(model(method, moe, i, seed))
         if (i+1) % 5 == 0 or i+1 == layers:
             stream.synchronize()
-            print('prepared', i+1, nz8910.coverage(), flush=True)
-    assert nz8910.coverage()['validated'] == layers
+            print('prepared', i+1, nz8910.coverage(e), flush=True)
+    assert nz8910.coverage(e)['validated'] == layers
     orig = method.apply.__wrapped__
-    labels = np.load(Path(__file__).with_name('routes.npz'))['target128'][:count, :layers]
-    tags = torch.tensor(labels.astype(np.int32), device='npu').view(count, layers, 6, 6)
-    assert tags.min() >= 0 and tags.max() < 384
-    x = torch.empty(layers, 6, 5120, device='npu', dtype=torch.bfloat16)
-    ids = torch.empty(layers, 40, device='npu', dtype=torch.int32)[:, :36].view(layers, 6, 6)
-    prob = torch.empty(layers, 40, device='npu')[:, :36].view(layers, 6, 6)
+    labels = np.load(Path(__file__).with_name('routes.npz'))['draft128' if draft else 'target128'][:count+repeat-1, :layers]
+    tags = torch.tensor(labels.astype(np.int32), device='npu').view(count+repeat-1, layers, tokens, top)
+    assert tags.min() >= 0 and tags.max() < e
+    x = torch.empty(length, tokens, 5120, device='npu', dtype=torch.bfloat16)
+    ids = torch.empty(length, stride, device='npu', dtype=torch.int32)[:, :tokens*top].view(length, tokens, top)
+    prob = torch.empty(length, stride, device='npu')[:, :tokens*top].view(length, tokens, top)
 
     def fresh(j):
         x.normal_(generator=gen)
         prob.uniform_(generator=gen)
         prob.div_(prob.sum(-1, keepdim=True))
-        ids.copy_(tags[j])
+        j %= count
+        ids.copy_(tags[j:j+repeat].view(length, tokens, top))
 
-    def call(i, fast, t=6, alternate=False):
+    def call(i, fast, t=tokens, alternate=False):
         p, idx = prob[i, :t], ids[i, :t]
         if alternate:
             p = p.bfloat16()
-            if fast and t == 6:
+            if fast and t == tokens:
                 idx = idx.long()
-        args = blocks[i], x[i, :t], p, idx, None, None
+        args = blocks[i % layers], x[i, :t], p, idx, None, None
         return method.apply(*args) if fast else orig(method, *args)
 
     def run(fast):
-        return [call(i, fast).routed_out for i in range(layers)]
+        return [call(i, fast).routed_out for i in range(length)]
 
     fresh(0)
-    for t in (5, 6):
+    for t in (tokens-1, tokens):
         for alt in (False, True):
             a = call(0, False, t, alt)
             b = call(0, True, t, alt)
             assert torch.equal(a.routed_out.cpu(), b.routed_out.cpu())
-            assert (b.expert_tokens is None) == (t == 6)
+            assert (b.expert_tokens is None) == (t == tokens)
             assert b.before_gmm2_evt is b.shared_activation_overlap_start_evt
             assert all(v is not None for v in (b.before_dispatch_evt, b.before_gmm2_evt, b.before_combine_evt))
-    print('native and worker eager, T5 fallback, events checked', flush=True)
+    print(f'native and worker eager, T{tokens-1} fallback, events checked', flush=True)
     graphs = {}
     order = ['native', 'nz', 'nz-b', 'native-b']
     if seed % 2:
@@ -102,8 +111,8 @@ def measure(stream, method, moe, layers, count, seed):
         with torch.npu.graph(graph, stream=stream):
             y = run(fast)
         graphs[key] = graph, y
-    stats = nz8910.coverage()
-    assert stats == dict(validated=layers, t6=layers, captured=layers, widths=[320]), stats
+    stats = nz8910.coverage(e)
+    assert stats == dict(validated=layers, captured=layers, widths=[320], **{f't{tokens}':layers}), stats
     times = {key: [] for key in graphs}
     checked = 0
     for j in range(-5, count):
@@ -122,7 +131,7 @@ def measure(stream, method, moe, layers, count, seed):
         ref = torch.stack(graphs['native'][1]).cpu()
         assert torch.isfinite(ref).all()
         for key, (a, b) in events.items():
-            times[key].append(round(a.elapsed_time(b), 6))
+            times[key].append(round(a.elapsed_time(b)/repeat, 6))
             if key != 'native':
                 y = torch.stack(graphs[key][1]).cpu()
                 assert torch.equal(y, ref), (key, j, int((y != ref).sum()))
@@ -135,14 +144,15 @@ def measure(stream, method, moe, layers, count, seed):
               flush=True)
 
 
-def main(layers, count, seed):
+def main(layers, count, seed, experts=384):
     from vllm.forward_context import override_forward_context
     import vllm_ascend.ascend_config as cfg
     from vllm_ascend.ops.fused_moe.moe_comm_method import AllGatherCommImpl
     import vllm_ascend.quantization.methods.w4a8.w4a8 as w4
 
+    assert experts in (384, 128) and 1<=layers<=(3 if experts==128 else 40)
     moe = NS(swiglu_limit=10., is_sequence_parallel=False, tp_size=8, ep_size=1, pcp_size=1,
-             dp_size=1, num_experts=384, num_local_experts=384, experts_per_token=6,
+             dp_size=1, num_experts=experts, num_local_experts=experts, experts_per_token=6 if experts==384 else 3,
              activation_situ_beta=None, activation_situ_linear_beta=None)
     config = NS(ascend_compilation_config=None, eplb_config=None, multistream_overlap_shared_expert=True,
                 ascend_fusion_config=NS(fusion_ops_gmmswigluquant=True))
@@ -162,7 +172,7 @@ def main(layers, count, seed):
     with override_forward_context(ctx), patch.object(cfg, '_ASCEND_CONFIG', config), \
          patch.object(w4, 'draft_megamoe_requires_mxfp', return_value=True), torch.npu.stream(stream):
         w2pad910.install()
-        nz8910.install()
+        nz8910.install(draft=experts==128)
         measure(stream, method, moe, layers, count, seed)
 
 
