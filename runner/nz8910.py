@@ -4,6 +4,7 @@ The caller still selects experts, schedules the shared path, and reduces ranks.
 Only dense local routing with the exact decode shape can use these kernels.
 """
 from functools import wraps
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -143,7 +144,10 @@ def install(draft=False):
             raise RuntimeError('NZ options cannot change after worker initialization')
         return
     libs = Path(__file__).resolve().parents[1] / 'probes/w4a8'
-    torch.ops.load_library(str(libs / 'nz8_op.so'))
+    probe = os.getenv('LX_SHARD_RESIDENT') == '1'
+    if probe and (os.getenv('LX_SHARD8') != '1' or not draft or os.getenv('LX_TP8_W2_PAD') != '1'):
+        raise RuntimeError('The resident probe requires dummy TP8, K320 and T5')
+    torch.ops.load_library(str(libs / ('nz8_resident_op.so' if probe else 'nz8_op.so')))
     if draft:
         torch.ops.load_library(str(libs / 'nz5_op.so'))
 

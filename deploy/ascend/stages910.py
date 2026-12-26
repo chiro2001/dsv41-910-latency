@@ -56,7 +56,8 @@ def stages(dt, records):
         post=[post[i] for i in (1,27,79,85)]
     else:
         assert len(front)==43 and len(pre)==len(post)==4
-    assert len(ids('categorical_sample'))+len(ids('lxr_categorical_sample_1k'))==5
+    assert sum(len(ids(k)) for k in ('categorical_sample', 'lxr_categorical_sample_1k',
+                                      'lxr_bias_categorical_sample_1k')) == 5
     assert len(ids('hcom_allReduce')) in (88,0)
     # The leading QKV for L0 sits at the very end of this cyclic window.
     if native:

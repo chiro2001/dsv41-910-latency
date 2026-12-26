@@ -23,6 +23,10 @@ constexpr int Tokens=6, Experts=384, Slots=Tokens*6;
 #endif
 extern "C" void nz8_quant(void*,Ptr,Ptr,Ptr,int);
 extern "C" void nz8_up(void*,Ptr,Ptr,Ptr,Ptr,Ptr,int);
+#ifdef LX_SHARD_RESIDENT
+extern "C" void nz_resident(void*,Ptr,Ptr,Ptr,Ptr,Ptr,int);
+static_assert(Tokens == 6 && Experts == 384);
+#endif
 extern "C" void nz8_act(void*,Ptr,Ptr,Ptr,Ptr,Ptr,Ptr);
 extern "C" void nz8_down(void*,Ptr,Ptr,Ptr,Ptr,Ptr,int);
 extern "C" void tokdown(void*,Ptr,Ptr,Ptr,Ptr,Ptr,int);
@@ -55,6 +59,9 @@ std::tuple<Tensor,Tensor> up(const Tensor& x,const Tensor& ids,const Tensor& w,
                             const Tensor& sc,const Tensor& bias,int64_t qmode,int64_t mode,
                             const std::optional<Tensor>& bits,const std::optional<Tensor>& scale) {
     TORCH_CHECK(qmode>=0 && qmode<3 && mode>=0 && mode<32);
+#ifdef LX_SHARD_RESIDENT
+    TORCH_CHECK(qmode==1 && mode==2, "Resident probe expects TP8 K320 main modes");
+#endif
     TORCH_CHECK(w.sizes()==at::IntArrayRef({Experts,5120,72}));
     TORCH_CHECK(x.sizes()==at::IntArrayRef({Tokens,5120}));
     auto i=arg(x,x,at::kBFloat16,Tokens*5120), tags=arg(x,ids,at::kInt,Slots);
@@ -76,7 +83,11 @@ std::tuple<Tensor,Tensor> up(const Tensor& x,const Tensor& ids,const Tensor& w,
     at_npu::native::OpCommand cmd;
     cmd.Name(LX_NAME "up").SetCustomHandler([=](){
         if(!ready) nz8_quant(stream,i,a,z,qmode);
+#ifdef LX_SHARD_RESIDENT
+        nz_resident(stream,a,tags,weight,scales,r,12);
+#else
         nz8_up(stream,a,tags,weight,scales,r,mode);
+#endif
         nz8_act(stream,r,tags,b,z,m,s);
         return 0;
     });

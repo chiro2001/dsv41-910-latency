@@ -8,17 +8,21 @@ import importlib.util as u,sysconfig
 print(*(u.find_spec(p).submodule_search_locations[0] for p in ("torch","torch_npu")),sysconfig.get_paths()['include'])
 PY
 )
+extra=()
 case ${1:-main} in
     main) lib=nz8; flags=() ;;
+    resident) lib=nz8; flags=(-DLX_SHARD_RESIDENT); extra=(-lnz_resident) ;;
     draft) lib=nz5; flags=(-DLX_DRAFT5) ;;
     ep8) lib=ep8; flags=() ;;
-    *) echo "Expected main, draft or ep8" >&2; exit 2 ;;
+    *) echo "Expected main, draft, resident or ep8" >&2; exit 2 ;;
 esac
 binding=nz8_binding.cpp
 if [[ $lib == ep8 ]]; then binding=ep8_binding.cpp; fi
-g++ "${flags[@]}" -fPIC -O2 -std=c++20 -shared "$binding" -o "${lib}_op.tmp" \
+target=${lib}_op
+if [[ ${1:-main} == resident ]]; then target=nz8_resident_op; fi
+g++ "${flags[@]}" -fPIC -O2 -std=c++20 -shared "$binding" -o "${target}.tmp" \
   -I"$TORCH/include" -I"$TORCH/include/torch/csrc/api/include" \
   -I"$ASCEND_HOME_PATH/include" -I"$NPU/include" -I"$PYINC" \
-  -L. -l"$lib" -L"$NPU/lib" -L"$TORCH/lib" -L"$ASCEND_HOME_PATH/lib64" \
+  -L. "${extra[@]}" -l"$lib" -L"$NPU/lib" -L"$TORCH/lib" -L"$ASCEND_HOME_PATH/lib64" \
   -ltorch_npu -ltorch -ltorch_cpu -lc10 -lascendcl -Wl,-rpath,'$ORIGIN'
-mv "${lib}_op.tmp" "${lib}_op.so"
+mv "${target}.tmp" "${target}.so"

@@ -5,6 +5,7 @@ export PYTHONDONTWRITEBYTECODE=1
 python3 -c 'import sys,numpy; assert __debug__, "enable Python assertions"'
 python3 bench/verify_suite.py matched0/matched1 p1bank0/p1bank3 tpbase1/tpar2 tppace1/finalA finalA/finalB
 python3 probes/engine8/verify.py
+python3 probes/engine8/verify_t6probe.py
 python3 bench/critical.py results/finalA.kernels.csv
 python3 bench/footprint.py results/audit384.jsonl
 python3 moe/a3_report.py >/dev/null

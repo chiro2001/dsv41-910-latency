@@ -126,6 +126,11 @@ class ShardTiming(TimingExtension):
 
     def lx_shard(self):
         r=self.model_runner
-        return dict(rank=self.rank,events=dict(_calls),
+        extra={}
+        import sys
+        if 'bias910' in sys.modules:
+            import bias910
+            extra['bias_steps']=bias910.captured_steps()
+        return dict(rank=self.rank,events=dict(_calls),**extra,
                     target=expert_weights(r.model,40,384,self.rank),
                     draft=expert_weights(r.speculator.model,3,128,self.rank))

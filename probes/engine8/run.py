@@ -36,6 +36,14 @@ def launch(a):
         if a.w2_k==320:
             os.environ['LX_TP8_W2_PAD']='1'
     engine.configure_profile(a,prefix='shard910,')
+    if a.resident_w1 or a.draft_bias:
+        if (a.profile != 'fast-qb-wo-add-dq' or a.w2_k != 320 or not a.reject
+                or a.shared_stream or a.validate_aux):
+            raise ValueError('Use --profile fast-qb-wo-add-dq --reject with W2 K=320')
+        if a.resident_w1:
+            os.environ['LX_SHARD_RESIDENT'] = '1'
+        if a.draft_bias:
+            os.environ['LX_PATCH'] += ',bias910'
     if a.profile in AUX_PROFILES:
         if a.extras:
             raise ValueError('Aux profiles already include the extra patches')
@@ -95,10 +103,13 @@ def launch(a):
     inspection=sorted(llm.collective_rpc('lx_install',args=(False,)),key=lambda x:x['rank'])
     shards=sorted(llm.collective_rpc('lx_shard'),key=lambda x:x['rank'])
     assert [s['rank'] for s in inspection]==[s['rank'] for s in shards]==list(range(n))
+    if a.draft_bias and any(s.get('bias_steps') != list(range(5)) for s in shards):
+        raise RuntimeError('Missing one or more captured draft-bias steps')
     emit(kind='config',logical=8,physical=n,profile=a.profile,engram_cpu=not a.device_engram,
          load='dummy',extras=a.extras,validate_aux=a.validate_aux,engram_vocab_size=cfg['engram_vocab_size'],
          share=a.share,wkv=a.wkv,boundary=a.boundary,dual=a.dual,paged=a.paged,prefix=a.prefix,
          synthetic=None if a.reject else 4.661,shared_stream=a.shared_stream,
+         resident_w1=a.resident_w1,draft_bias=a.draft_bias,
          memory_gib=[s['memory']/2**30 for s in inspection],shards=shards)
     tok=llm.get_tokenizer()
     warm=engine.generate(llm,SamplingParams,engine.prompt(tok,128),64,0.,77)
@@ -161,6 +172,8 @@ if __name__=='__main__':
     p.add_argument('--wkv',choices=['nz','nd'],help='split replicated Engram projection over logical TP ranks')
     p.add_argument('--shared-stream',action='store_true',help='test the v0.35 multistream shared expert path')
     p.add_argument('--reject',action='store_true',help='exercise the real rejection sampler with dummy logits')
+    p.add_argument('--resident-w1',action='store_true',help='use the separate TP8 T6 W1 probe library')
+    p.add_argument('--draft-bias',action='store_true',help='fold draft Markov bias into the two categorical kernels')
     p.add_argument('--validate-aux',action='store_true',help='run eager host comparisons, invalidates timings')
     p.add_argument('--extras',default='',help='comma-separated extra experiments')
     p.add_argument('--profdir',type=Path,help='optional Level0 capture for rank 0 only')
