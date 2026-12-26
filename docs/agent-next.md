@@ -1,4 +1,72 @@
-# 任务 02G、02H、02I · A2 八卡 EP8 逐项对照
+# A2 工作队列 · 02J 离线复核、02K 单卡路由对照与 02G–02I 八卡对照
+
+先记录已完成、正在跑、等待机时或阻塞的编号与构建。**在跑的任务不打断，已完成的组不重跑。** 范围只限已有授权和空闲机时。先取 02F、02E.1 的原有结果及下面 02J 的补充数字。八卡齐备时优先继续 02G → 02H → 02I。只有单卡空闲时可先做 02K。各项串行，不占用其他作业的设备。新任务不增加任何整模加载。汇总后停止，不循环。不同轮次的同名配置分开记录。
+
+## 02J · 只读已有算子数据，零设备、零加载
+
+先按下文“先取已有结果”保留原轮号的精简结果。精简结果省略了算子表。另从 02F 的两个已完成组各提取一次已有算子表、八路分段统计。02G–02I 有结果时对已完成组做同样的离线提取，缺失数据不补跑。仅汇总公开测试用例的数字，不提供路径、设备标识、输入输出、轨迹、哈希或路由表。
+
+在仓库根目录新开 Bash 会话。每次把 `RUN_OUT` 设为一份已有的运行目录，`GROUPS_DONE` 为其中已完成的配置名，逗号分隔。02F 用实际计划中的 TP 和 EP 配置。命令仅读结果并在终端显示固定标签与汇总数字。
+
+```bash
+set -euo pipefail
+: "${RUN_OUT:?已有结果目录}" "${GROUPS_DONE:?已完成配置列表}"
+PYTHONPATH=deploy/ascend python3 -B - "$RUN_OUT" "$GROUPS_DONE" <<'PY'
+import json, sys
+from pathlib import Path
+from feedback import benchmark
+for name in sys.argv[2].split(','):
+    obj = benchmark(Path(sys.argv[1]), [name])
+    if obj['soc'] != 'a2':
+        raise ValueError('需要 A2 结果')
+    print(name, obj.get('operator_table') or '缺少算子表')
+    for length, trace in obj['profiles'][name].get('rank_trace', {}).items():
+        for part in ('target_att', 'target_ffn', 'draft_att', 'draft_ffn', 'other'):
+            section = trace['sections'][part]
+            keys = ('mean_gap_ms', 'spread_ms', 'mean_reduce_ms', 'longest_gap_counts')
+            print(length, part, json.dumps({k: section[k] for k in keys}))
+PY
+```
+
+- 优先摘录 L128、L2048 各自的设备周期、窗口数、主流归约与收集、专家 W1 / 激活 / W2、共享流耗时及重叠量、mHC 和两次投影。原始表无对应项时写缺项。已有同轮同组数据不重复整理。
+- 分开报告逐段最大间隔与均值差、归约时长及各 rank 成为最慢分片的次数。归约已含等待，两者不相加。若联合结果缺一组，只检查已有组。校验失败时仅记录阶段和错误类型。
+- 目标是判断跨卡增加的时间出现在正常计算、等待、归约还是收集。独立诊断窗口与正式 step 分开，不承诺因果收益。
+
+## 02K · A2 单卡同路由对照，最多两个合成微测
+
+用一张获准的空闲 910B3，0.35 openEuler，**不挂载模型**。同一台设备上串行运行 TP8 单分片和 EP8 逐层最忙分片。两者均使用 02F 同一组公开固定提示词的 L128 路由，取前 64 个有效步，主干 40 份独立权重、草稿三层。只在本地对已批准的测试样本重新编号并回放。重编号包留在测试机，不提交、不外发。没有授权样本、任一 rank 索引不一致、有效步不够或显存不足，跳过并说明。不要用内置样本顶替，已有相同试验直接复用。
+
+在仓库根目录新开 Bash 会话。指定 `LAYOUT_OUT`、原整数轮号 `LAYOUT_ROUND`，以及一个已分配的 `DEVICE` 和本项新整数 `ROUND`。固定使用 02F 的 tail-ep 轨迹作为两个布局的共同输入。测试中 EP8 按每层最忙归属旋转，表示压力场景。
+
+```bash
+set -euo pipefail
+umask 077
+: "${LAYOUT_OUT:?02F 结果目录}" "${LAYOUT_ROUND:?原轮号}" "${DEVICE:?单卡编号}" "${ROUND:?新整数轮号}"
+[[ "$DEVICE" =~ ^(0|[1-9][0-9]*)$ && "$ROUND" =~ ^[1-9][0-9]{0,4}$ ]]
+base=quay.io/ascend/vllm-ascend:v0.35.0rc1-openeuler
+work="runs/02k-$ROUND"
+mkdir -p runs
+mkdir "$work"
+python3 -B deploy/ascend/feedback.py --run "$LAYOUT_OUT" --round "$LAYOUT_ROUND" \
+  --route-profile fast-qb-wo-tail-ep --dest "$work/local-only"
+packets=("$work"/local-only/*.json)
+[[ ${#packets[@]} == 1 && -f "${packets[0]}" ]]
+for suite in tp ep; do
+  extra=()
+  if [[ "$suite" == ep ]]; then extra=(--micro-owner busy); fi
+  env -u MODEL_DIR ./bench8.sh micro --offline --version 0.35 --soc a2 --base-image "$base" \
+    --devices "$DEVICE" --micro-suite "$suite" --kernel-cores auto --build-jobs "${BUILD_JOBS:-6}" \
+    --micro-routes "${packets[0]}" --micro-length 128 --micro-samples 64 --micro-layers 40 \
+    "${extra[@]}" --output "$work/$suite"
+  python3 -B deploy/ascend/feedback.py --micro "$work/$suite/micro.json" --round "$ROUND"
+done
+```
+
+只给出审核过的 micro 数字、构建、样本数、实际网格与校验结果，确认 `route_source=bench8`。分 T6 / T5 列路由单支、共享加路由串行、双流的每层均值、P95、配对胜场与区间。若逐值不符立即停止。这里没有 Top-K 前的提前启动、跨卡归约或全引擎，禁止换算整模加速比。
+
+## 02G、02H、02I · A2 八卡 EP8 逐项对照
+
+以下三项沿用原队列和原有加载上限。更新文档不触发重建、重复执行或重置轮号。
 
 在同一台 8 × 910B3、同一个 vLLM-Ascend 0.35 openEuler 镜像、同一套 1214 W4A8 权重上，按 **02G → 02H → 02I** 顺序各执行一次。仅用已有授权内的空闲设备和机时，保留其他作业。开始前核对已完成和正在运行的组。若暂时无卡，先整理已有数据并记录状态。每项完成后先提供脱敏摘要，再继续下一项，无需等待逐项确认。
 
