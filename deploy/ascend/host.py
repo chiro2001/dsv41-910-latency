@@ -51,7 +51,7 @@ def devices(value):
 def context(dst):
     # Do not send weights, unrelated untracked files, logs or credentials to Docker.
     files=['LICENSE','env/base.sh','moe/vendor.sh','runner/trace910.py','runner/slot910.py',
-           'runner/kv910.py','runner/qkv910.py','runner/wo910.py',
+           'runner/kv910.py','runner/qkv910.py','runner/wo910.py','runner/w2pad910.py',
            'probes/w4a8/wogen.py','attention/woa910.asc','deploy/ascend/Dockerfile','deploy/ascend/inside.sh',
            'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py']
     for directory,names in (
@@ -118,6 +118,8 @@ def run_one(a,flags,path,profile):
          '--lengths',a.lengths,'--tokens',str(a.tokens),'--repeat',str(a.repeat),
          '--context',str(a.context),'--memory',str(a.memory),'--draft',a.draft,
          '--temperature',str(a.temperature),'--seed',str(a.seed)]
+    width=2304 if profile.endswith('-ep') else a.tp8_w2_k
+    if width is not None:cmd+=['--w2-k',str(width)]
     if a.trust_remote_code:cmd+=['--trust-remote-code']
     (path/'command.txt').write_text(shlex.join(cmd)+'\n')
     print('Running',name,profile,'log',path/'engine.log',flush=True)
@@ -212,10 +214,17 @@ def main():
     print('Output',dest,flush=True)
     (dest/'plan.json').write_text(json.dumps(plan,indent=2)+'\n')
     flags=runtime_flags(a,ids)
+    needs_tp8=any(not p.endswith('-ep') for p in profiles)
+    a.tp8_w2_k=None if needs_tp8 else 2304
     for profile in ['check']+([] if a.action=='check' else profiles):
         folder=dest/profile
         folder.mkdir()
         run_one(a,flags,folder,profile)
+        if profile=='check' and needs_tp8:
+            a.tp8_w2_k=json.loads((folder/'done.json').read_text()).get('tp8_w2_k')
+            if a.tp8_w2_k not in (288,320):
+                raise RuntimeError('Missing TP8 W4A8 W2 probe result. Rebuild the benchmark image.')
+            print('TP8 W4A8 W2 physical K',a.tp8_w2_k,flush=True)
     if a.action!='check':
         from report import report
         report(dest)

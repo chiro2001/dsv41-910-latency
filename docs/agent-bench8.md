@@ -69,7 +69,13 @@ free -h
 ./bench8.sh run --image dsv41-bench:a2-openeuler --lengths 128 --tokens 128 --repeat 1
 ```
 
-`check` 只在已组装镜像中检查设备、模型、版本和 HCCL。每次 `run` 也会先执行相同检查。HCCL 用独立的 8 个进程对 BF16 的 5×5120 和 6×5120 数据做 all-reduce，每个元素的目标和为 36。失败就停。短测用于排错，保留默认长度和重复次数再报告性能。
+`check` 在已组装镜像中检查设备、模型、版本、HCCL 和 TP8 专家下投影。每次 `run` 也会先执行相同检查。HCCL 用独立的 8 个进程对 BF16 的 5×5120 和 6×5120 数据做 all-reduce，每个元素的目标和为 36。失败就停。短测用于排错，保留默认长度和重复次数再报告性能。
+
+**核对 W4A8 专家下投影。** 含 TP8 路由专家的组合会在检查阶段的独立进程里运行 [W2 探针](../runner/w2pad910.py)。A2 和 A3 都按实测选择。检查 `check/done.json` 和 `summary.json` 的 `tp8_w2_k`，并与每组 `done.json` 的 `w2_k` 对照。
+
+- `288` 表示 CANN 支持原始分片。探针会检查全部 36×5120 个输出。
+- 若 CANN 明确报告 GroupedMatmul 的 K 必须整除 64，且补零至 320 后逐值校验通过，则选择 `320`。同机所有 TP8 路由专家组都采用相同处理，包含 `native`。交接时写明“原生算子，W2 补零”。每个 rank 约多用 1.20 GiB 常驻显存，另有临时激活。检查 `inspection.json` 中 8 个 rank 的 `w2_pad.layers` 均为 43，且 `rows` 非空。不要把它与未补零机器的原生组直接比较。
+- 仅选择带 `-ep` 后缀的组时跳过 TP8 探针，`tp8_w2_k` 为 null，EP8 的 `w2_k` 固定为 2304。其他错误、数值不匹配或权重布局检查失败会停止执行。见[兼容性实测](tp8-w2-pad.md)。
 
 完整对照建议使用以下命令。已有 A2 组装镜像时直接复用。A3 换成自己的镜像名。输出目录由程序创建，传入的目录必须尚不存在且位于模型目录之外。
 
@@ -83,7 +89,7 @@ OUT="$PWD/runs/tp8-$(date +%Y%m%d-%H%M%S)"
 
 | 组别 | Attention | 路由专家 | 本仓库接入的优化 |
 |---|---|---|---|
-| `native` | TP8 | TP8 | 无 |
+| `native` | TP8 | TP8 | 原生算子，必要时仅 W2 补零 |
 | `fast` | TP8 | TP8 | KV 写入、slot 计算、QKV 合并投影和后处理、mHC |
 | `fast-qb` | TP8 | TP8 | 在 fast 上融合 Q_B 投影与部分 RoPE |
 | `fast-qb-wo` | TP8 | TP8 | 在 fast-qb 上替换 Wo_A、Wo_B 两个 BF16 本地投影 |

@@ -23,17 +23,25 @@ def ranks(items):
     return sorted(items, key=lambda x: x['rank'])
 
 
-def check_inspection(inspection, profile, soc):
+def check_inspection(inspection, profile, soc, w2_k=None):
+    if w2_k is None:
+        w2_k = 2304 if profile.endswith('-ep') else 288
+    require(w2_k in ((2304,) if profile.endswith('-ep') else (288, 320)), 'Unexpected W2 physical K')
     for item in ranks(inspection):
         rank = item['rank']
         require(classify(item['chip']) == soc, f'Unexpected chip on rank {rank}')
         require('dspark' in item['speculator'].lower(), f'DSpark missing on rank {rank}')
+        pad = item.get('w2_pad', {})
+        if w2_k == 320:
+            require(pad.get('layers') == 43 and pad.get('rows'), f'W2 padding incomplete on rank {rank}')
+        else:
+            require(not pad.get('layers'), f'Unexpected W2 padding on rank {rank}')
         for role, experts in (('target', 384), ('draft', 128)):
             expected = experts // 8 if profile.endswith('-ep') else experts
             weights = item[role]['weights']
             width = 2304 if profile.endswith('-ep') else 288
             for k, dims in (('w13_weight', [expected, 5120, width // 4]),
-                            ('w2_weight', [expected, width, 640])):
+                            ('w2_weight', [expected, w2_k, 640])):
                 _, shape, dtype = weights.get(k, (None, [], None))
                 require(dtype == 'torch.int32' and shape == dims,
                         f'Unexpected packed W4 {role} {k} rank {rank}: {shape} {dtype}, '
@@ -137,7 +145,7 @@ def report(root, requested=None):
     require(check['hccl'] == 'passed' and len(check['chips']) == 8 and check['soc'] == plan['soc']
             and check['checkpoint'] == plan['checkpoint'], 'Incomplete device or checkpoint preflight')
     out = dict(soc=plan['soc'], base_image=plan['base_image'], image_id=plan['image_id'],
-               versions=check['versions'], profiles={}, comparisons={})
+               versions=check['versions'], tp8_w2_k=check.get('tp8_w2_k'), profiles={}, comparisons={})
     canaries = {}
     prompts = {}
     profiles = plan['profiles'] if requested is None else requested
@@ -155,7 +163,10 @@ def report(root, requested=None):
             require(done.get('qb_mode') == 9, 'Unexpected or missing Q_B mode')
         require(done.get('wo8', False) is profile.startswith('fast-qb-wo'), 'Unexpected Wo_A/Wo_B configuration')
         validate_options(done['options'], profile, plan)
-        check_inspection(json.loads((p / 'inspection.json').read_text()), profile, plan['soc'])
+        w2_k = 2304 if profile.endswith('-ep') else check.get('tp8_w2_k', 288)
+        if 'tp8_w2_k' in check:
+            require(w2_k is not None and done.get('w2_k') == w2_k, f'{profile} W2 differs from preflight')
+        check_inspection(json.loads((p / 'inspection.json').read_text()), profile, plan['soc'], w2_k)
         warm = json.loads((p / 'canary.json').read_text())
         require(warm['temperature'] == 0 and warm['tokens'] == 64 and warm['seed'] == plan['seed'],
                 f'{profile} missing greedy warmup')

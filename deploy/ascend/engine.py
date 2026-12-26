@@ -24,7 +24,18 @@ def versions():
     return {k: metadata.version(k) for k in ('vllm', 'vllm-ascend', 'torch', 'torch-npu')}
 
 
-def check(soc, checkpoint):
+def probe_w2():
+    # Isolate a rejected tiling from worker streams and report only validated layouts.
+    result = ROOT / 'w2.json'
+    script = Path(__file__).resolve().parents[2] / 'runner/w2pad910.py'
+    subprocess.run([sys.executable, str(script), str(result)], check=True, timeout=300,
+                   env=dict(os.environ, TASK_QUEUE_ENABLE='0'))
+    data = json.loads(result.read_text())
+    require(data['k'] in (288, 320) and data['checked'] == 36 * 5120, 'Invalid W2 probe result')
+    return data['k']
+
+
+def check(soc, checkpoint, test_tp8):
     import torch
     import torch_npu  # noqa: F401
     n = torch.npu.device_count()
@@ -43,7 +54,7 @@ def check(soc, checkpoint):
     subprocess.run([sys.executable, '-m', 'torch.distributed.run', '--standalone',
                     '--nproc-per-node=8', str(Path(__file__).with_name('hccl.py'))],
                    check=True, timeout=900)
-    return dict(chips=chips, host=host, hccl='passed')
+    return dict(chips=chips, host=host, hccl='passed', tp8_w2_k=probe_w2() if test_tp8 else None)
 
 
 def llm_options(a):
@@ -116,6 +127,9 @@ def run(a):
         if k.startswith('LX_'):
             del os.environ[k]
     os.environ['DSV41_REAL_BENCH'] = '1'
+    require(a.w2_k in ((2304,) if a.profile.endswith('-ep') else (288, 320)), 'Invalid W2 layout')
+    if a.w2_k == 320:
+        os.environ['LX_TP8_W2_PAD'] = '1'
     if a.profile.startswith('fast'):
         os.environ.update(LX_PATCH=PATCHES, LX_QKV_SPLIT='asc', LX_QKV_MODE='4')
     if a.profile.startswith('fast-qb'):
@@ -130,7 +144,7 @@ def run(a):
     loaded = perf_counter() - start
     inspection = llm.collective_rpc('lx_install', args=(False,))
     save(ROOT / 'inspection.json', inspection)
-    check_inspection(inspection, a.profile, a.soc)
+    check_inspection(inspection, a.profile, a.soc, a.w2_k)
     tokenizer = llm.get_tokenizer()
     canary = generate(llm, SamplingParams, prompt(tokenizer, 128), 64, 0., a.seed)
     save(ROOT / 'canary.json', canary)
@@ -145,13 +159,14 @@ def run(a):
                 spans = measure(request, a.profile, a.draft)
                 print('Measured', length, i, 'step_ms', sum(spans[0]) / len(spans[0]),
                       'decode_tps', (a.tokens - 1) / request['decode_s'], flush=True)
-    return dict(options=options, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''),
+    return dict(options=options, w2_k=a.w2_k, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''),
                 qb_mode=int(os.environ.get('LX_QB_ROPE', -1)), wo8=os.getenv('LX_WO8') == '1')
 
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('profile', choices=['check', *PROFILES])
+    p.add_argument('--w2-k', type=int, choices=(288, 320, 2304))
     p.add_argument('--soc', choices=['a2', 'a3'], required=True)
     p.add_argument('--lengths', required=True)
     for name in ('tokens', 'repeat', 'context', 'seed'):
@@ -164,7 +179,7 @@ def main():
     checkpoint = validate(MODEL)
     info = dict(profile=a.profile, soc=a.soc, versions=versions(), checkpoint=checkpoint)
     print('Starting', info, flush=True)
-    info.update(check(a.soc, checkpoint) if a.profile == 'check' else run(a))
+    info.update(check(a.soc, checkpoint, a.w2_k != 2304) if a.profile == 'check' else run(a))
     save(ROOT / 'done.json', info)
 
 

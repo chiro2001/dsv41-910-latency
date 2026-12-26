@@ -1,0 +1,5 @@
+{"k": 320, "checked": 184320}
+{"t": 6, "experts": 384, "topk": 6, "seed": 4882, "weights": [[384, 5120, 72], [384, 288, 640]], "formats": [29, 29], "mid": [36, 288], "output": [6, 5120], "k": 320, "finite": true}
+{"t": 5, "experts": 128, "topk": 3, "seed": 4881, "weights": [[128, 5120, 72], [128, 288, 640]], "formats": [29, 29], "mid": [15, 288], "output": [5, 5120], "k": 320, "finite": true}
+{"t": 6, "e": 384, "k": 6, "seed": 9957, "replays": 12, "checked": 49397760, "counts": {"layers": 1, "rows": [36, 768]}, "errors": 0}
+{"t": 5, "e": 128, "k": 3, "seed": 9956, "replays": 12, "checked": 24514560, "counts": {"layers": 2, "rows": [15, 36, 384, 768]}, "errors": 0}

@@ -20,6 +20,35 @@ import weights
 
 
 class HostTests(unittest.TestCase):
+    def test_tp8_probe(self):
+        with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[2] / 'runner'), *sys.path]):
+            from w2pad910 import select_k
+        seen = []
+        self.assertEqual(select_k(seen.append), 288)
+        self.assertEqual(seen, [288])
+
+        def probe(k):
+            seen.append(k)
+            if k == 288:
+                raise RuntimeError('Parameter K of GroupedMatmul has incorrect value 288. '
+                                   'Reason: GMM_tiling: K should be divisible by 64.')
+
+        self.assertEqual(select_k(probe), 320)
+        self.assertEqual(seen, [288, 288, 320])
+        for msg in ['out of memory', 'K should be divisible by 64', 'GroupedMatmul: dtype error']:
+            def fail(k):
+                self.assertEqual(k, 288)
+                raise RuntimeError(msg)
+            with self.assertRaisesRegex(RuntimeError, msg):
+                select_k(fail)
+
+        def bad_padding(k):
+            probe(k)
+            raise RuntimeError('K320 numerical mismatch')
+
+        with self.assertRaisesRegex(RuntimeError, 'K320 numerical mismatch'):
+            select_k(bad_padding)
+
     def test_soc(self):
         self.assertEqual(host.detect(lambda cmd: 'Ascend910B3'), 'a2')
         def smi(cmd):
@@ -130,13 +159,15 @@ class FakeLLM:
     def collective_rpc(self, method, args=()):
         if method == 'lx_install':
             assert args == (False,)
+            padded = os.getenv('LX_TP8_W2_PAD') == '1'
             def model(n):
                 ep = self.options['enable_expert_parallel']
                 e, width = (n // 8, 2304) if ep else (n, 288)
                 return dict(weights={
                     'w13_weight': ['w13', [e, 5120, width // 4], 'torch.int32'],
-                    'w2_weight': ['w2', [e, width, 640], 'torch.int32']})
+                    'w2_weight': ['w2', [e, 320 if padded else width, 640], 'torch.int32']})
             return [dict(rank=i, target=model(384), draft=model(128), chip='Ascend910B3',
+                         w2_pad=dict(layers=43, rows=[15,36]) if padded else {},
                          speculator='AscendDSparkSpeculator') for i in reversed(range(8))]
         assert method == 'lx_fetch'
         graph = not self.options['speculative_config']['enforce_eager']
@@ -144,7 +175,7 @@ class FakeLLM:
 
 
 class FlowTests(unittest.TestCase):
-    def launch(self, *flags):
+    def launch(self, *flags, w2_k=288):
         def docker_read(cmd):
             if 'info' in cmd:
                 return '{"ascend":{}}'
@@ -173,7 +204,7 @@ class FlowTests(unittest.TestCase):
         with patch.object(engine, 'perf_counter', side_effect=count()), patch.object(sys, 'argv', args), patch.dict(sys.modules, modules), \
              patch.object(host, 'validate', return_value=checkpoint), patch.object(engine, 'validate', return_value=checkpoint), \
              patch.object(host, 'capture', docker_read), patch.object(host, 'revision', return_value='test'), \
-             patch.object(host, 'detect', return_value='a2'), patch.object(engine, 'versions', return_value={}), \
+             patch.object(host, 'detect', return_value='a2'), patch.object(engine, 'versions', return_value={}), patch.object(engine, 'probe_w2', return_value=w2_k), \
              patch.object(host.subprocess, 'run') as run, patch.object(host.subprocess, 'Popen', docker_start), \
              redirect_stdout(io.StringIO()):
             host.main()
@@ -215,6 +246,28 @@ class FlowTests(unittest.TestCase):
             report.report(self.root)
         self.assertEqual(json.loads((self.root / 'summary.json').read_text())['comparisons']['fast'],
                          dict(greedy_match=False))
+
+    def test_w2_layout(self):
+        self.launch('--profiles', 'native,fast,native-ep,fast-ep', w2_k=320)
+        summary = json.loads((self.root / 'summary.json').read_text())
+        self.assertEqual(summary['tp8_w2_k'], 320)
+        for name, k in [('native', 320), ('fast', 320), ('native-ep', 2304), ('fast-ep', 2304)]:
+            self.assertEqual(json.loads((self.root / name / 'done.json').read_text())['w2_k'], k)
+        path = self.root / 'fast/inspection.json'
+        data = json.loads(path.read_text())
+        data[3]['w2_pad']['layers'] = 42
+        report.save(path, data)
+        with self.assertRaisesRegex(ValueError, 'padding incomplete'), redirect_stdout(io.StringIO()):
+            report.report(self.root)
+        data[3]['w2_pad']['layers'] = 43
+        data[3]['draft']['weights']['w2_weight'][1][1] = 288
+        report.save(path, data)
+        with self.assertRaisesRegex(ValueError, 'Unexpected packed W4 draft'), redirect_stdout(io.StringIO()):
+            report.report(self.root)
+
+    def test_ep_only_skips_tp8(self):
+        self.launch('--profiles', 'native-ep,fast-ep', w2_k=320)
+        self.assertIsNone(json.loads((self.root / 'summary.json').read_text())['tp8_w2_k'])
 
     def test_fused_query(self):
         self.launch('--profiles', ','.join(report.PROFILES))

@@ -45,6 +45,8 @@ def install(worker, diagnostics=True):
         value=getattr(cache,'values',None)
         if isinstance(value,torch.Tensor):
             meta['draft_cache']=[list(value.shape),str(value.dtype)]
+    if 'w2pad910' in sys.modules:
+        meta['w2_pad']=sys.modules['w2pad910'].coverage()
     meta['chip']=str(torch.npu.get_device_name())
     meta['rank']=int(getattr(worker,'rank',0))
     def mark(tag):
@@ -170,6 +172,9 @@ def summary(data, spec=True, trim=3):
 class TimingExtension:
     def init_worker_extension(self):
         import importlib,os
+        if os.getenv('LX_TP8_W2_PAD')=='1':
+            importlib.import_module('w2pad910').install()
+            print('LX worker applied TP8 ModelSlim W2 padding 288 -> 320',flush=True)
         for mod in os.getenv('LX_PATCH','').split(','):
             if mod.strip():
                 importlib.import_module(mod.strip()).install()
