@@ -1001,6 +1001,50 @@ class FlowTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'shared overlap'):
                 report.measure(req,profile,'graph')
 
+    def test_paged_fallback(self):
+        self.launch('--suite','overlap-ep')
+        name = report.OVERLAP_EP
+        file = self.root/name/'requests.jsonl'
+        rows = [json.loads(s) for s in file.read_text().splitlines()]
+        def save():
+            file.write_text(''.join(json.dumps(x)+'\n' for x in rows))
+        failure = dict(layer=0, end=260, sparse=False, rotate=True, count=1,
+                       first=[4,0,153], max_abs=2**-10)
+        for x in rows:
+            x['details'][3]['hooks']['paged910'].update(
+                t5=0, inverse=40, checked=3932160, native={'t5':3}, rejected={'t5':failure})
+        save()
+        out = report.report(self.root)
+        self.assertTrue(out['comparisons'][name]['paged_native_fallback'])
+        self.assertFalse(out['paged_native_fallback'][report.CORE_EP])
+        rank = rows[0]['details'][3]['rank']
+        self.assertEqual(out['paged_paths'][name][rank]['native'], {'t5':3})
+        for key, value in [('layer',3), ('count',0), ('first',[5,0,0]), ('max_abs',float('inf')),
+                           ('end',512), ('rotate',False), ('sparse',True)]:
+            bad = deepcopy(rows[0])
+            bad['details'][3]['hooks']['paged910']['rejected']['t5'][key] = value
+            with self.assertRaisesRegex(ValueError,'paged attention'):
+                report.measure(bad,name,'graph')
+        for key, value in [('native',{'t5':2}), ('checked',4177920), ('inverse',43), ('t5',3),
+                           ('rejected',{}), ('rejected',{'alien':failure})]:
+            bad = deepcopy(rows[0])
+            bad['details'][3]['hooks']['paged910'][key] = value
+            with self.assertRaisesRegex(ValueError,'paged attention'):
+                report.measure(bad,name,'graph')
+        state = rows[0]['details'][3]['hooks']['paged910']
+        state.update(c2=0, inverse=22, checked=2162688, sparse_checked=1966080,
+                     sparse_c2=0, gathers=5, reused=15)
+        state['native']['c2'] = 18
+        state['rejected']['c2'] = dict(failure, sparse=True, end=1024)
+        report.measure(rows[0],name,'graph')
+        save()
+        with self.assertRaisesRegex(ValueError,'Inconsistent paged attention'):
+            report.report(self.root)
+        state.update(t6=0, c1=0, inverse=0, checked=0, sparse_checked=0, sparse_c1=0, gathers=0, reused=0)
+        state['native'].update(t6=2,c1=20)
+        state['rejected'].update(t6=failure,c1=dict(failure,end=321))
+        report.measure(rows[0],name,'graph')
+
     def test_core_override(self):
         self.launch('--profiles',report.CORE_DQ,'--kernel-cores','24',w2_k=320)
         result=json.loads((self.root/'summary.json').read_text())

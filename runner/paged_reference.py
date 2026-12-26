@@ -5,6 +5,15 @@ import random
 import torch
 
 
+class AttentionMismatch(RuntimeError):
+    """A finite BF16 disagreement, distinct from invalid input or a device fault."""
+    def __init__(self, t, ratio, sparse, rotate, end, layer, where, delta):
+        self.detail=dict(layer=layer, end=end, sparse=sparse, rotate=rotate,
+                         count=len(where), first=where[0].tolist(), max_abs=delta)
+        super().__init__(('Attention mismatch',t,ratio,sparse,rotate,end,len(where),
+                          where[:2].tolist(),delta))
+
+
 def inverse_lut(device):
     idx=torch.arange(64,dtype=torch.int32)
     sign=(1-2*(idx%2)).float()
@@ -134,15 +143,17 @@ def case(t,device,stream,cap=8192,ratio=0,sinks=None,sparse=False,rotate=False,r
             q2.normal_(generator=gen)
             sink2.uniform_(-6.,6.,generator=gen)
     checked=0
-    def validate(a,b,end):
+    def validate(a,b,end,layer=None):
         nonlocal checked
         y,z=a.cpu(),b.cpu()
         if not (y.shape==z.shape==(t,8,512) and y.dtype==z.dtype==torch.bfloat16):
             raise RuntimeError(('Attention output shape or type mismatch',t,ratio))
-        if not torch.isfinite(y).all() or not torch.equal(y,z):
+        if not (torch.isfinite(y).all() and torch.isfinite(z).all()):
+            raise RuntimeError(('Non-finite attention output',t,ratio,sparse,rotate,end,layer))
+        if not torch.equal(y,z):
             where=torch.nonzero(y!=z)
-            raise RuntimeError(('Attention mismatch',t,ratio,sparse,rotate,end,len(where),where[:2].tolist(),
-                                float((y.float()-z.float()).abs().max())))
+            raise AttentionMismatch(t,ratio,sparse,rotate,end,layer,where,
+                                    float((y.float()-z.float()).abs().max()))
         checked+=z.numel()
     if sinks is not None:
         # Validate each loaded head bias before graph capture, without changing
@@ -158,7 +169,7 @@ def case(t,device,stream,cap=8192,ratio=0,sinks=None,sparse=False,rotate=False,r
                 reset(4*j+k)
                 sink.copy_(bias)
                 meta.copy_(prepare(end))
-                validate(run(0),run(1),end)
+                validate(run(0),run(1),end,j)
         return checked
     ends=[t,t+1,8,15,16,17,31,32,33,47,63,64,65,95,96,97,120,124,125,126,127,128,129,130,
           131,132,133,134,135,158,159,160,254,255,256,257,258,259,260,261,383,384,511,512,513,

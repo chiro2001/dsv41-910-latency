@@ -12,6 +12,12 @@ _rotated=set()
 _inverse_table=None
 _shared=set()
 _fresh=set()
+_fallback={}
+_native_seen={}
+
+
+def _family(t,ratio):
+    return f'c{ratio}' if ratio else f't{t}'
 
 
 def _key(x):
@@ -52,8 +58,17 @@ def coverage():
     if _sparse_checked:
         stats.update(sparse_c1=len(_sparse[1]),sparse_c2=len(_sparse[2]),sparse_checked=_sparse_checked)
     if _rotated:stats.update(inverse=len(_rotated))
+    if _fallback:
+        stats.update(native={k:len(_native_seen[k]) for k in _fallback},
+                     rejected=dict(_fallback),checked=_checked,
+                     c1=len(_compressed[1]),c2=len(_compressed[2]))
+        if os.getenv('LX_PAGED_INVERSE')=='1':stats['inverse']=len(_rotated)
+        if os.getenv('LX_PAGED_SPARSE')=='1':
+            stats.update(sparse_c1=len(_sparse[1]),sparse_c2=len(_sparse[2]),sparse_checked=_sparse_checked)
+        if os.getenv('LX_REUSE')=='1':stats.update(gathers=len(_fresh),reused=len(_shared))
     if _fresh or _shared:
-        if _fresh!={2,8,14,20,24,28,32,36} or _shared!=set(range(2,40))-_fresh:
+        enabled={i for i in range(2,40) if ('c2' if i<20 else 'c1') not in _fallback}
+        if _fresh!=({2,8,14,20,24,28,32,36}&enabled) or _shared!=enabled-_fresh:
             raise RuntimeError('Unexpected V4.1 KV or top-k sharing boundaries')
         stats.update(gathers=len(_fresh),reused=len(_shared))
     return stats
@@ -62,7 +77,7 @@ def coverage():
 def validate_sinks(use_sparse,rotate):
     from vllm_ascend.models.deepseek_v41.model import DeepseekV41DecoderLayer as Layer
     from vllm_ascend.worker.v2.model_runner import NPUModelRunner as Runner
-    from paged_reference import case, inverse_lut
+    from paged_reference import AttentionMismatch, case, inverse_lut
     load=Runner.load_model
     @torch.inference_mode()
     def loaded(self,*args,**kwargs):
@@ -79,12 +94,30 @@ def validate_sinks(use_sparse,rotate):
         if [len(v) for v in groups.values()]!=[2,3,20,18]:
             raise ValueError('Unexpected paged layer counts')
         if rotate:_inverse_table=inverse_lut(groups[6,0][0].device)
-        _checked=sum(case(t,sinks[0].device,torch.npu.current_stream(),ratio=r,sinks=sinks,rotate=rotate)
-                     for (t,r),sinks in groups.items())
+        if _fallback or _checked:
+            raise RuntimeError('Paged attention was already configured for this worker')
+        for (t,r),sinks in groups.items():
+            dev=sinks[0].device
+            if not all(b.dtype==torch.float32 and b.shape==(8,) and b.device==dev
+                       and b.is_contiguous() and torch.isfinite(b).all().item() for b in sinks):
+                raise ValueError(('Invalid loaded attention sinks',t,r))
+            # Disable the entire family before any graph capture. A compressed
+            # family owns both prefix and sparse graphs, including key reuse.
+            # Never count successful partial checks from a rejected family.
+            try:
+                args=dict(ratio=r,sinks=sinks,rotate=rotate)
+                dense=case(t,dev,torch.npu.current_stream(),**args)
+                sparse=case(t,dev,torch.npu.current_stream(),**args,sparse=True,
+                            reuse=os.getenv('LX_REUSE')=='1') if use_sparse and r else 0
+            except AttentionMismatch as exc:
+                name=_family(t,r)
+                _fallback[name]=exc.detail
+                _native_seen[name]=set()
+                print('LX_PAGED native fallback',name,exc.detail,flush=True)
+                continue
+            _checked+=dense
+            _sparse_checked+=sparse
         if use_sparse:
-            _sparse_checked=sum(case(t,sinks[0].device,torch.npu.current_stream(),ratio=r,
-                                     sinks=sinks,sparse=True,rotate=rotate,reuse=os.getenv('LX_REUSE')=='1')
-                                for (t,r),sinks in groups.items() if r)
             print('LX_SPARSE checked',_sparse_checked,'BF16 outputs using loaded sinks',flush=True)
         print('LX_PAGED checked',_checked,'BF16 outputs using loaded attention sinks',flush=True)
         return result
@@ -136,6 +169,16 @@ def install():
             return orig(self,attn,q,metadata,compressed_indices,source_cache=source_cache)
         t=q.size(0)
         ratio=self.role.compress_ratio if self.role.has_long_context else 0
+        family=_family(t,ratio)
+        if family in _fallback:
+            # Return the original tensor without the inverse-RoPE marker.
+            # The normal vLLM caller then performs the inverse rotation once.
+            if reuse and ratio:
+                ctx=get_forward_context()
+                if hasattr(ctx,'_lx_selected_keys'):del ctx._lx_selected_keys
+            value=orig(self,attn,q,metadata,compressed_indices,source_cache=source_cache)
+            _native_seen[family].add(id(attn))
+            return value
         prefix=ratio and use_prefix and t==6 and self._lx_visible_prefix()
         if ratio and not (prefix or (use_sparse and t==6)):
             return orig(self,attn,q,metadata,compressed_indices,source_cache=source_cache)

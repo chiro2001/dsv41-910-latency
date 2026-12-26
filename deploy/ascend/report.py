@@ -176,6 +176,50 @@ def check_wo(item, profile, draft):
                     f'{name} missing from T{t} graph on rank {item["rank"]}')
 
 
+def account_paged_fallback(expected, paged):
+    """Keep a complete layer budget, including all-native families."""
+    failed = paged['rejected']
+    require(isinstance(failed, dict) and failed and set(failed) <= {'t5', 't6', 'c1', 'c2'},
+            'Invalid paged attention rejection list')
+    native = {}
+    for family, detail in failed.items():
+        layers = expected[family]
+        t = 5 if family == 't5' else 6
+        compressed = family in ('c1', 'c2')
+        require(isinstance(detail, dict) and set(detail) ==
+                {'layer', 'sparse', 'rotate', 'count', 'first', 'end', 'max_abs'},
+                'Invalid paged attention rejection record')
+        first = detail['first']
+        sparse = detail['sparse']
+        valid_ends = {'t5': (5,133,260,2048), 't6': (6,133,260,2048),
+                      'c1': (6,133,321,512), 'c2': (6,259,642,1025)}
+        if sparse is True and compressed:
+            limit = 512 if family == 'c1' else 1024
+            valid_ends[family] = (limit,limit+1,2048,2559)
+        require(type(sparse) is bool and (not sparse or (compressed and 'sparse_checked' in expected))
+                and detail['rotate'] is ('inverse' in expected)
+                and type(detail['layer']) is int and 0 <= detail['layer'] < layers
+                and type(detail['end']) is int and detail['end'] in valid_ends[family]
+                and type(detail['count']) is int and 0 < detail['count'] <= t*8*512
+                and isinstance(first, list) and len(first) == 3
+                and all(type(i) is int and 0 <= i < bound for i, bound in zip(first, (t,8,512)))
+                and type(detail['max_abs']) in (int, float) and 0 < detail['max_abs'] < math.inf,
+                f'Invalid paged attention disagreement for {family}')
+        native[family] = layers
+        expected[family] = 0
+        expected['checked'] -= layers*t*8*512*4
+        if 'inverse' in expected:
+            expected['inverse'] -= layers
+        if compressed and 'sparse_checked' in expected:
+            expected['sparse_' + family] = 0
+            expected['sparse_checked'] -= layers*t*8*512*4
+        if compressed and 'gathers' in expected:
+            gathers = 5 if family == 'c1' else 3
+            expected['gathers'] -= gathers
+            expected['reused'] -= layers-gathers
+    expected.update(native=native, rejected=failed)
+
+
 def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=False, probe_boundary=None,
                 probe_paged=None, probe_dual=None):
     paged = item['hooks'].get('paged910')
@@ -189,6 +233,8 @@ def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=F
             expected.update(sparse_c1=20,sparse_c2=18,sparse_checked=SPARSE_CHECKS)
         if profile in INVERSE_PROFILES:expected.update(inverse=43)
         if profile in REUSE_PROFILES:expected.update(gathers=8,reused=30)
+        if profile in PAGED_PROFILES and isinstance(paged, dict) and 'rejected' in paged:
+            account_paged_fallback(expected, paged)
         require(paged==expected, f'Incomplete paged attention on rank {item["rank"]}: {paged}')
     else:
         require(paged is None, f'Unexpected paged attention on rank {item["rank"]}')
@@ -490,6 +536,16 @@ def report(root, requested=None, *, audit=False):
                     and all(grids(r)==all_grids for r in records), 'Inconsistent expert grid')
             out.setdefault('expert_grids', {})[profile] = all_grids
             print(f'{profile} W1/W2 grid by rank', [g.get('grid') for g in all_grids])
+        if profile in PAGED_PROFILES:
+            def paged_paths(record):
+                return [r['hooks'].get('paged910', {}) for r in ranks(record['details'])]
+            coverage = paged_paths(records[0])
+            require(all(paged_paths(r) == coverage for r in records),
+                    f'Inconsistent paged attention paths in {profile}')
+            native_layers = [row.get('native', {}) for row in coverage]
+            out.setdefault('paged_paths', {})[profile] = coverage
+            out.setdefault('paged_native_fallback', {})[profile] = any(native_layers)
+            print(f'{profile} paged attention native layers by rank', native_layers)
         if profile.startswith('fast-qb-wo'):
             def variants(record):
                 return [r['hooks'].get('wo8_layers',{}).get('paths') for r in ranks(record['details'])]
@@ -585,6 +641,9 @@ def report(root, requested=None, *, audit=False):
         if any(out.get('wo_native_fallback', {}).get(k) for k in (fast, native)):
             comp['wo_native_fallback'] = True
             print(f'{key} includes native Wo fallback. Compare the complete profiles only.')
+        if any(out.get('paged_native_fallback', {}).get(k) for k in (fast, native)):
+            comp['paged_native_fallback'] = True
+            print(f'{key} includes native paged attention fallback. Compare the complete profiles only.')
         if not ok:
             from diagnostics import first_difference
             i=first_difference(warmups[native],warmups[fast])

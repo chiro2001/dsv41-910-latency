@@ -244,8 +244,16 @@ args=(--offline --version 0.35 --profiles native-ep,fast-qb-ep,fast-qb-wo-core-e
 ```
 
 1. 每个 rank 需要 48 个连续归属的主干专家、16 个草稿专家和 AllGather 通信。检查 `summary.json` 的 `expert_grids`，按 rank 记录 physical、effective、grid 和 target、draft。W2 保留完整 K=2304。检查 `wo_native_fallback` 和 `diagnostics` 再解释收益。
-2. T6 主干和 T5 草稿的 W1、W2 分别应有 40+3 次，共 86 次 `lx_ep8_gemm`。L2048 还要检查 8 次 `lx_sparse_gather`。草稿图的五个 bias 采样位置都须覆盖。详见[选型和裁剪测试](core-grid.md)。
+2. T6 主干和 T5 草稿的 W1、W2 分别应有 40+3 次，共 86 次 `lx_ep8_gemm`。L2048 在 C1/C2 全部通过时还要检查 8 次 `lx_sparse_gather`。草稿图的五个 bias 采样位置都须覆盖。详见[选型和裁剪测试](core-grid.md)。
 3. 将 `--profiles` 和后面的组名一起换成 `--suite core-ep`，可以加测 `fast-qb-wo-add-ep`。它与新组的差别还包括稀疏索引复用、C2 和草稿采样。要单独比较专家分块，在同镜像、同通信配置下对 `fast-qb-wo-core-ep` 再跑一次 `--kernel-cores 24` 或 `20`，用不同目录保存。
+
+### 分页注意力预检与回退
+
+重新组装镜像即可生效，无需调大误差阈值。每个 rank 用已加载的 sink 逐值对照 CANN。若出现有限值差异，日志会打印 `LX_PAGED native fallback`。仅该 rank 的对应路径改用原生注意力和原生逆旋转。形状、类型、非有限值和设备错误仍会中止。C1 或 C2 的短前缀与长稀疏图一起切换。
+
+1. 在 `summary.json` 查 `paged_native_fallback[组名]` 和按 rank 排序的 `paged_paths[组名]`。将每个回退 rank 的 `native`、`rejected` 连同 Wo 覆盖、canary 及 greedy replay 一起反馈。各请求路径必须一致。含回退的耗时只能用于比较整组配置。
+2. 例如仅 T5 校验失败时，该 rank 应有 `native={"t5":3}`、`t5=0`、`t6=2`、`c1=20`、`c2=18`、`checked=3932160`。逆旋转融合组应有 `inverse=40`。T6 主干的稀疏计数不变。另三个路径 T6、C1、C2 各覆盖 2、20、18 层。
+3. 下文所有分页核计数均以对应路径全通过为前提。L2048 使用复用时，C1 贡献 5 次 gather 和 15 次复用，C2 贡献 3 次 gather 和 15 次复用。若某路径切回原生，从 rank 对应的计数中扣掉整条路径，勿把 rank 0 轨迹当成全部八卡的覆盖结果。
 
 ### EP8 共享专家与路由专家并行
 
