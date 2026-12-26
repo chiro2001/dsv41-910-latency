@@ -137,6 +137,10 @@ def fetch(worker, next_diag=False):
             out['hooks']['wo8_layers']=sys.modules['wo910'].coverage()
         if 'share8' in sys.modules:
             out['hooks']['share8']=sys.modules['share8'].coverage()
+        if 'engram_tp8' in sys.modules:
+            out['hooks']['engram_tp8']=sys.modules['engram_tp8'].coverage()
+        if 'boundary910' in sys.modules:
+            out['hooks']['boundary910']=sys.modules['boundary910'].coverage()
         if os.getenv('LX_AUX')=='1':
             out['hooks']['aux']=dict(
                 lookups=sorted(sys.modules['meta910']._lookups),

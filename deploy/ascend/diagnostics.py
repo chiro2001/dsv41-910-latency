@@ -10,6 +10,18 @@ def greedy_lengths(lengths):
     return list(dict.fromkeys([128, *lengths]))
 
 
+def first_difference(left, right):
+    """1-based token index when both runs recorded the same greedy probe."""
+    if (left['prompt_sha256']!=right['prompt_sha256'] or left['output_sha256']==right['output_sha256']
+            or any(left[k]!=right[k] for k in ('tokens','seed','temperature'))):
+        return None
+    a,b=[row.get('prefix_sha256',[]) for row in (left,right)]
+    if not (len(a)==len(b)==left['tokens']==64 and
+            a[-1]==left['output_sha256'] and b[-1]==right['output_sha256']):
+        return None
+    return next((i for i,(x,y) in enumerate(zip(a,b),1) if x!=y),None)
+
+
 def _spans(item, draft):
     rows = item['rows']
     events = defaultdict(dict)
@@ -71,6 +83,7 @@ def assess(data, warm, plan, prompts, check_trace):
             'Missing or reordered greedy rechecks')
     outputs = {}
     changed = []
+    divergence = {}
     for n in lengths:
         pair = [r for r in greedy if r['prompt']==n]
         if n == 128:
@@ -82,6 +95,9 @@ def assess(data, warm, plan, prompts, check_trace):
                     f'Wrong greedy diagnostic input at L={n}')
         if len({r['output_sha256'] for r in pair}) != 1:
             changed.append(n)
+            positions=[first_difference(pair[0],x) for x in pair[1:]]
+            if any(positions):
+                divergence[n]=min(x for x in positions if x)
         outputs[n] = pair[0]['output_sha256']
     require([r['prompt'] for r in data['timed']] == plan['lengths'], 'Missing diagnostic timing')
     timings = {}
@@ -92,4 +108,4 @@ def assess(data, warm, plan, prompts, check_trace):
                 f'Unexpected timed diagnostic input at L={n}')
         check_trace(record)
         timings[n] = stages(record['details'],plan['draft'])
-    return outputs, dict(unstable_lengths=changed, event_times=timings)
+    return outputs, dict(unstable_lengths=changed, first_unstable_token=divergence, event_times=timings)

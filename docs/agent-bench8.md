@@ -2,6 +2,8 @@
 
 本指南给持有模型和设备权限的内网 Agent。目标是在**单机八个逻辑设备**上测 DeepSeek V4.1 Flash 的真实解码速度，分别报告平均 step、P95、实际输出 TPS、接受长度和固定 4.661 的折算 TPS。入口为仓库根目录下的 [bench8.sh](../bench8.sh)。
 
+已经跑过原生和 `fast-qb` 的循环验证，下一轮建议从[增量验证](#增量验证)开始。对比两次启动的贪心输出可用[跨轮检查](#跨轮排查贪心漂移)，无需重跑旧镜像。
+
 ## 逐算子计时和反馈
 
 完成下方设备、模型与镜像检查后，可直接运行以下两组命令。需要已设置 `MODEL_DIR` 和 `DEVICES`。A3 使用 `--soc a3`，A2 使用 `--soc a2`。每次选择新的输出目录。离线使用本地已预载的 0.35 openEuler 基础镜像。
@@ -188,6 +190,35 @@ OUT="$PWD/runs/stream-ep-$(date +%Y%m%d-%H%M%S)"
 - 新组的 `done.json` 必须同时有 `nz8=true` 和 `nz5=true`。除主干检查外，在 8 个 rank 核对 `inspection.json` 的 `nz5.validated=3`。在每次请求的 `details[].hooks.nz5` 中核对 `validated=3`、`t5=3`，`widths` 与主干一致。草稿图开启时还需 `captured=3`。缺层时保留日志，不将回退结果报告为加速。
 - 对照 `comparisons.nz-draft_vs_nz` 或 `comparisons.fast-qb-wo-nz-draft_vs_fast-qb-wo-nz` 隔离草稿的变化，并与同轮 `native` 核对贪心摘要。只有组名带 `aux` 时启用分档图。
 
+### 增量验证
+
+已跑过基础组时，先用一轮较小的清单确认方向。以下命令使用前文的 `MODEL_DIR` 和本地 0.35 openEuler 基础镜像。A3 把 `--soc a2` 改为 `--soc a3`。保留原先测试用的显存比例和种子。
+
+```bash
+OUT="runs/fused-ep8-$(date +%Y%m%d-%H%M%S)"
+./bench8.sh --soc a2 --version 0.35 --offline --output "$OUT" \
+  --profiles native-ep,fast-qb-ep,fast-qb-wo-fused-ep,fast-qb-wo-fused-wkv-ep \
+  --diagnose --operators --lengths 128,2048 --tokens 512 --repeat 3 --seed 77
+./bench8.sh audit --output "$OUT"
+cat "$OUT/summary.operators.md"
+```
+
+纯 TP8 更换输出目录，组名改为 `native,fast-qb,fast-qb-wo-fused,fast-qb-wo-fused-wkv`。两种布局分别保留本轮原生组。
+
+| 组名 | 继承的配置 | 本组增加的计算 |
+|---|---|---|
+| `fast-qb-wo-fused-ep` | `fast-qb-wo-stream-aux-w8-ep` | 两个 mHC 融合投影 |
+| `fast-qb-wo-fused-wkv-ep` | `fast-qb-wo-fused-ep` | 两层 Engram WKV 按输出列分给八个 TP rank |
+| `fast-qb-wo-fused` | `fast-qb-wo-nz-draft-aux-w8` | 两个 mHC 融合投影 |
+| `fast-qb-wo-fused-wkv` | `fast-qb-wo-fused` | 两层 Engram WKV 按输出列分给八个 TP rank |
+| `fast-qb-wo-stream-aux-w8-wkv-ep` | `fast-qb-wo-stream-aux-w8-ep` | 仅加 Engram 分列，便于隔离 mHC 收益 |
+| `fast-qb-wo-nz-draft-aux-w8-wkv` | `fast-qb-wo-nz-draft-aux-w8` | 仅加 Engram 分列，便于隔离 mHC 收益 |
+
+1. 新建镜像。融合组要求 `io.dsv41.boundary=1`。分列组要求 `io.dsv41.wkv=1`。从 W8 组起算，A3 裁剪测得附加常驻约 0.489 GiB 和 0.085 GiB/rank。真实权重和编译缓存的峰值以本机检查为准。
+2. 融合组启动时使用加载后的权重验证 mHC 五项输出、量化和投影。请求中 8 个 rank 的 `hooks.boundary910` 下，`qa` 的 `ready/captured` 应为 39/39，`gate` 为 43/43。查看 `mhc_qakv_kernel_ms` 和 `mhc_gate_kernel_ms`。区间表把融合投影计入 mHC。请把 mHC、QKV、routing 三项合看，避免重复累计。
+3. 分列组自动探测 BF16 累加顺序，不能直接指定 A3 的 3712 列。在 8 个 rank 查看 `hooks.engram_tp8` 的 `widths` 一致，`ready/active/captured/live_checks` 均为 2。任一层逐值核对或真实 AllGather 失败时，保留失败日志，先比较前面已完成的组。
+4. 记录各组 mean、P95、真实接受长度、归一化 TPS 和精度。若贪心不一致，仍保留观测值与算子表。对原生组也检查重复稳定性，避免根据一次哈希变化判定某个提交引入数值错误。
+
 ### 同轮比较共享专家
 
 路由专家和共享专家采用不同的权重格式。名称带 `w8` 的两组只改共享专家 W8A8，路由专家仍为 W4A8，其他参数继承同布局的 aux 组。若此前已经完成分项测量，本轮按以下两组清单分别运行即可。沿用本文开头的镜像、计时与诊断选项。
@@ -251,6 +282,14 @@ EP8 对照把组别换为 `native-ep,fast-ep,fast-qb-ep`。两种并行策略分
 | `e2e_tps` | 总输出 token 数除以 `LLM.generate` 总耗时，包含预填充 |
 | `mean_tokens_per_step` | 1 + 实际接受的草稿 token 总数 / 草稿轮数 |
 | `normalized_tps` | 4661 / 平均 step 毫秒。只用于统一 4.661 接受长度下的换算 |
+
+### 跨轮排查贪心漂移
+
+在仓库根目录运行 `python3 deploy/ascend/canary.py --profile native-ep "$ROUND0" "$ROUND1" "$OUT"`，参数是各轮包含 plan.json 的目录。该脚本只读本地 JSON，兼容旧轮次。只在设备系列、模型元数据、输入和 seed 一致时比较。返回的类别编号只在该次调用内有效。
+
+- `warm_and_rechecks` 依次表示首次 128→64 和同实例两次重复。仅有一个样本时 `stable` 为空。同实例不一致时，先重新测原生组，保留差异。
+- 新镜像在贪心请求结束后保存 64 个输出前缀摘要。数字从 1 起。跨轮首处分歧看 `first_difference_from_run_1`，组间看 `comparisons.*.first_different_token`，同实例看 `diagnostics.*.first_unstable_token`。旧镜像没有前缀记录时无法反推分歧位置。
+- 对外只反馈位置和类别号。前缀摘要保留在受控环境，不能用于判定语义正确性。当前报告还会检查对应的原生组。两个候选相互一致但同时偏离原生时，不报已验证加速。
 
 ### 可选的重复贪心校验与主干、草稿分段计时
 

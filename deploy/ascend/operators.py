@@ -106,7 +106,10 @@ def summarize(path):
             table = kernel_table(mapped)
         except (AssertionError, IndexError, KeyError, StopIteration, ValueError):
             return data
-        data.update(stage_map='T6K5-native-v1' if native else 'T6K5-QB-v1', positions_us=table['scope_us'],
+        layout='T6K5-native-v1' if native else 'T6K5-QB-v1'
+        if 'lx_roll' in seq or 'lxr_ffn_gate' in seq:
+            layout='T6K5-boundary-v1'
+        data.update(stage_map=layout, positions_us=table['scope_us'],
                     stage_records=table['scope_count'], by_stage=table['kernels'],
                     stage_cycle_ms={k:mean(d['us'][k] for d in mapped)/1000 for k in mapped[0]['us']})
     return data
@@ -174,13 +177,13 @@ def feedback(root, plan, profiles):
                   'profiled_cycle_ms':item['device_cycle_ms']}
             if item['fixed_order']:
                 cols['position_medians_ms']=item['sum_position_medians_ms']
-            if item['stage_map'] in ('T6K5-QB-v1','T6K5-native-v1'):
+            if item['stage_map'] in ('T6K5-QB-v1','T6K5-native-v1','T6K5-boundary-v1'):
                 for k in ('track','mix','other'):
                     cols[k+'_position_ms']=item['positions_us'][k]/1000
                 for k in ('mhc','qkv','index_kv','smla','wo','att_reduce','routing','expert_and_shared',
                           'ffn_reduce','engram_block','target_head','target_vocab','verify','draft_input',
                           'draft_layers','draft_head','draft_vocab','draft_sample','next_step'):
-                    cols[k+'_interval_ms']=item['stage_cycle_ms'][k]
+                    cols[k+'_interval_ms']=item['stage_cycle_ms'].get(k,0.)
             grouped=defaultdict(float)
             for row in item['by_name']:
                 name=row['op']
@@ -201,6 +204,8 @@ def feedback(root, plan, profiles):
                         ('shared_down','lx_share_down'),
                         ('reduce','hcom_allReduce'),
                         ('mhc_fast','lxr_mhc910_fast'),
+                        ('mhc_qakv','^lx_roll$'),
+                        ('mhc_gate','^lxr_ffn_gate$'),
                         ('query','lx_qb8'),
                         ('smla','^SparseFlashMlaVllm$'),
                         ('plans','Metadata|plan_lookup'),

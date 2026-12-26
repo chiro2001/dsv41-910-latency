@@ -36,6 +36,7 @@ def pack(a):
     return True
 
 
+_boundary_qa=None
 _lx_seen=set()
 _qb_seen=set()
 _qb_captured=set()
@@ -99,19 +100,21 @@ def install():
         _lx_seen.add(hidden_states.shape[0])
         main=torch.npu.current_stream()
         stream=a.dsv4_dsa_overlap_stream()
-        prepared=getattr(hidden_states,'_lx_mhc_quant',None)
-        x,s=n.npu_dynamic_quant(hidden_states) if prepared is None else prepared
-        qkey=(hidden_states.shape[0],prepared is not None,torch.npu.is_current_stream_capturing())
-        if qkey not in quant_seen:
-            quant_seen.add(qkey)
-            print('LX_QKV mhc quant (tokens, prepared, capture)',qkey,flush=True)
-        if prepared is not None:
-            assert x.shape==hidden_states.shape and s.numel()==x.shape[0] and x.dtype==torch.int8 and s.dtype==torch.float32
-        if hasattr(attn,'_lx_qa'):
-            tile,w=attn._lx_qa
-            ab=tile.launch(x,w,pair[1],s)
-        else:
-            ab=n.npu_quant_matmul(x,*pair,pertoken_scale=s,output_dtype=hidden_states.dtype)
+        ab=_boundary_qa(attn,hidden_states,'qa') if _boundary_qa is not None else None
+        if ab is None:
+            prepared=getattr(hidden_states,'_lx_mhc_quant',None)
+            x,s=n.npu_dynamic_quant(hidden_states) if prepared is None else prepared
+            qkey=(hidden_states.shape[0],prepared is not None,torch.npu.is_current_stream_capturing())
+            if qkey not in quant_seen:
+                quant_seen.add(qkey)
+                print('LX_QKV mhc quant (tokens, prepared, capture)',qkey,flush=True)
+            if prepared is not None:
+                assert x.shape==hidden_states.shape and s.numel()==x.shape[0] and x.dtype==torch.int8 and s.dtype==torch.float32
+            if hasattr(attn,'_lx_qa'):
+                tile,w=attn._lx_qa
+                ab=tile.launch(x,w,pair[1],s)
+            else:
+                ab=n.npu_quant_matmul(x,*pair,pertoken_scale=s,output_dtype=hidden_states.dtype)
         qa,kv=ab.split((1280,512),-1)
         idx=self.role.is_index_source
         packed_idx=idx and attn.indexer.fused_prologue_qw is not None

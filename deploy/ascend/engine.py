@@ -12,7 +12,8 @@ import sys
 from time import perf_counter
 
 from board import classify
-from report import AUX_PROFILES, W8_PROFILES, PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, check_inspection, measure, save
+from report import (AUX_PROFILES, W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PROFILES,
+                    NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, check_inspection, measure, save)
 from weights import require, validate
 
 ROOT = Path('/results')
@@ -120,10 +121,14 @@ def generate(llm, sampling, ids, n, temperature, seed):
         origin = data['rows'][0]['ns']
         for row in data['rows']:
             row['ns'] -= origin
-    return dict(prompt=len(ids), prompt_sha256=digest(ids), tokens=n, output_sha256=digest(output),
-                temperature=temperature, seed=seed, counters=delta, elapsed_s=elapsed, details=details,
-                ttft_ms=metrics.first_token_latency * 1000,
-                decode_s=metrics.last_token_ts - metrics.first_token_ts)
+    req=dict(prompt=len(ids), prompt_sha256=digest(ids), tokens=n, output_sha256=digest(output),
+             temperature=temperature, seed=seed, counters=delta, elapsed_s=elapsed, details=details,
+             ttft_ms=metrics.first_token_latency * 1000,
+             decode_s=metrics.last_token_ts - metrics.first_token_ts)
+    if temperature==0. and n==64:
+        # Only for the fixed public canary. Compute after generation and RPC.
+        req['prefix_sha256']=[digest(output[:i]) for i in range(1,n+1)]
+    return req
 
 
 def diagnose(llm, sampling, tokenizer, a):
@@ -135,7 +140,8 @@ def diagnose(llm, sampling, tokenizer, a):
         ids = prompt(tokenizer,n)
         for _ in range(2):
             req = generate(llm, sampling, ids, 64, 0., a.seed)
-            greedy.append({k:req[k] for k in ('prompt','prompt_sha256','tokens','output_sha256','temperature','seed')})
+            greedy.append({k:req[k] for k in ('prompt','prompt_sha256','tokens','output_sha256',
+                                              'temperature','seed','prefix_sha256')})
     for n in lengths:
         ids = prompt(tokenizer,n)
         llm.collective_rpc('lx_fetch', args=('events',))
@@ -165,6 +171,12 @@ def configure_profile(a, prefix=''):
     if a.profile in W8_PROFILES:
         os.environ['LX_PATCH'] += ',share8'
         os.environ['LX_SHARE_MODE'] = '1,1'
+    if a.profile in WKV_PROFILES:
+        os.environ['LX_PATCH'] += ',engram_tp8'
+        os.environ['LX_WKV_NZ'] = '0'
+    if a.profile in BOUNDARY_PROFILES:
+        os.environ['LX_PATCH'] += ',boundary910'
+        os.environ['LX_BOUNDARY'] = 'both'
 
 
 def run(a):
@@ -208,7 +220,8 @@ def run(a):
     return dict(options=options, diagnose=a.diagnose, operators=a.operators, w2_k=a.w2_k, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''),
                 qb_mode=int(os.environ.get('LX_QB_ROPE', -1)), wo8=os.getenv('LX_WO8') == '1',
                 stream_ep=os.getenv('LX_STREAM_EP') == '1', aux=os.getenv('LX_AUX') == '1',
-                share8=os.getenv('LX_SHARE_MODE'),
+                share8=os.getenv('LX_SHARE_MODE'), wkv='nd' if os.getenv('LX_WKV_NZ')=='0' else None,
+                boundary=os.getenv('LX_BOUNDARY'),
                 nz8=os.getenv('LX_NZ8') == '1', nz5=os.getenv('LX_NZ5') == '1')
 
 

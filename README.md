@@ -8,8 +8,8 @@
 
 | 实验范围 | 度量结果 | 如何解读 |
 |---|---:|---|
-| [A3 双 DIE，TP8 尺寸引擎](docs/shard-engine.md)，128 输入，512 输出 | **31.298 → 18.101 → 16.772 → 16.037 ms/step** | 纯 TP8 两个分片，先换投影、mHC 与 NZ 专家，再换元数据、哈希、采样，最后加短前缀分档图 |
-| [A3 双 DIE，EP8 尺寸引擎](docs/shard-engine.md)，同负载 | **27.686 → 23.558 → 18.816 → 18.097 → 16.092 ms/step** | 原生、fast-qb、再换 EP8 专家、再换 Wo、最后加辅助优化与分档图。其余六个 rank 不参与 |
+| [A3 双 DIE，TP8 尺寸引擎](docs/shard-engine.md)，128 输入，512 输出 | **31.298 → 18.101 → 16.037 → 14.375 ms/step** | 纯 TP8 两个分片，逐步启用 NZ 专家、辅助算子与分档图。最后一组加共享 W8、Engram 分列和 mHC 投影融合 |
+| [A3 双 DIE，EP8 尺寸引擎](docs/shard-engine.md)，同负载 | **27.686 → 23.558 → 18.816 → 16.092 → 14.360 ms/step** | 原生、fast-qb、EP8 专家、Wo 与辅助优化、共享 W8 与两类投影优化。其余六个 rank 不参与 |
 | [A3 TP2 引擎](docs/engine.md)，128 输入，1280 输出 | **40.103 → 26.568 ms/step** | 同配置减少 33.75%，实测 decode 116.33 → 175.47 token/s。采用 dummy 权重与合成接受判定 |
 | [EP8 最忙分组回放](docs/ep8-worker.md)，43 层单分片 | **17.066 → 13.389 ms** | 同轮只替换主干和草稿路由专家，192 对均更快。无真实通信，已提供 AllGather 下的八路测试组 |
 | [ModelSlim NZ 草稿](docs/tp8-nz-draft.md)，43 层 TP8 单分片 | **10.941 → 10.563 ms** | 只替换草稿路由专家。用短前缀注意力及主干共享加法融合后为 8.869 ms |
@@ -47,7 +47,7 @@ MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1214-w4a8-Ascend ./bench8.sh
 | 1 | `native-ep,fast-qb-ep,fast-qb-stream-ep,fast-qb-wo-stream-ep,fast-qb-wo-stream-aux-ep,fast-qb-wo-stream-aux-w8-ep` | 先替换主干和草稿路由专家，再替换 Wo_A、Wo_B，再测辅助算子、分档图和共享专家投影。确认 AllGather、每个 rank 的归属与 40+3 层覆盖 |
 | 2 | `native,fast-qb,fast-qb-wo,fast-qb-wo-nz,fast-qb-wo-nz-draft,fast-qb-wo-nz-draft-aux,fast-qb-wo-nz-draft-aux-w8` | 依次确认 Wo、主干 NZ 专家、草稿 NZ 专家、辅助算子、分档图和共享专家投影的增量收益，记录 W2 实际 K |
 
-每组只测一次，已完成拆分对照时优先同轮原生组、aux 组和 aux 加 W8 组。W8 只改共享专家的两次投影，路由专家保持 W4A8。核对[自研共享专家结果](docs/shard-engine.md#共享专家的两次-w8a8-投影)。
+已完成基础对照时，可直接运行[八卡增量验证](docs/agent-bench8.md#增量验证)。先测 `native-ep,fast-qb-ep,fast-qb-wo-fused-ep,fast-qb-wo-fused-wkv-ep`。纯 TP8 对应 `native,fast-qb,fast-qb-wo-fused,fast-qb-wo-fused-wkv`。保留 `--diagnose --operators`。W8 只改共享专家的两次投影，路由专家保持 W4A8。核对[共享投影、Engram 和 mHC 的分项结果](docs/shard-engine.md#共享专家的两次-w8a8-投影)。
 
 使用 `--diagnose --operators` 在正式计时后额外采集设备事件和 rank 0 的算子时间，见[测试命令与反馈字段](docs/agent-bench8.md#逐算子计时和反馈)。贪心结果不一致的组单列，同轮其他组可用 `report --profiles` 独立复核。以平均 step、P95 和真实接受长度分别判断速度和稳定性。
 

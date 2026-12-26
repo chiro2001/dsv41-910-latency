@@ -20,6 +20,25 @@ import weights
 
 
 class HostTests(unittest.TestCase):
+    def test_wkv_planner(self):
+        with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[2] / 'runner'), *sys.path]):
+            from wkv_layout import layout, stripe_shape
+        reference = [i//80 for i in range(1600)]
+        self.assertIsNone(layout(reference,[0]*200))
+        local = [i//11 for i in range(220)]+[0]*12
+        pack,restore = layout(reference,local)
+        self.assertEqual(stripe_shape(restore,232),(20,176,160))
+        self.assertEqual([pack[p//232][p%232] for p in restore],list(range(1600)))
+        self.assertEqual([local[p%232] for p in restore],reference)
+        self.assertEqual(stripe_shape(list(range(1600)),200),(1,3200,3200))
+        # An irregular order can still be losslessly restored by index_select.
+        ref=[3,0,1,2,2,3,1,3,2]*5
+        plan,rev=layout(ref,[2,3,1,0,3,2,1])
+        self.assertEqual([plan[p//7][p%7] for p in rev],list(range(len(ref))))
+        self.assertIsNone(stripe_shape(rev,7))
+        restore[-1],restore[-2]=restore[-2],restore[-1]
+        self.assertIsNone(stripe_shape(restore,232))
+
     def test_event_mode_rpc(self):
         with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[2] / 'runner'), *sys.path]):
             import trace910
@@ -193,6 +212,11 @@ def trace(rank, fast, count, graph):
         hooks['nz5'] = dict(validated=3, t5=3, captured=3 if graph else 0, widths=hooks['nz8']['widths'])
     if os.getenv('LX_SHARE_MODE')=='1,1':
         hooks['share8']=dict(ready=43,active=43,captured=43)
+    if os.getenv('LX_WKV_NZ')=='0':
+        hooks['engram_tp8']=dict(ready=2,active=2,captured=2,widths=[3712],live_checks=2)
+    if os.getenv('LX_BOUNDARY')=='both':
+        hooks['mhc']=[]
+        hooks['boundary910']=dict(qa=dict(ready=39,captured=39),gate=dict(ready=43,captured=43))
     hooks['stream_ep'] = stream_stats(rank, graph)
     if os.getenv('LX_AUX')=='1':
         hooks['aux']=dict(lookups=['qli6','qsli6','smla5','smla6'],ngram=True,
@@ -268,12 +292,12 @@ class FakeLLM:
 
 
 class FlowTests(unittest.TestCase):
-    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1', stream_label='1', diagnose_label='1', operators_label='1', aux_label='1', share_label='1'):
+    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1', stream_label='1', diagnose_label='1', operators_label='1', aux_label='1', share_label='1', wkv_label='1', boundary_label='1'):
         def docker_read(cmd):
             if 'info' in cmd:
                 return '{"ascend":{}}'
             self.assertIn('inspect', cmd)
-            labels = {'io.dsv41.share8': share_label, 'io.dsv41.aux': aux_label, 'io.dsv41.operators': operators_label, 'io.dsv41.diagnose': diagnose_label, 'io.dsv41.stream-ep': stream_label, 'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
+            labels = {'io.dsv41.boundary':boundary_label,'io.dsv41.wkv': wkv_label, 'io.dsv41.share8': share_label, 'io.dsv41.aux': aux_label, 'io.dsv41.operators': operators_label, 'io.dsv41.diagnose': diagnose_label, 'io.dsv41.stream-ep': stream_label, 'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
                       'org.opencontainers.image.revision': 'test'}
             return json.dumps([dict(Id='sha256:test', Config=dict(Labels=labels))])
 
@@ -315,6 +339,7 @@ class FlowTests(unittest.TestCase):
         self.assertIn('NZ8='+str(int(nz)), build)
         self.assertIn('NZ5='+str(int(any(p in report.NZ_DRAFT for p in selected))), build)
         self.assertIn('SHARE8='+str(int(any(p in report.W8_PROFILES for p in selected))),build)
+        self.assertIn('BOUNDARY='+str(int(any(p in report.BOUNDARY_PROFILES for p in selected))),build)
         stream_ep = any(p in report.STREAM_PROFILES for p in selected)
         self.assertIn('STREAM_EP='+str(int(stream_ep)), build)
         if nz or stream_ep:
@@ -431,6 +456,26 @@ class FlowTests(unittest.TestCase):
             report.report(self.root,audit=True)
         out=json.loads((self.root/'audit.json').read_text())
         self.assertEqual(out['diagnostics']['fast-qb-ep']['unstable_lengths'],[256])
+
+    def test_position(self):
+        import canary
+        self.launch('--profiles','native-ep,fast-qb-ep','--diagnose')
+        path = self.root/'fast-qb-ep'/'canary.json'
+        warm=json.loads(path.read_text())
+        self.assertEqual(warm['prefix_sha256'][-1],warm['output_sha256'])
+        sample=canary.compare([self.root,self.root],'native-ep')
+        self.assertTrue(sample[0]['stable'])
+        self.assertEqual(sample[1]['warm_and_rechecks'],[1,1,1])
+        warm['prefix_sha256'][13:]=['x']*51
+        warm['output_sha256']='x'
+        report.save(path,warm)
+        with self.assertRaisesRegex(ValueError,'mismatch|unstable'), redirect_stdout(io.StringIO()):
+            report.report(self.root,audit=True)
+        audit=json.loads((self.root/'audit.json').read_text())
+        self.assertEqual(audit['comparisons']['fast-qb-ep']['first_different_token'],14)
+        self.assertEqual(audit['diagnostics']['fast-qb-ep']['first_unstable_token'],{'128':14})
+        self.assertNotIn('prefix_sha256',json.dumps(audit))
+        self.assertFalse(canary.compare([self.root],'fast-qb-ep')[0]['stable'])
 
     def test_diagnose_eager_and_bad_event(self):
         self.launch('--profiles','native,fast','--diagnose','--draft','eager')
@@ -631,8 +676,57 @@ class FlowTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             files=host.context(Path(tmp),share8=True)
             for name in ('runner/share8.py','qkv/share8_binding.cpp','qkv/build_share8.sh',
-                         'probes/w4a8/sharegen.py','probes/w4a8/sharebuild.sh','qkv/qb8.asc'):
+                         'probes/w4a8/sharegen.py','probes/w4a8/sharebuild.sh','qkv/qb8.asc',
+                         'runner/wkv_layout.py','runner/engram_tp8.py'):
                 self.assertIn(name,files)
+
+    def test_wkv(self):
+        self.launch('--profiles',','.join(['native',report.W8_TP,report.WKV_TP,
+                                           'native-ep',report.W8_EP,report.WKV_EP]),w2_k=320)
+        result=json.loads((self.root/'summary.json').read_text())
+        for base,profile in [(report.W8_TP,report.WKV_TP),(report.W8_EP,report.WKV_EP)]:
+            for key in (profile,profile+'_vs_'+base):
+                self.assertTrue(result['comparisons'][key]['greedy_match'])
+            done=json.loads((self.root/profile/'done.json').read_text())
+            self.assertTrue(done['patches'].endswith(',share8,engram_tp8'))
+            self.assertEqual(done['wkv'],'nd')
+            req=json.loads((self.root/profile/'requests.jsonl').read_text().splitlines()[0])
+            with self.assertRaisesRegex(ValueError,'Unexpected Engram'):
+                report.measure(req,base,'graph')
+            for k,v in [('ready',1),('active',1),('captured',1),('live_checks',0),
+                        ('widths',[]),('widths',[3712,4096]),('widths',[3201]),('widths',[4096])]:
+                bad=deepcopy(req)
+                bad['details'][2]['hooks']['engram_tp8'][k]=v
+                with self.assertRaisesRegex(ValueError,'Engram'):
+                    report.measure(bad,profile,'graph')
+
+    def test_wkv_image(self):
+        with self.assertRaisesRegex(ValueError,'WKV profile'):
+            self.launch('--profiles',report.WKV_EP,wkv_label='0')
+
+    def test_boundary_config(self):
+        self.launch('--profiles',','.join(['native','native-ep',*report.BOUNDARY_PROFILES]),w2_k=320)
+        result=json.loads((self.root/'summary.json').read_text())
+        for name in report.BOUNDARY_PROFILES:
+            self.assertTrue(result['comparisons'][name]['greedy_match'])
+            done=json.loads((self.root/name/'done.json').read_text())
+            self.assertEqual(done['patches'].endswith(',engram_tp8,boundary910'),name in report.WKV_PROFILES)
+            self.assertEqual(done['boundary'],'both')
+            req=json.loads((self.root/name/'requests.jsonl').read_text().splitlines()[0])
+            for field in ('qa','gate'):
+                bad=deepcopy(req)
+                bad['details'][5]['hooks']['boundary910'][field]['captured']-=1
+                with self.assertRaisesRegex(ValueError,'Incomplete mHC'):
+                    report.measure(bad,name,'graph')
+        with TemporaryDirectory() as tmp:
+            files=host.context(Path(tmp),share8=True,boundary=True)
+            for name in ('runner/boundary910.py','qkv/boundary_binding.cpp','qkv/build_boundary.sh',
+                         'mhc/quant/quant.h','probes/w4a8/mix.asc','probes/w4a8/gate.asc'):
+                self.assertIn(name,files)
+
+    def test_boundary_image(self):
+        with self.assertRaisesRegex(ValueError,'fused profile'):
+            self.launch('--profiles',report.FUSED_TP,boundary_label='0')
 
     def test_stream_ep(self):
         self.launch('--profiles','native-ep,fast-qb-ep,'+','.join(report.STREAM_PROFILES))

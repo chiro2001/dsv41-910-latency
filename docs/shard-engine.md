@@ -43,6 +43,42 @@
 
 每种布局先用原 aux 配置加 `--share 1,1`，再用对应的 W8 命名配置复测。四次均在两个 rank 上捕获 43 层，每轮设备时间线各有 43 次上投影和 43 次下投影，分别与本布局原生组 7/7 个输出摘要一致。主干专家区间为 L128 的独立 64 token 设备采样。实际增益仍需真实八卡复核。
 
+## Engram 分列与 mHC 投影融合
+
+这里从同布局 W8 命名组继续。两个物理分片，正式请求均为 512 输出。区间列来自单独的 64 输出设备采样，累计两个 Engram 边界。所有行均与同布局原生组匹配 7 个 dummy 输出摘要。
+
+| 路径 | L128 mean / P95 ms | L2048 mean / P95 ms | 折算 token/s | L128 Engram 区间 ms |
+|---|---:|---:|---:|---:|
+| EP8 W8 | 15.663 / 17.061 | 16.737 / 18.057 | 297.6 / 278.5 | 0.605 |
+| [再加 WKV 分列](../probes/engine8/epwkv2.jsonl) | 15.266 / 16.483 | 16.285 / 17.601 | 305.3 / 286.2 | [0.227](../probes/engine8/epwkv2kernels.csv) |
+| [再加两种 mHC 融合](../probes/engine8/epb2.jsonl) | **14.360 / 15.725** | **15.428 / 16.713** | 324.6 / 302.1 | [0.222](../probes/engine8/epb2kernels.csv) |
+| 纯 TP8 W8 | 15.657 / 16.283 | 16.602 / 16.785 | 297.7 / 280.8 | 0.604 |
+| [再加 WKV 分列](../probes/engine8/tpwkv2.jsonl) | 15.193 / 15.799 | 16.220 / 16.407 | 306.8 / 287.4 | [0.233](../probes/engine8/tpwkv2kernels.csv) |
+| [再加两种 mHC 融合](../probes/engine8/tpb2.jsonl) | **14.375 / 14.972** | **15.305 / 15.487** | 324.2 / 304.6 | [0.233](../probes/engine8/tpb2kernels.csv) |
+
+[Engram WKV](../runner/engram_tp8.py) 保留原始 K=6144，把 25,600 个 BF16 输出通道按 16 列分块。直接按连续 3,200 列切分会改变部分点积的舍入结果。新方案在启动时通过 96 个位置的抵消测试估计各列使用的 K 累加顺序，按[测得的顺序分配输出列](../runner/wkv_layout.py)。这台 A3 上选择了 3,712 列。每个 rank 的前 20 段各有 176 列，其中有效列 160。AllGather 后在一次转置中去除填充，原始通道顺序保持不变。预填充大尺寸仍走原投影。
+
+每个分片用实际加载的权重和三组输入，在本地重算八份、重排并逐值对照原始输出。裁剪运行时只有两个真实参与方，缺失的六份列会重复填充。真实八卡脚本还会核对各 rank 的映射一致，并重复验证两层实际通信后的结果。抽样比对只覆盖测试输入。八卡需独立测试通信代价和真实生成一致性。
+
+[新接入的 mHC 路径](../runner/boundary910.py) 通过 [torch_npu OpCommand](../qkv/boundary_binding.cpp) 提交两种已有的 Ascend C MIX 内核。每层在捕图前用两个幅度的输入逐值对照原 mHC 的五项输出及后续投影。每个候选相对 W8 新增约 0.085 GiB/rank 的 WKV 分列权重及约 0.489 GiB/rank 的预排布投影。
+
+- [lx_roll](../probes/w4a8/mix.asc) 复用 mHC 归一化后的 BF16 向量，量化并与提前搬入的 Q_A/KV 权重相乘。投影与 Sinkhorn 收尾交叠。跳过每个模型的首层和 Engram 的两处边界，主干 37 次、草稿 2 次。
+- [lxr_ffn_gate](../probes/w4a8/gate.asc) 用同一类重叠产生 FP32 门控分数。主干 40 次、草稿 3 次。保留原生 Top-K 和实际路由。
+- L128 每步设备记录从 1,430 变成 1,309。mHC 区间包含两个融合核的全部时间，QA、KV 和门控分数不再重复计入别的区间。两个布局的 88 次 AllReduce 仍独立执行。相邻层间还没有合并为 Yuan 的 Track F。
+
+按下文相同的设备位置中位数口径，EP8 这次为多层组 9.568 ms、两次词表头 0.413 ms、其余 2.671 ms，共 12.651 ms。纯 TP8 分别为 9.938、0.420、2.757 ms，共 13.115 ms。融合跨越了部分原本可分开的算子，按整个调用归类。EP8 的多层组内，主干路由和共享专家约 3.874 ms，已高于 [Yuan 八卡 AOT](https://github.com/linfeng-yuan/ascend-dsv41-kernels/blob/208b2fce96e35efc4bd0bccdf56547b6b6b9607a/docs/ASCENDC_AOT.md#L151-L277) 的 9 个多层组之和 2.909 ms。量化、设备和通信方式都不同。
+
+### 单 DIE 拒绝采样复测
+
+移除合成接受长度设置。保留真实的拒绝采样计算，但输入仍是裁剪模型的 dummy logits。测试时仅有一份逻辑分片，归约直接返回本地值，收集操作重复本地张量。两个输入长度的合并稳态样本为 253 和 248。预热和六个生成结果与同布局基线逐一匹配，六组请求的接受计数也相同。
+
+| EP8 单分片 | L128 mean / P95 ms | L2048 mean / P95 ms | 固定 4.661 折算 token/s | 实际每轮产出 |
+|---|---:|---:|---:|---:|
+| [原生](../probes/engine8/eprej1.jsonl) | 26.134 / 27.379 | 26.533 / 27.802 | 178.4 / 175.7 | 5.690 / 5.782 |
+| [融合与分列](../probes/engine8/epbrej1.jsonl) | 12.719 / 13.921 | 13.710 / 14.905 | 366.5 / 340.0 | 5.690 / 5.782 |
+
+[L128 的独立时间线](../probes/engine8/epbrej1kernels.csv) 有 11 个完整窗口，每步 1,210 条记录，39 次 `lx_roll`，43 次 `lxr_ffn_gate`。这组可以验证融合和采样实现共同工作。接受率受 dummy 权重影响，不能用于预测真实任务。
+
 ## 哪些计算相同
 
 - [分片逻辑](../probes/engine8/shard910.py)仅允许 `load_format=dummy`。服务配置起初使用实际 1 或 2 个进程，建组后分别设置 TP 和专家构造时的逻辑宽度，选择 AllGather 通信策略。实际进程组维持原大小。没有把同一份权重复用到 43 个层。核对每个 rank 的 86 个独立 W1/W2 数据地址、权重形状、EP 归属与图内归约次数。
@@ -106,7 +142,7 @@ source env/base.sh
 source moe/vendor.sh
 (cd conf/1214 && sha256sum -c ../../env/1214.sha256)
 python3 runner/reduce.py --source conf/1214 --output models/e384 --experts 384 --draft-experts 128
-bash deploy/ascend/inside.sh build 1 1 1 1 1
+bash deploy/ascend/inside.sh build 1 1 1 1 1 1
 DIES=0 bash probes/engine8/replay.sh --profile native-ep
 DIES=0,1 bash probes/engine8/replay.sh --profile native
 DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-stream-ep
@@ -116,6 +152,12 @@ DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-stream
 DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-nz-draft-aux
 DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-stream-aux-w8-ep
 DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-nz-draft-aux-w8
+DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-stream-aux-w8-wkv-ep
+DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-nz-draft-aux-w8-wkv
+DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-stream-aux-w8-wkv-ep --boundary both
+DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-nz-draft-aux-w8-wkv --boundary both
+DIES=0 bash probes/engine8/replay.sh --profile native-ep --reject
+DIES=0 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb-wo-fused-wkv-ep --reject
 ```
 
 CPU 复核与导出单算子 CSV 无需 NPU。

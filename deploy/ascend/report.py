@@ -10,11 +10,20 @@ AUX_TP = 'fast-qb-wo-nz-draft-aux'
 AUX_EP = 'fast-qb-wo-stream-aux-ep'
 W8_TP = 'fast-qb-wo-nz-draft-aux-w8'
 W8_EP = 'fast-qb-wo-stream-aux-w8-ep'
-W8_PROFILES = (W8_TP, W8_EP)
+WKV_TP = W8_TP + '-wkv'
+WKV_EP = 'fast-qb-wo-stream-aux-w8-wkv-ep'
+FUSED_TP = 'fast-qb-wo-fused'
+FUSED_EP = FUSED_TP + '-ep'
+FUSED_WKV_TP = FUSED_TP + '-wkv'
+FUSED_WKV_EP = FUSED_WKV_TP + '-ep'
+BOUNDARY_PROFILES = (FUSED_TP, FUSED_EP, FUSED_WKV_TP, FUSED_WKV_EP)
+WKV_PROFILES = (WKV_TP, WKV_EP, FUSED_WKV_TP, FUSED_WKV_EP)
+W8_PROFILES = (W8_TP, W8_EP, *WKV_PROFILES, FUSED_TP, FUSED_EP)
 AUX_PROFILES = (AUX_TP, AUX_EP, *W8_PROFILES)
-NZ_DRAFT = ('nz-draft', 'fast-qb-wo-nz-draft', AUX_TP, W8_TP)
+NZ_DRAFT = ('nz-draft', 'fast-qb-wo-nz-draft', AUX_TP, W8_TP, WKV_TP, FUSED_TP, FUSED_WKV_TP)
 NZ_PROFILES = ('nz', 'fast-qb-wo-nz', *NZ_DRAFT)
-STREAM_PROFILES = ('stream-ep', 'fast-qb-stream-ep', 'fast-qb-wo-stream-ep', AUX_EP, W8_EP)
+STREAM_PROFILES = ('stream-ep', 'fast-qb-stream-ep', 'fast-qb-wo-stream-ep', AUX_EP, W8_EP, WKV_EP,
+                   FUSED_EP, FUSED_WKV_EP)
 PROFILES = (*NZ_PROFILES, *STREAM_PROFILES, 'native', 'fast', 'fast-qb', 'fast-qb-wo', 'native-ep', 'fast-ep', 'fast-qb-ep', 'fast-qb-wo-ep')
 DRAFTS = 'vllm:spec_decode_num_drafts'
 PROPOSED = 'vllm:spec_decode_num_draft_tokens'
@@ -86,7 +95,29 @@ def check_inspection(inspection, profile, soc, w2_k=None):
                         f'expected {dims} int32')
 
 
-def check_hooks(item, profile, draft='graph', *, probe_shared=False):
+def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=False, probe_boundary=None):
+    if profile in BOUNDARY_PROFILES:
+        require(probe_boundary is None, 'Already using both mHC projections')
+        probe_boundary='both'
+    boundary = item['hooks'].get('boundary910')
+    if probe_boundary:
+        for key,total in [('qa',39),('gate',43)]:
+            expected=total if probe_boundary in ('both',key) else 0
+            require(boundary and boundary.get(key)==dict(ready=expected,captured=expected),
+                    f'Incomplete mHC {key} coverage on rank {item["rank"]}: {boundary}')
+    else:
+        require(boundary is None, f'Unexpected mHC boundary on rank {item["rank"]}')
+    wkv = item['hooks'].get('engram_tp8')
+    if profile in WKV_PROFILES or probe_wkv:
+        require(wkv and all(wkv.get(k)==2 for k in ('ready','active','captured'))
+                and wkv.get('live_checks')==(0 if probe_wkv else 2),
+                f'Incomplete Engram TP8 checks on rank {item["rank"]}: {wkv}')
+        widths = wkv.get('widths')
+        require(isinstance(widths,list) and len(widths)==1 and type(widths[0])==int
+                and 3200<=widths[0]<=12800 and widths[0]%128==0,
+                f'Invalid Engram shard width on rank {item["rank"]}: {widths}')
+    else:
+        require(wkv is None, f'Unexpected Engram TP8 split on rank {item["rank"]}')
     share = item['hooks'].get('share8')
     if profile in W8_PROFILES or probe_shared:
         require(share and all(share.get(k)==43 for k in ('ready','active','captured')),
@@ -138,6 +169,9 @@ def check_hooks(item, profile, draft='graph', *, probe_shared=False):
         require(all(40 <= layers.get(k, 0) <= total for k in ('a6', 'b6')),
                 f'Incomplete T6 Wo coverage on rank {item["rank"]}, layers {layers}')
     for name in ('mhc', 'qkv910', 'kv910', 'slot910'):
+        if name=='mhc' and probe_boundary=='both':
+            # Both shifted boundaries are checked above, including the T5 draft.
+            continue
         seen = item['hooks'][name]
         if profile.startswith('fast'):
             expected = (6,) if name in ('qkv910', 'mhc') else (5, 6)
@@ -165,6 +199,9 @@ def measure(record, profile, draft):
     ref = None
     for item in ranks(record['details']):
         check_hooks(item, profile, draft)
+        if profile in WKV_PROFILES:
+            require(item['hooks']['engram_tp8']['widths']==record['details'][0]['hooks'].get('engram_tp8',{}).get('widths'),
+                    f'Engram shard widths disagree on rank {item["rank"]}')
         rows = item['rows']
         shape = [(r['t'], r['k'], r['new']) for r in rows]
         if ref is None:
@@ -274,6 +311,7 @@ def report(root, requested=None, *, audit=False):
         from diagnostics import assess
         out['diagnostics'] = {}
     canaries = {}
+    warmups = {}
     outputs = {}
     prompts = {}
     profiles = plan['profiles'] if requested is None else requested
@@ -297,6 +335,10 @@ def report(root, requested=None, *, audit=False):
         require(done.get('aux', False) is (profile in AUX_PROFILES), 'Unexpected auxiliary configuration')
         require(done.get('share8') == ('1,1' if profile in W8_PROFILES else None),
                 'Unexpected shared W8A8 configuration')
+        require(done.get('wkv') == ('nd' if profile in WKV_PROFILES else None),
+                'Unexpected Engram TP8 configuration')
+        require(done.get('boundary') == ('both' if profile in BOUNDARY_PROFILES else None),
+                'Unexpected mHC projection configuration')
         require(done.get('stream_ep', False) is (profile in STREAM_PROFILES),
                 'Unexpected streaming EP8 expert configuration')
         require(done.get('diagnose', False) is diagnosed, f'{profile} diagnostic plan mismatch')
@@ -309,6 +351,7 @@ def report(root, requested=None, *, audit=False):
         require(warm['temperature'] == 0 and warm['tokens'] == 64 and warm['seed'] == plan['seed'],
                 f'{profile} missing greedy warmup')
         canaries[profile] = (warm['prompt_sha256'], warm['output_sha256'])
+        warmups[profile] = warm
         require(all(canaries[profile]), f'{profile} missing canary digest')
         records = [json.loads(line) for line in (p / 'requests.jsonl').read_text().splitlines()]
         require([(x['prompt'], x['seed']) for x in records] == expected, f'{profile} incomplete requests')
@@ -357,6 +400,12 @@ def report(root, requested=None, *, audit=False):
     pairs += [('native-ep', candidate) for candidate in STREAM_PROFILES]
     pairs += [('native', AUX_TP), ('fast-qb-wo-nz-draft', AUX_TP), ('fast-qb-wo-stream-ep', AUX_EP)]
     pairs += [('native', W8_TP), (AUX_TP, W8_TP), (AUX_EP, W8_EP)]
+    pairs += [('native', WKV_TP), (W8_TP, WKV_TP), (W8_EP, WKV_EP),
+              (AUX_TP, WKV_TP), (AUX_EP, WKV_EP)]
+    pairs += [('native', FUSED_TP), ('native', FUSED_WKV_TP)]
+    for base, w8, wkv, fused, full in [('fast-qb', W8_TP, WKV_TP, FUSED_TP, FUSED_WKV_TP),
+                                      ('fast-qb-ep', W8_EP, WKV_EP, FUSED_EP, FUSED_WKV_EP)]:
+        pairs += [(w8, fused), (wkv, full), (fused, full), (base, full), (base, fused)]
     pairs += [('fast-qb-ep', 'fast-qb-stream-ep'), ('fast-qb-wo-ep', 'fast-qb-wo-stream-ep'),
               ('fast-qb-stream-ep', 'fast-qb-wo-stream-ep'), ('stream-ep', 'fast-qb-stream-ep')]
     for native, fast in pairs:
@@ -371,6 +420,12 @@ def report(root, requested=None, *, audit=False):
             continue
         ok = canaries[native] == canaries[fast]
         comp = out['comparisons'][key] = dict(greedy_match=ok)
+        if not ok:
+            from diagnostics import first_difference
+            i=first_difference(warmups[native],warmups[fast])
+            if i:
+                comp['first_different_token']=i
+                print(f'{key} greedy outputs first differ at token {i} (1-based)')
         anchor = 'native-ep' if fast.endswith('-ep') else 'native'
         if not ok or (anchor in canaries and canaries[anchor] != canaries[fast]):
             if ok:

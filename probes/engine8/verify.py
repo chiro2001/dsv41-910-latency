@@ -7,17 +7,22 @@ from statistics import mean
 import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'deploy/ascend'))
-from report import AUX_TP, AUX_EP, W8_EP, W8_TP, W8_PROFILES, check_hooks, DRAFTS, ACCEPTED, PROPOSED
+from report import (AUX_TP, AUX_EP, W8_EP, W8_TP, WKV_EP, WKV_TP, WKV_PROFILES, FUSED_WKV_EP,
+                    check_hooks, DRAFTS, ACCEPTED, PROPOSED)
 import operators
 
 
-def read(path, physical, profile, extras=None):
+def read(path, physical, profile, extras=None, *, reject=False):
     with path.open() as f:
         rows=list(map(json.loads,f))
     config=rows.pop(0)
     assert config['kind']=='config' and config['logical']==8 and config['physical']==physical
-    assert config['profile']==profile and config['synthetic']==4.661
+    assert config['profile']==profile and config['synthetic']==(None if reject else 4.661)
     shared = path.stem in ('eps8a2','tps8a2')
+    wkv = profile in WKV_PROFILES
+    boundary = 'both' if path.stem in ('epb2','tpb2') else None
+    assert config.get('boundary')==boundary
+    assert config.get('wkv') is None
     assert config.get('share')==('1,1' if shared else None)
     assert config.get('shared_stream',False) is (path.stem=='epshared2')
     assert config['load']=='dummy' and config['engram_cpu'] and config['engram_vocab_size']==8192
@@ -35,6 +40,7 @@ def read(path, physical, profile, extras=None):
                                     w2=[e,2304 if ep else 320,640],
                                     buffers=count*2,owner=rank)
         events=shard['events']
+        assert events.get(str(('tp','gather',(6,3712),0)),0)==(6 if wkv else 0)
         for t,expected in [(6,81),(5,7)]:
             key='tp' if physical==1 else 'hccl'
             assert events[str((key,'sum',(t,5120),-1))]==(expected*3 if t==6 and dynamic else expected),events
@@ -57,7 +63,10 @@ def read(path, physical, profile, extras=None):
             if seed==77:
                 assert len(item['hooks'])==physical
                 for rank, hooks in enumerate(item['hooks']):
-                    check_hooks(dict(rank=rank,hooks=hooks),profile,probe_shared=shared)
+                    check_hooks(dict(rank=rank,hooks=hooks),profile,probe_shared=shared,probe_wkv=wkv,
+                                probe_boundary=boundary)
+                    if wkv:
+                        assert hooks['engram_tp8']['widths']==[3712]
             for values,series in zip(times,item['ms']):
                 assert len(series)==len(item['ms'][0]) and len(series)>64
                 assert all(math.isfinite(t) and 0<t<200 for t in series)
@@ -78,7 +87,7 @@ def read(path, physical, profile, extras=None):
         p95=sorted(t)[math.ceil(.95*len(t))-1]
         stats[length]=step
         print(profile,physical,length,'n',len(t),'ms',round(step,6),'p95',round(p95,6),
-              'norm',round(4661/step,2),'synthetic',round(1+accepted/drafts,4),
+              'norm',round(4661/step,2),'dummy rejection' if reject else 'synthetic',round(1+accepted/drafts,4),
               'rank means', [round(mean(series),4) for series in times],
               'events', [round(v,4) for v in parts])
     assert not rows
@@ -100,11 +109,11 @@ def main():
                                   ('epmeta2','fast-qb-wo-stream-ep',meta),('epdyn2','fast-qb-wo-stream-ep',dyn),
                                   ('epaux2',AUX_EP,dyn),('epshared2',AUX_EP,dyn),
                                   ('native2trace','native-ep',''),('eps8a2',AUX_EP,dyn),
-                                  ('epw8v2',W8_EP,dyn)]),
+                                  ('epw8v2',W8_EP,dyn),('epwkv2',WKV_EP,dyn),('epb2',WKV_EP,dyn)]),
         (2,'tpnative2','native',[('tpnz2','fast-qb-wo-nz-draft',''),
                                  ('tpmeta2','fast-qb-wo-nz-draft',meta),('tpdyn2','fast-qb-wo-nz-draft',dyn),
                                  ('tpauxnamed2',AUX_TP,dyn),('tpnative2trace','native',''),('tps8a2',AUX_TP,dyn),
-                                 ('tpw8v2',W8_TP,dyn)])]
+                                 ('tpw8v2',W8_TP,dyn),('tpwkv2',WKV_TP,dyn),('tpb2',WKV_TP,dyn)])]
     for n,ref,layout,candidates in groups:
         base,base_ms=read(a.root/(ref+'.jsonl'),n,layout,'')
         for name,profile,extra in candidates:
@@ -112,27 +121,46 @@ def main():
             assert out==base,(ref,name,'different dummy token sequence')
             print(ref,'to',name,'matched',len(out),'mean delta ms',
                   [round(ms[k]-base_ms[k],4) for k in ms])
+    for native,baseline,fast,fused in [('eprej1','native-ep','epbrej1',FUSED_WKV_EP)]:
+        def counters(name):
+            with (a.root/(name+'.jsonl')).open() as f:
+                return [x['counters'] for x in map(json.loads,f) if x['kind']=='timing']
+        ref,_=read(a.root/(native+'.jsonl'),1,baseline,'',reject=True)
+        digests,_=read(a.root/(fast+'.jsonl'),1,fused,dyn,reject=True)
+        assert digests==ref and counters(native)==counters(fast)
+        info=operators.summarize(a.root/(fast+'kernels.csv'))
+        assert info['cycles']>=6 and info['fixed_order'] and info['stage_map']=='T6K5-boundary-v1'
+        assert info['records_per_cycle']==1210 and len(info['stage_cycle_ms'])==17
+        assert abs(sum(info['stage_cycle_ms'].values())-info['device_cycle_ms'])<1e-5
+        calls={row['op']:row['calls_per_step'] for row in info['by_name']}
+        assert calls['lx_roll']==39 and calls['lxr_ffn_gate']==43 and 'Mm' not in calls
+        assert 'hcom_allReduce' not in calls
     for name in ('native2trace','tpnative2trace','qb2trace','stream2','wostream2','tpnz1','tpnz2',
                  'tpmeta2','epmeta2','epdyn2','tpdyn1','tpdyn2','epaux1','epaux2','tpauxnamed2','eps8a2','tps8a2',
-                 'epw8v2','tpw8v2'):
+                 'epw8v2','tpw8v2','epwkv2','tpwkv2','epb2','tpb2'):
         path=a.root/(name+'kernels.csv')
         profile=operators.summarize(path)
         assert profile['cycles']==14 and profile['fixed_order']
-        assert profile['stage_map']==('T6K5-native-v1' if 'native' in name else 'T6K5-QB-v1')
+        fused=name in ('epb2','tpb2')
+        assert profile['stage_map']==('T6K5-boundary-v1' if fused else
+                                      'T6K5-native-v1' if 'native' in name else 'T6K5-QB-v1')
         assert len(profile['stage_cycle_ms'])==(17 if name.endswith('1') else 19)
         assert abs(sum(profile['positions_us'].values())/1000-profile['sum_position_medians_ms'])<1e-5
         assert abs(sum(profile['stage_cycle_ms'].values())-profile['device_cycle_ms'])<1e-5
         assert profile['records_per_cycle']=={'native2trace':2466,'tpnative2trace':2337,'epaux1':1327,
                                               'qb2trace':1766,'tpnz1':1411,'tpmeta2':1507,'epmeta2':1507,
                                               'epdyn2':1424,'tpdyn2':1424,'tpdyn1':1327,'epaux2':1424,'tpauxnamed2':1424,
-                                              'eps8a2':1424,'tps8a2':1424,'epw8v2':1424,'tpw8v2':1424}.get(name,1508)
-        if 'meta' in name or 'dyn' in name or 'aux' in name or 's8a' in name or 'w8v' in name:
+                                              'eps8a2':1424,'tps8a2':1424,'epw8v2':1424,'tpw8v2':1424,
+                                              'epwkv2':1430,'tpwkv2':1430,'epb2':1309,'tpb2':1309}.get(name,1508)
+        if fused or any(part in name for part in ('meta','dyn','aux','s8a','w8v','wkv')):
             calls={row['op']:row['calls_per_step'] for row in profile['by_name']}
             assert calls['plan_lookup']==(10 if 'meta' in name else 6) and calls['bs1_ngram']==1
             assert calls.get('visible',0)==(0 if 'meta' in name else 2)
-            if 's8a' in name or 'w8v' in name:
+            if fused or 's8a' in name or 'w8v' in name or 'wkv' in name:
                 assert all(sum(v for k,v in calls.items() if 'lx_share_'+op in k)==43 for op in ('up','down'))
-                assert calls['QuantMatmulWeightNz']==44
+                assert calls['QuantMatmulWeightNz']==(5 if fused else 44)
+                if fused:
+                    assert calls['lx_roll']==39 and calls['lxr_ffn_gate']==43 and 'Mm' not in calls
             assert calls['lxr_categorical_sample_1k']==5 and calls['lxr_categorical_finalize_1k']==1
         print(name,'rank 0 device ms',round(profile['device_cycle_ms'],4),
               'position medians ms',round(profile['sum_position_medians_ms'],4))

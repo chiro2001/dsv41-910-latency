@@ -22,6 +22,7 @@ if [[ $1 == build ]]; then
         for d in mhc mhc/exact/fast qkv; do bash "$d/build.sh"; done
         bash qkv/build_wo8.sh
         if [[ ${6:-0} == 1 ]]; then bash qkv/build_share8.sh; fi
+        if [[ ${7:-0} == 1 ]]; then bash qkv/build_boundary.sh; fi
     fi
     if [[ ${3:-0} == 1 ]]; then
         bash probes/w4a8/nz8build.sh

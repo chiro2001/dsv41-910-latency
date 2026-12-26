@@ -13,7 +13,8 @@ import tempfile
 import uuid
 
 from weights import validate
-from report import PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES, W8_PROFILES
+from report import (PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES,
+                    W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES)
 from board import classify, detect
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -48,7 +49,7 @@ def devices(value):
     return ids
 
 
-def context(dst, nz8=False, stream_ep=False, share8=False):
+def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False):
     # Do not send weights, unrelated untracked files, logs or credentials to Docker.
     files=['LICENSE','env/base.sh','moe/vendor.sh','runner/trace910.py','runner/slot910.py',
            'runner/kv910.py','runner/qkv910.py','runner/wo910.py','runner/w2pad910.py',
@@ -75,8 +76,12 @@ def context(dst, nz8=False, stream_ep=False, share8=False):
         files.extend('probes/w4a8/'+x for x in
                      ('ep8gen.py','ep8build.sh','ep8end.asc','ep8_binding.cpp','nz8worker.sh'))
     if share8:
-        files.extend(['runner/share8.py','qkv/share8_binding.cpp','qkv/build_share8.sh',
+        files.extend(['runner/share8.py','runner/engram_tp8.py','runner/wkv_layout.py',
+                      'qkv/share8_binding.cpp','qkv/build_share8.sh',
                       'probes/w4a8/sharebuild.sh','probes/w4a8/sharegen.py'])
+    if boundary:
+        files.extend(['runner/boundary910.py','qkv/boundary_binding.cpp','qkv/build_boundary.sh',
+                      'mhc/quant/quant.h','probes/w4a8/mix.asc','probes/w4a8/gate.asc'])
     files=list(dict.fromkeys(files))
     for name in files:
         src=ROOT/name
@@ -95,12 +100,12 @@ def revision():
 
 def build(a,base,rev):
     with tempfile.TemporaryDirectory(prefix='dsv41-build-') as d:
-        context(Path(d), a.nz8, a.stream_ep, a.share8)
+        context(Path(d), a.nz8, a.stream_ep, a.share8, a.boundary)
         cmd=[a.docker,'build','-f',d+'/deploy/ascend/Dockerfile','-t',a.image,
              '--build-arg','BASE_IMAGE='+base,'--build-arg','SOC='+a.soc,'--build-arg','REVISION='+rev,
              '--build-arg','KERNELS='+str(int(a.build_fast)),'--build-arg','NZ8='+str(int(a.nz8)),
              '--build-arg','NZ5='+str(int(a.nz5)),'--build-arg','STREAM_EP='+str(int(a.stream_ep)),
-             '--build-arg','SHARE8='+str(int(a.share8))]
+             '--build-arg','SHARE8='+str(int(a.share8)),'--build-arg','BOUNDARY='+str(int(a.boundary))]
         if a.offline:
             subprocess.run([a.docker,'image','inspect',base],stdout=subprocess.DEVNULL,check=True)
             cmd+=['--pull=false','--network=none']
@@ -195,6 +200,8 @@ def main():
     a.stream_ep=any(k in STREAM_PROFILES for k in profiles)
     a.aux=any(k in AUX_PROFILES for k in profiles)
     a.share8=any(k in W8_PROFILES for k in profiles)
+    a.wkv=any(k in WKV_PROFILES for k in profiles)
+    a.boundary=any(k in BOUNDARY_PROFILES for k in profiles)
     if a.aux and (a.draft!='graph' or not 1026<=a.context<=16384):
         p.error('aux requires --draft graph and --context from 1026 to 16384')
     needs_fast=any(k.startswith('fast') for k in profiles)
@@ -216,6 +223,7 @@ def main():
         if a.build_fast and not suffix:suffix='-full'
         suffix+='-stream-ep'
     if a.share8:suffix+='-w8'
+    if a.boundary:suffix+='-fused'
     a.image=a.image or 'dsv41-8rank:'+a.soc+'-openeuler'+suffix
     if base==a.image or a.image.startswith('-'):p.error('choose a distinct target image')
     rev=revision()
@@ -240,6 +248,10 @@ def main():
         raise ValueError('rebuild the image to include auxiliary patches')
     if a.action!='check' and a.share8 and labels.get('io.dsv41.share8')!='1':
         raise ValueError('rebuild the image with a W8A8 shared profile')
+    if a.action!='check' and a.wkv and labels.get('io.dsv41.wkv')!='1':
+        raise ValueError('rebuild the image with a WKV profile')
+    if a.action!='check' and a.boundary and labels.get('io.dsv41.boundary')!='1':
+        raise ValueError('rebuild the image with a fused profile')
     if a.operators and labels.get('io.dsv41.operators')!='1':
         raise ValueError('rebuild this image before using --operators')
     if a.diagnose and labels.get('io.dsv41.diagnose')!='1':

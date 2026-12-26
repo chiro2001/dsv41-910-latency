@@ -39,6 +39,9 @@ def stages(dt, records):
     post=ids('HcPost')
     front=ids('lxr_qkv_norm')
     native=not front
+    roll=ids('lx_roll')
+    fused_gate=ids('lxr_ffn_gate')
+    assert len(roll) in (0,39) and len(fused_gate) in (0,43)
     assert len(att)==43 and att[0]==0
     if native:
         assert len(pre)==len(post)==86
@@ -58,9 +61,12 @@ def stages(dt, records):
         width=len(pattern)
         assert all([key(i+j) for j in range(width)]==pattern for i in q)
     else:
-        q=[i-2 for i in front]
+        # Charge the entire fused projection to mHC, never to both stages.
+        # Up to three optional Mean operations serve the auxiliary residuals.
+        q=[i if key(i-1-int(key(i-1)=='Mean'))=='lx_roll' else i-2 for i in front]
         width=4
-        assert all(key(i)=='DynamicQuantV2' and 'lx_qb8' in key(i+3) for i in q)
+        assert sum(a==b for a,b in zip(q,front))==len(roll)
+        assert all((i==j or key(i)=='DynamicQuantV2') and 'lx_qb8' in key(j+1) for i,j in zip(q,front))
     assert q[-1]+width==len(records)
     put('mhc',pre[-1],q[-1])
     put('qkv',q[-1],len(records))
@@ -68,11 +74,12 @@ def stages(dt, records):
     for i in range(40):
         a=att[i]
         if i:
-            put('qkv',q[i-1],q[i-1]+width)
-            put('index_kv',q[i-1]+width,a)
+            qend=q[i-1]+width if native else front[i-1]+2
+            put('qkv',q[i-1],qend)
+            put('index_kv',qend,a)
         assert key(a+1)=='InplacePartialRotaryMul'
         put('smla',a,a+1)
-        h=all_post[2*i] if native else next(j for j in range(a,att[i+1]) if key(j)=='lxr_mhc910_fast')
+        h=all_post[2*i] if native else next(j for j in range(a,att[i+1]) if key(j) in ('lxr_mhc910_fast','lxr_ffn_gate'))
         r=[j for j in range(a,att[i+1]) if key(j)=='hcom_allReduce']
         if r:
             assert r[0]<h<r[1]
@@ -83,8 +90,9 @@ def stages(dt, records):
             assert h+1==all_pre[2*i] and key(h+2)=='RmsNorm'
             gate=h+3
         put('mhc',h,gate)
-        assert key(gate)=='Mm' and key(gate+1).startswith('MoeGating')
-        put('routing',gate,gate+2)
+        topk=gate if key(h)=='lxr_ffn_gate' else gate+1
+        assert (topk==gate or key(gate)=='Mm') and key(topk).startswith('MoeGating')
+        put('routing',gate,topk+1)
         if i==39:
             finish=post[2]
         elif i in (0,13):
@@ -98,9 +106,9 @@ def stages(dt, records):
             put('mhc',finish,q[i])
         else:
             finish=q[i]-1-int(key(q[i]-1)=='Mean')
-            assert key(finish)=='lxr_mhc910_fast'
+            assert key(finish) in ('lxr_mhc910_fast','lx_roll')
             put('mhc',finish,q[i])
-        put('expert_and_shared',gate+2,r[1] if r else finish)
+        put('expert_and_shared',topk+1,r[1] if r else finish)
         if r:
             put('ffn_reduce',r[1],finish)
     sample,=ids('gather_draft_sampled')
