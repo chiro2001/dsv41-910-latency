@@ -47,6 +47,8 @@ paired_tp8() {
     local i j seed
     local -a modes
     local -a seeds=(831 2479) extra=()
+    local -a layout=(--s4-width 144 --w2-width 640) controls=(direct narrow192x2)
+    if [[ $tag == nr ]]; then seeds=(5278 6349); layout=(--modelslim-nz); controls=(direct); fi
     if [[ $tag == long ]]; then seeds=(3955 4409); extra=(--count 256 --chunk 32); fi
     for seed in "${seeds[@]}"; do
         modes=()
@@ -55,7 +57,7 @@ paired_tp8() {
             modes+=("${keys[indices[j]]}")
         done
         for ((i=${#indices[@]}-1;i>=0;i--)); do modes+=("${modes[i]}+b");done
-        measure "$tag" "${tag}rank$seed" --seed "$seed" "${extra[@]}" --s4-width 144 --w2-width 640 --modes direct narrow192x2 "${modes[@]}" \
+        measure "$tag" "${tag}rank$seed" --seed "$seed" "${extra[@]}" "${layout[@]}" --modes "${controls[@]}" "${modes[@]}" \
             --check-outputs "${keys[@]}" --profile "$out/${tag}trace$seed"
         python3 extract_timeline.py "$out/${tag}trace$seed" | tr -d '\r' > "$out/${tag}kernels$seed.csv"
     done
@@ -137,7 +139,7 @@ case "${1:-confirm}" in
         python3 extract_timeline.py "$out/slimtrace" | tr -d '\r' > "$out/slimkernels.csv"
         python3 verify_projection.py "$out" converted
         ;;
-    sh|sx|win|long)
+    sh|sx|win|long|nz)
         build_tp8
         bash compbuild.sh
         bash shortbuild.sh
@@ -149,6 +151,19 @@ case "${1:-confirm}" in
         python3 cporder.py > "$out/cporder.log" 2>&1
         python3 wborder.py > "$out/wborder.log" 2>&1
         b=s4_13x2+flat0x0+early+qb9+gs0+res12+td16+cmp4+sa2+end20+cp9+wb5
+        if [[ $1 == nz ]]; then
+            tag=nr
+            bash windowbuild.sh
+            bash nz8build.sh
+            bash nz8worker.sh
+            local_att=qb9+wb5+cmp4+sa2+cp9+win2
+            gate_nz=nz2+early+gs0+dg4+$local_att
+            keys=(nz0 nz1 nz0+qb9+wb5 nz1+qb9+wb5 "nz1+$local_att" "$gate_nz" "$gate_nz+sh11x-1")
+            indices=(6 2 4 1 3 5 0)
+            paired_tp8
+            python3 verify_nzrank.py "$out"
+            exit 0
+        fi
         if [[ $1 == long ]]; then
             tag=long
             bash windowbuild.sh
@@ -437,5 +452,5 @@ case "${1:-confirm}" in
         done
         python3 verify_ep.py "$out"
         ;;
-    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp, sa, sr, rx, sh, sx, win, long or slots' >&2; exit 2 ;;
+    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb, gs, res, td, cp, sa, sr, rx, sh, sx, win, long, nz or slots' >&2; exit 2 ;;
 esac

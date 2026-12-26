@@ -199,41 +199,50 @@ class LocalLayers(mod.Layers):
                     if split:
                         su=n.npu_quant_matmul(sq,*sh.s13,output_dtype=torch.int32)
                     else:shared=self.shared_mm(sh,sq,ss)
-            ops=torch.ops.lx_ep_rank if self.cfg.ep>1 else torch.ops.lx_a3_moe
-            if self.flat:
-                idx,tags=self.flat.idx,labels.view(-1)
-            else:bits,idx,tags,xs=ops.dispatch(x,labels,0,gate.e//self.cfg.ep,True)
-            wa,wb=self.routed[j]
-            mm=self.mm
-            op=self.merge
-            if split:self.side.wait_stream(self.stream)
-            raw=mm(bits,tags,*wa[:2],tile[0],2)
-            if split:
-                with torch.npu.stream(self.side):
-                    smid,sc=torch.ops._C_ascend.npu_dequant_swiglu_quant(
-                        x=su,weight_scale=sh.s13_fp,activation_scale=ss,
-                        activate_left=True,quant_mode=1,swiglu_mode=1,clamp_limit=10.)
-            bits,sm=op(raw,tags,wa[2],xs.view(-1),True)
-            if split:
-                with torch.npu.stream(self.side):
-                    shared=n.npu_quant_matmul(smid,*sh.s2,pertoken_scale=sc,output_dtype=torch.bfloat16)
-            if self.wait_down:
+            if self.local_nz is not None:
+                wa,wb=self.routed[j]
+                extra=(bits,xs) if self.flat else ()
+                routed=self.local_nz(wa,wb,x,labels,scores,*extra)
                 self.stream.wait_stream(self.side)
-            if self.down:
-                assert self.main and not joined and not split
-                routed,result=self.down(bits,tags,wb,sm,idx,labels,scores,shared)
+                result=routed+shared
+                # The validated output here is after expert weighting.
+                idx=tags=labels
             else:
-                raw=mm(bits,tags,*wb[:2],tile[1],4)
-                routed=raw if self.finish and self.finish.mode else op(raw,tags,wb[2],sm,False)[0]
-                if not merged:
-                    collapsed=n.npu_moe_token_unpermute(routed,idx.abs(),probs=scores.bfloat16())
-                if not self.wait_down:self.stream.wait_stream(self.side)
-                if joined and j+1<self.count:
-                    result=x  # next boundary reads the four pre-combine tensors, x is not read.
+                ops=torch.ops.lx_ep_rank if self.cfg.ep>1 else torch.ops.lx_a3_moe
+                if self.flat:
+                    idx,tags=self.flat.idx,labels.view(-1)
+                else:bits,idx,tags,xs=ops.dispatch(x,labels,0,gate.e//self.cfg.ep,True)
+                wa,wb=self.routed[j]
+                mm=self.mm
+                op=self.merge
+                if split:self.side.wait_stream(self.stream)
+                raw=mm(bits,tags,*wa[:2],tile[0],2)
+                if split:
+                    with torch.npu.stream(self.side):
+                        smid,sc=torch.ops._C_ascend.npu_dequant_swiglu_quant(
+                            x=su,weight_scale=sh.s13_fp,activation_scale=ss,
+                            activate_left=True,quant_mode=1,swiglu_mode=1,clamp_limit=10.)
+                bits,sm=op(raw,tags,wa[2],xs.view(-1),True)
+                if split:
+                    with torch.npu.stream(self.side):
+                        shared=n.npu_quant_matmul(smid,*sh.s2,pertoken_scale=sc,output_dtype=torch.bfloat16)
+                if self.wait_down:
+                    self.stream.wait_stream(self.side)
+                if self.down:
+                    assert self.main and not joined and not split
+                    routed,result=self.down(bits,tags,wb,sm,idx,labels,scores,shared)
                 else:
-                    if self.finish:result=self.finish(routed,wb[2],sm,idx,labels,scores,shared)
-                    elif merged:result=torch.ops.lx_a3_moe.combine(routed,idx,scores,shared)
-                    else:result=collapsed+shared
+                    raw=mm(bits,tags,*wb[:2],tile[1],4)
+                    routed=raw if self.finish and self.finish.mode else op(raw,tags,wb[2],sm,False)[0]
+                    if not merged:
+                        collapsed=n.npu_moe_token_unpermute(routed,idx.abs(),probs=scores.bfloat16())
+                    if not self.wait_down:self.stream.wait_stream(self.side)
+                    if joined and j+1<self.count:
+                        result=x  # next boundary reads the four pre-combine tensors, x is not read.
+                    else:
+                        if self.finish:result=self.finish(routed,wb[2],sm,idx,labels,scores,shared)
+                        elif merged:result=torch.ops.lx_a3_moe.combine(routed,idx,scores,shared)
+                        else:result=collapsed+shared
             state=(result,r2,pre2,post2,comb2)
             outputs.append((att,r2,x,post2,comb2,pre2,logits,scores,labels,shared,routed,state[0],idx,tags,qi,qs,a.swa[126:126+t],query))
         return outputs
@@ -252,6 +261,9 @@ def main(args):
     if args.ep == 1:
         mod.tprun.load()
         weights=mod.tprun.weights
+        if args.modelslim_nz:
+            from nzrank import weights
+            torch.ops.load_library(str(Path(os.getenv('NZ8_OP', 'nz8_op.so')).resolve()))
         if not args.convert and any(k.startswith('narrow') for k in args.modes):
             assert not args.packed
             from narrow import weights
@@ -279,7 +291,11 @@ def main(args):
                 ids,distinct,slots=ep_rank.busiest(ids,stage.gate[0].e,args.ep)
                 print('owner',tag,args.ep,distinct[:count].mean(),slots[:count].mean(),flush=True)
             stage.recorded=torch.tensor(ids).view(256,stage.count,stage.t,-1).npu()
-            stage.selection=stage.recorded[0].clone()
+            if args.modelslim_nz and stage.main:
+                stage.selection=torch.empty((40,40),dtype=torch.int32,device='npu')[:,:36].view(40,6,6)
+                stage.selection.copy_(stage.recorded[0])
+            else:
+                stage.selection=stage.recorded[0].clone()
         plan._precompute_metadata()
         print('initial GiB',torch.npu.memory_allocated()/2**30,flush=True)
         # Build the remaining 36 independent banks once outside capture.
@@ -317,10 +333,15 @@ if __name__=='__main__':
     ap.add_argument('--profile')
     ap.add_argument('--s4-width',type=int,choices=(0,96,144,192,288),default=0)
     ap.add_argument('--w2-width',type=int,choices=(0,320,640),default=0)
+    ap.add_argument('--modelslim-nz',action='store_true',help='use 576-column W1 and padded W2 with native or NZ routing')
     ap.add_argument('--convert',action='store_true',help='check original NZ outputs before mirroring W1')
     ap.add_argument('--check-outputs',nargs='+',default=[])
     ap.add_argument('--ep',type=int,choices=(1,4,8),default=1)
     args=ap.parse_args()
+    if args.modelslim_nz:
+        assert not (args.convert or args.packed or args.s4_width or args.w2_width) and args.ep==1
+        assert args.modes[0]=='direct' and all(k.startswith('nz') for k in args.modes[1:])
+        assert args.check_outputs
     if args.w2_width:assert args.s4_width==144
     if args.s4_width or any(k.startswith('s4_') for k in args.modes):
         assert not args.convert and not args.packed and args.ep==1

@@ -28,14 +28,31 @@ def measure(args,stages,stream,inputs,banks,packed):
     ends={}
     packed_w2=set()
     tail={}
+    local={}
+    if args.modelslim_nz:
+        from nzrank import Local
+        from types import SimpleNamespace
+        local['direct']=Local(stream,0)
     for name in args.modes:
+        if name.startswith('nz'):
+            assert args.modelslim_nz
+            kind=int(name.split('+')[0][2:])
+            local[name]=Local(stream,kind)
+            methods[name]=methods['direct']
+            if kind==2:
+                assert 'gs0' in name.split('+')
+                flat[name]=SimpleNamespace()
+            else:assert 'gs0' not in name.split('+')
         if name.startswith('s4_'):
             from s4mm import S4
             variant,policy=map(int,name[3:].split('+')[0].split('x'))
             methods[name]=('tail',320,1024,2,4)
             slots[name]=S4(stream,variant,policy,args.s4_width)
             if slots[name].width:assert slots[name].width==args.s4_width
+        if name.startswith(('s4_','nz')):
             for flag in name.split('+')[1:]:
+                if name.startswith('nz'):
+                    assert flag in ('gs0','dg4','sh11x-1','dh3x1','qb9','wb5','cmp4','sa2','cp9','win2','b','early')
                 if flag.startswith(('flat','w2')):
                     assert (variant,policy)==(13,2)
                     if flag.startswith('flat'):
@@ -127,8 +144,9 @@ def measure(args,stages,stream,inputs,banks,packed):
                         if parts not in stage.qb_banks:
                             stage.qb_banks[parts]=[pack(a.qb,parts) for a in stage.layers]
                 else:assert flag in ('b','c','d','early','kv')
-            vec[name]=slots[name].merge
-            tail[name]=Restore(stream,2)
+            if name.startswith('s4_'):
+                vec[name]=slots[name].merge
+                tail[name]=Restore(stream,2)
         if name.startswith('narrow'):
             from narrow import Narrow
             for flag in name.split('+')[1:]:
@@ -185,6 +203,7 @@ def measure(args,stages,stream,inputs,banks,packed):
             return torch.ops.lx_a3_stream.gemm(q,tags,w,sc,tile,a if k==5120 else b)
         out=[]
         for stage in stages:
+            stage.local_nz=local.get(name)
             stage.dual=duals.get(name) if stage.main else None
             stage.shared_mm=shares.get((stage.main,name),FastMoE.shared)
             stage.wob=wob.get(name)
@@ -281,7 +300,7 @@ def measure(args,stages,stream,inputs,banks,packed):
                         local_sum+=selected*scores[:,k:k+1].bfloat16().float()
                     assert torch.equal(result,local_sum.bfloat16()+shared),(name,i,j,'combine')
                 for col,(x,y) in enumerate(zip(r,row)):
-                    if j<40 and name in flat and col in (12,13):
+                    if j<40 and name in flat and name not in local and col in (12,13):
                         # Sorted reference has an inverse permutation and packed expert+count.
                         assert torch.equal(row[12],torch.arange(36,dtype=torch.int32))
                         assert torch.equal(row[13],(r[13][r[12].long()]>>8))
