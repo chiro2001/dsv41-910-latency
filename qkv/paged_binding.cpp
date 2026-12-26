@@ -6,14 +6,15 @@
 #include <array>
 #include <climits>
 
-extern "C" void lx_paged(void*,int,int,int,int,uint8_t**);
-extern "C" void lx_sparse(void*,int,int,int,int,int,int,uint8_t**);
-extern "C" void lx_prefix(void*,int,int,int,int,int,int,uint8_t**);
+extern "C" void lx_paged(void*,int,int,int,int,int,int,uint8_t**);
+extern "C" void lx_sparse(void*,int,int,int,int,int,int,int,int,uint8_t**);
+extern "C" void lx_prefix(void*,int,int,int,int,int,int,int,int,uint8_t**);
 namespace {
 using T = at::Tensor;
 T window(const T& q, const T& kv, const T& sink, const T& seq, const T& pages,
          const std::optional<T>& cmp,const std::optional<T>& cmp_pages,int64_t ratio,
-         const std::optional<T>& indices,const std::optional<T>& lengths) {
+         const std::optional<T>& indices,const std::optional<T>& lengths,
+         const std::optional<T>& cos,const std::optional<T>& sin,const std::optional<T>& lut) {
     const int64_t tokens=q.size(0);
     TORCH_CHECK((tokens==5 || tokens==6) && q.sizes()==at::IntArrayRef({tokens,8,512}));
     TORCH_CHECK(kv.dim()==4 && kv.size(0)>0 && kv.size(0)<=INT_MAX/128 &&
@@ -33,7 +34,7 @@ T window(const T& q, const T& kv, const T& sink, const T& seq, const T& pages,
     auto prob=at::empty({tokens,2,8,maxRows},q.options());
     auto pv=at::empty({tokens,2,8,512},q.options().dtype(at::kFloat));
     auto out=at::empty(q.sizes(),q.options());
-    std::array<uint8_t*,14> args={checked(q,at::kBFloat16),static_cast<uint8_t*>(kv.data_ptr()),
+    std::array<uint8_t*,17> args={checked(q,at::kBFloat16),static_cast<uint8_t*>(kv.data_ptr()),
         checked(sink,at::kFloat),checked(seq,at::kInt),checked(score,at::kFloat),
         checked(prob,at::kBFloat16),checked(pv,at::kFloat),checked(out,at::kBFloat16),
         checked(pages,at::kInt)};
@@ -66,13 +67,30 @@ T window(const T& q, const T& kv, const T& sink, const T& seq, const T& pages,
         args[13]=checked(*lengths,at::kInt);
         TORCH_CHECK(reinterpret_cast<uintptr_t>(args[11])%32==0);
     }
+    int cs=0,ss=0;
+    TORCH_CHECK(cos.has_value()==sin.has_value() && sin.has_value()==lut.has_value());
+    if (cos) {
+        auto trig=[&](const T& x){
+            TORCH_CHECK(x.device()==q.device() && x.scalar_type()==at::kFloat && x.dim()>=2 &&
+                        x.size(0)==tokens && x.size(-1)==64 && x.stride(-1)==1 &&
+                        x.numel()==tokens*64 && x.stride(0)>=64 && x.stride(0)<=1048576 &&
+                        x.stride(0)%8==0 && reinterpret_cast<uintptr_t>(x.data_ptr())%32==0);
+            return static_cast<uint8_t*>(x.data_ptr());
+        };
+        args[14]=trig(*cos);
+        args[15]=trig(*sin);
+        cs=cos->stride(0);
+        ss=sin->stride(0);
+        TORCH_CHECK(lut->numel()==128 && reinterpret_cast<uintptr_t>(lut->data_ptr())%32==0);
+        args[16]=checked(*lut,at::kInt);
+    }
     auto stream=c10_npu::getCurrentNPUStream().stream();
     at_npu::native::OpCommand cmd;
     cmd.Name(sparse?"lxr_paged_sparse":ratio?"lxr_paged_prefix":"lxr_paged_swa").SetCustomHandler([=](){
         auto ptrs=args;
-        if(sparse)lx_sparse(stream,ratio,capacity,physical,windowStride,cpages,stride,ptrs.data());
-        else if(ratio)lx_prefix(stream,ratio,capacity,physical,windowStride,cpages,stride,ptrs.data());
-        else lx_paged(stream,tokens,capacity,physical,windowStride,ptrs.data());
+        if(sparse)lx_sparse(stream,ratio,capacity,physical,windowStride,cpages,stride,cs,ss,ptrs.data());
+        else if(ratio)lx_prefix(stream,ratio,capacity,physical,windowStride,cpages,stride,cs,ss,ptrs.data());
+        else lx_paged(stream,tokens,capacity,physical,windowStride,cs,ss,ptrs.data());
         return 0;
     });
     cmd.Run();
@@ -80,6 +98,6 @@ T window(const T& q, const T& kv, const T& sink, const T& seq, const T& pages,
 }
 }
 TORCH_LIBRARY(lxr_paged,m) {
-    m.def("window(Tensor q, Tensor kv, Tensor sink, Tensor seq, Tensor pages, Tensor? cmp=None, Tensor? cmp_pages=None, int ratio=0, Tensor? indices=None, Tensor? lengths=None) -> Tensor");
+    m.def("window(Tensor q, Tensor kv, Tensor sink, Tensor seq, Tensor pages, Tensor? cmp=None, Tensor? cmp_pages=None, int ratio=0, Tensor? indices=None, Tensor? lengths=None, Tensor? cos=None, Tensor? sin=None, Tensor? lut=None) -> Tensor");
     m.impl("window",c10::DispatchKey::PrivateUse1,&window);
 }

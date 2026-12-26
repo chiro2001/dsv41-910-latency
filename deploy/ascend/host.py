@@ -13,12 +13,24 @@ import tempfile
 import uuid
 
 from weights import validate
-from report import (PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES,
-                    W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES, DUAL_PROFILES, SPARSE_PROFILES)
+from report import (PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES, ADD_TP, ADD_DQ, ADD_EP,
+                    W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES, DUAL_PROFILES, SPARSE_PROFILES, INVERSE_PROFILES, ADD_PROFILES)
 from board import classify, detect
 
 ROOT=Path(__file__).resolve().parents[2]
 VERSION='v0.35.0rc1'
+
+
+def suite_profiles(suite, k=None):
+    """Build with dual quantization available, then select by the real W2 probe."""
+    if k not in (None, 288, 320) or suite not in ('ep8','tp8','both'):
+        raise ValueError('Invalid suite or W2 width')
+    groups=[]
+    if suite in ('ep8','both'):
+        groups.extend(('native-ep','fast-qb-ep',ADD_EP))
+    if suite in ('tp8','both'):
+        groups.extend(('native','fast-qb',ADD_TP if k==288 else ADD_DQ))
+    return groups
 
 
 def capture(cmd):
@@ -181,7 +193,10 @@ def main():
     p.add_argument('--docker',default='docker')
     p.add_argument('--offline',action='store_true')
     p.add_argument('--native-only',action='store_true',help='omit local extensions and test only the native engine')
-    p.add_argument('--profiles',default=None,help='comma-separated '+','.join(PROFILES))
+    select=p.add_mutually_exclusive_group()
+    select.add_argument('--profiles',default=None,help='comma-separated '+','.join(PROFILES))
+    select.add_argument('--suite',choices=['ep8','tp8','both'],
+                        help='same-layout native, fast-qb and latest candidate, with automatic TP8 W2 selection')
     p.add_argument('--output',type=Path)
     p.add_argument('--lengths',default='128,2048')
     p.add_argument('--tokens',type=int,default=512)
@@ -196,12 +211,14 @@ def main():
     p.add_argument('--diagnose',action='store_true',help='after timing, repeat greedy requests and measure graph stages')
     p.add_argument('--operators',action='store_true',help='after timing, capture and summarize separate rank-zero Level0 NPU traces')
     a=p.parse_args()
+    if a.suite and (a.native_only or a.action in ('report','audit')):
+        p.error('Use --suite only for plan, build, check, run or all with extensions enabled. Audit uses plan.json.')
     if a.action in ('report','audit'):
         if not a.output:p.error(a.action+' requires --output')
         from report import report
         report(a.output,a.profiles.split(',') if a.profiles else None, audit=a.action=='audit')
         return
-    profiles=(a.profiles or ('native' if a.native_only else 'native,fast')).split(',')
+    profiles=suite_profiles(a.suite) if a.suite else (a.profiles or ('native' if a.native_only else 'native,fast')).split(',')
     if len(set(profiles))!=len(profiles) or not set(profiles)<=set(PROFILES):p.error('invalid profiles')
     a.nz8=any(k in NZ_PROFILES for k in profiles)
     a.nz5=any(k in NZ_DRAFT for k in profiles)
@@ -213,6 +230,8 @@ def main():
     a.paged=any(k in PAGED_PROFILES for k in profiles)
     a.dual=any(k in DUAL_PROFILES for k in profiles)
     a.sparse=any(k in SPARSE_PROFILES for k in profiles)
+    a.inverse=any(k in INVERSE_PROFILES for k in profiles)
+    a.shared_add=any(k in ADD_PROFILES for k in profiles)
     if a.aux and (a.draft!='graph' or not 1026<=a.context<=16384):
         p.error('aux requires --draft graph and --context from 1026 to 16384')
     needs_fast=any(k.startswith('fast') for k in profiles)
@@ -243,6 +262,10 @@ def main():
     plan=dict(soc=a.soc,base_image=base,image=a.image,revision=rev,devices=ids,profiles=profiles,
               lengths=lens,tokens=a.tokens,repeat=a.repeat,context=a.context,seed=a.seed,
               temperature=a.temperature,draft=a.draft,memory=a.memory,trust_remote_code=a.trust_remote_code,diagnose=a.diagnose,operators=a.operators)
+    if a.suite:
+        plan.update(suite=a.suite,build_profiles=profiles.copy())
+        if a.dual:
+            plan['profiles_if_k288']=suite_profiles(a.suite,288)
     if a.action!='build' and a.model is not None:
         a.model=a.model.resolve(strict=True)
         plan['checkpoint']=validate(a.model)
@@ -269,6 +292,10 @@ def main():
         raise ValueError('rebuild the image with paged attention')
     if a.action!='check' and a.sparse and labels.get('io.dsv41.sparse')!='1':
         raise ValueError('rebuild the image with sparse attention')
+    if a.action!='check' and a.inverse and labels.get('io.dsv41.inverse')!='1':
+        raise ValueError('rebuild the image with fused inverse RoPE')
+    if a.action!='check' and a.shared_add and labels.get('io.dsv41.shared-add')!='1':
+        raise ValueError('rebuild the image with fused shared add')
     if a.action!='check' and a.dual and labels.get('io.dsv41.dual')!='1':
         raise ValueError('rebuild the image with dual quantization')
     if a.operators and labels.get('io.dsv41.operators')!='1':
@@ -299,18 +326,26 @@ def main():
     flags=runtime_flags(a,ids)
     needs_tp8=any(not p.endswith('-ep') for p in profiles)
     a.tp8_w2_k=None if needs_tp8 else 2304
-    for profile in ['check']+([] if a.action=='check' else profiles):
-        folder=dest/profile
-        folder.mkdir()
-        run_one(a,flags,folder,profile)
-        if profile=='check' and needs_tp8:
-            a.tp8_w2_k=json.loads((folder/'done.json').read_text()).get('tp8_w2_k')
-            if a.tp8_w2_k not in (288,320):
-                raise RuntimeError('Missing TP8 W4A8 W2 probe result. Rebuild the benchmark image.')
-            print('TP8 W4A8 W2 physical K',a.tp8_w2_k,flush=True)
-            if a.dual and a.tp8_w2_k!=320:
-                raise ValueError('Dual quantization requires TP8 W2 physical K=320. Use fast-qb-wo-paged for K=288.')
+    folder=dest/'check'
+    folder.mkdir()
+    run_one(a,flags,folder,'check')
+    if needs_tp8:
+        a.tp8_w2_k=json.loads((folder/'done.json').read_text()).get('tp8_w2_k')
+        if a.tp8_w2_k not in (288,320):
+            raise RuntimeError('Missing TP8 W4A8 W2 probe result. Rebuild the benchmark image.')
+        print('TP8 W4A8 W2 physical K',a.tp8_w2_k,flush=True)
+        if a.suite:
+            profiles=suite_profiles(a.suite,a.tp8_w2_k)
+            plan.update(profiles=profiles)
+            (dest/'plan.json').write_text(json.dumps(plan,indent=2)+'\n')
+            print('Selected profiles',','.join(profiles),flush=True)
+        elif a.dual and a.tp8_w2_k!=320:
+            raise ValueError('Dual quantization requires TP8 W2 physical K=320. Use fast-qb-wo-paged for K=288.')
     if a.action!='check':
+        for profile in profiles:
+            folder=dest/profile
+            folder.mkdir()
+            run_one(a,flags,folder,profile)
         from report import report
         report(dest)
 

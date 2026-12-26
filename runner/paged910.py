@@ -8,6 +8,8 @@ _compressed={1:set(),2:set()}
 _checked=0
 _sparse={1:set(),2:set()}
 _sparse_checked=0
+_rotated=set()
+_inverse_table=None
 
 
 def coverage():
@@ -16,17 +18,18 @@ def coverage():
     if _checked:stats['checked']=_checked
     if _sparse_checked:
         stats.update(sparse_c1=len(_sparse[1]),sparse_c2=len(_sparse[2]),sparse_checked=_sparse_checked)
+    if _rotated:stats.update(inverse=len(_rotated))
     return stats
 
 
-def validate_sinks(use_sparse):
+def validate_sinks(use_sparse,rotate):
     from vllm_ascend.models.deepseek_v41.model import DeepseekV41DecoderLayer as Layer
     from vllm_ascend.worker.v2.model_runner import NPUModelRunner as Runner
-    from paged_reference import case
+    from paged_reference import case, inverse_lut
     load=Runner.load_model
     @torch.inference_mode()
     def loaded(self,*args,**kwargs):
-        global _checked,_sparse_checked
+        global _checked,_sparse_checked,_inverse_table
         result=load(self,*args,**kwargs)
         groups={(6,0):[],(5,0):[],(6,1):[],(6,2):[]}
         for model,t in ((self.model,6),(self.speculator.model,5)):
@@ -38,11 +41,12 @@ def validate_sinks(use_sparse):
                     groups[t,ratio].append(attn.attn_sink)
         if [len(v) for v in groups.values()]!=[2,3,20,18]:
             raise ValueError('Unexpected paged layer counts')
-        _checked=sum(case(t,sinks[0].device,torch.npu.current_stream(),ratio=r,sinks=sinks)
+        if rotate:_inverse_table=inverse_lut(groups[6,0][0].device)
+        _checked=sum(case(t,sinks[0].device,torch.npu.current_stream(),ratio=r,sinks=sinks,rotate=rotate)
                      for (t,r),sinks in groups.items())
         if use_sparse:
             _sparse_checked=sum(case(t,sinks[0].device,torch.npu.current_stream(),ratio=r,
-                                     sinks=sinks,sparse=True) for (t,r),sinks in groups.items() if r)
+                                     sinks=sinks,sparse=True,rotate=rotate) for (t,r),sinks in groups.items() if r)
             print('LX_SPARSE checked',_sparse_checked,'BF16 outputs using loaded sinks',flush=True)
         print('LX_PAGED checked',_checked,'BF16 outputs using loaded attention sinks',flush=True)
         return result
@@ -67,8 +71,24 @@ def install():
     use_sparse=os.getenv('LX_PAGED_SPARSE')=='1'
     if use_sparse and not use_prefix:
         raise ValueError('Sparse attention requires the paged prefix path')
+    rotate=os.getenv('LX_PAGED_INVERSE')=='1'
+    if rotate and not use_sparse:
+        raise ValueError('Fused inverse RoPE expects sparse attention')
     if use_prefix:
-        validate_sinks(use_sparse)
+        validate_sinks(use_sparse,rotate)
+    if rotate:
+        previous=Impl._apply_rotary
+        def consume(attn,value,cos,sin,*,inverse=False):
+            marker=getattr(value,'_lx_attn_inverse',None)
+            if marker is None:
+                return previous(attn,value,cos,sin,inverse=inverse)
+            if (not inverse or marker[0] is not attn or marker[1]!=cos.data_ptr() or marker[2]!=sin.data_ptr()
+                or marker[3]!=cos.stride() or marker[4]!=sin.stride()):
+                raise RuntimeError('Unexpected rotary call after fused attention')
+            del value._lx_attn_inverse
+            _rotated.add(id(attn))
+            return value
+        Impl._apply_rotary=staticmethod(consume)
 
     def run(self,attn,q,metadata,compressed_indices,*,source_cache=None):
         if not torch.npu.is_current_stream_capturing() or q.shape[0] not in (5,6):
@@ -95,6 +115,17 @@ def install():
                 or getattr(attn,'packed_cache_ops',None) is not None
                 or q.shape!=(t,8,512) or attn.window_size!=128 or abs(attn.softmax_scale-512**-.5)>1.e-8):
             raise ValueError('Unsupported paged SWA graph')
+        def compute(src=None,pages=None,ids=None,lengths=None):
+            trig=()
+            if rotate:
+                cos,sin=metadata.rope(attn.rotary_emb.layername,t)
+                if _inverse_table is None or attn.nope_head_dim!=448 or attn.head_dim!=512:
+                    raise RuntimeError('Invalid inverse RoPE projection')
+                trig=(cos,sin,_inverse_table)
+            out=torch.ops.lxr_paged.window(q,cache,sink,seq,table,src,pages,ratio,ids,lengths,*trig)
+            if rotate:
+                out._lx_attn_inverse=(attn,cos.data_ptr(),sin.data_ptr(),cos.stride(),sin.stride())
+            return out
         if ratio:
             if source_cache is None:
                 source_cache=get_forward_context().no_compile_layers[self.long_kv_source_prefix].kv_cache
@@ -108,17 +139,16 @@ def install():
                 if (state.topk_lengths is None or self.topology.index_topk!=512 or compressed_indices is None
                     or compressed_indices.data_ptr()!=state.topk_indices.data_ptr()):
                     raise ValueError('Sparse attention requires sorted indices and live counts')
-                out=torch.ops.lxr_paged.window(q,cache,sink,seq,table,source_cache,ct,ratio,
-                                               compressed_indices,state.topk_lengths[:6])
+                out=compute(source_cache,ct,compressed_indices,state.topk_lengths[:6])
                 _sparse[ratio].add(id(attn))
                 return out
-            out=torch.ops.lxr_paged.window(q,cache,sink,seq,table,source_cache,ct,ratio)
+            out=compute(source_cache,ct)
             _compressed[ratio].add(id(attn))
             return out
         if source_cache is not None or self.role.compress_ratio in (1,2):
             raise ValueError('Unexpected compressed context in the window-only path')
         wait_for_device_metadata(DeviceMetadataStage.ATTENTION,id(swa.smla_metadata))
-        out=torch.ops.lxr_paged.window(q,cache,sink,seq,table)
+        out=compute()
         _seen[t].add(id(attn))
         return out
     Impl._forward_attention=run

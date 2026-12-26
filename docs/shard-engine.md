@@ -213,6 +213,25 @@ EP8 与 TP8 双量化的短输入平均只差 0.024 ms。长输入中 TP8 少 0.
 
 两组稀疏候选各自通过本布局的 7 个输出哈希和 6 组接受计数检查。L2048 独立设备采样中每周期 38 次稀疏搬运和 38 次压缩层注意力，加上 5 次窗口注意力。算入搬运后，主干注意力区间分别缩短 0.240 和 0.217 ms。正式 512 输出的平均 step 分别缩短 0.612 和 0.498 ms，其他区间也存在波动。L128 的 64 输出采样全程使用可见前缀，正式计时的 512 输出在生成途中会切入稀疏图。
 
+## 逆旋转和共享专家加法融合
+
+两个增量均沿用上节的分页和稀疏选择。平台为 A3，模型按八路尺寸裁剪，40 层主干和 3 层草稿各有独立 dummy 权重。每个物理分片持有一份权重。单 DIE 无 HCCL，双 DIE 保留两个 rank 的实际通信，无法还原八路计算结果和路由分布。计时使用原生拒绝采样、每个长度 3 个请求、每个请求输出 512 个 token。折算列按 4661 除以平均毫秒数计算，仅便于控制接受长度。
+
+| 物理分片 | 布局和新增配置 | L128 平均 / P95 ms | L2048 平均 / P95 ms | 折算 token/s |
+|---|---|---:|---:|---:|
+| 2 | [EP8 逆旋转](../probes/engine8/eprotrej2.jsonl) | 12.897 / 14.335 | **14.468** / 15.354 | 361.4 / 322.2 |
+| 2 | [EP8 再加共享加法](../probes/engine8/epaddrej2.jsonl) | **12.707** / 14.112 | 14.482 / 15.443 | 366.8 / 321.8 |
+| 2 | [TP8 双量化和逆旋转](../probes/engine8/tprotrej2.jsonl) | 12.957 / 13.706 | 14.335 / 14.520 | 359.7 / 325.2 |
+| 2 | [TP8 再加共享加法](../probes/engine8/tpaddrej2.jsonl) | **12.698** / 13.521 | **14.239** / 14.410 | 367.1 / 327.3 |
+| 1 | [EP8 两项融合](../probes/engine8/epaddrej1.jsonl) | 11.399 / 12.731 | 12.909 / 14.044 | 408.9 / 361.1 |
+| 1 | [TP8 双量化和两项融合](../probes/engine8/tpaddrej1.jsonl) | 11.651 / 12.501 | 13.341 / 13.455 | 400.1 / 349.4 |
+
+六组各自与同一物理分片数、同布局的原生组配对。每组的预热与 6 个请求共 7 个输出哈希、6 份拒绝采样计数都匹配。TP8 使用 K=320。双 DIE 的短输入两组全开结果仅差 0.009 ms，EP8 长输入增加共享加法融合后慢了 0.014 ms。现有样本不足以据此认定某一组更快。
+
+1. [注意力输出](../probes/w4a8/paged_prefix.h)在写回前对最后 64 维做逆旋转。保留原始 BF16 舍入，再以 FP32 计算旋转。捕获时检查与注意力输出对应的地址、布局和旋转表，避免在后继算子中二次旋转。[独立对照](../probes/engine8/inversecheck.jsonl)在 T6 和 T5、窗口、前缀和稀疏路径共核对 99,319,808 个 BF16 元素。
+2. [共享专家下投影](../probes/w4a8/sharegen.py)在等待 W8A8 计算时读入本地路由输出。保留共享输出的 BF16 舍入，再加路由输出。使用 [worker 检查](../runner/share8.py)约束加法的顺序、缩放和归约位置，保持跨卡归约。[独立测试](../probes/engine8/addcheck.jsonl)含两种分块和 T6、T5，22,077,440 个 BF16 元素逐值一致。所用 96 列分块在 T6 的两步合计中位数从 11.698 降至 10.171 µs，在 T5 从 11.295 降至 10.378 µs。
+3. 两项各移除每步 43 条独立设备记录。双 DIE 短输入的 [EP8](../probes/engine8/epaddrej2kernels.csv) 和 [TP8](../probes/engine8/tpaddrej2kernels.csv) 各为 1,223 和 1,143 条，长输入各为 1,344 和 1,264 条。两条路径都保留 88 次两路 AllReduce。另见[和 950DT 按位置比较](why-4ms.md#按同一组边界比较)。
+
 ## 复跑与复核
 
 在 [A3 环境](reproduce.md)中准备清单中的 1214 元数据后，按实际分配设置 `DIES`。以下在仓库根目录执行。一次只启动一组。每次在 `probes/engine8/test.XXXXXX` 下单独输出，失败时查 `log`。
@@ -225,8 +244,15 @@ python3 runner/reduce.py --source conf/1214 --output models/e384 --experts 384 -
 bash deploy/ascend/inside.sh build 1 1 1 1 1 1 1 1
 ASCEND_RT_VISIBLE_DEVICES=0 python3 probes/engine8/check_paged.py
 ASCEND_RT_VISIBLE_DEVICES=0 python3 probes/engine8/check_paged.py --sparse
-for profile in native-ep fast-qb-ep fast-qb-wo-paged-ep fast-qb-wo-sparse-ep native fast-qb fast-qb-wo-paged-dq fast-qb-wo-sparse-dq; do
+ASCEND_RT_VISIBLE_DEVICES=0 python3 probes/engine8/check_paged.py --rotate
+ASCEND_RT_VISIBLE_DEVICES=0 python3 probes/engine8/check_paged.py --rotate --sparse
+ASCEND_RT_VISIBLE_DEVICES=0 python3 probes/engine8/check_share_add.py
+for profile in native-ep fast-qb-ep fast-qb-wo-paged-ep fast-qb-wo-sparse-ep fast-qb-wo-inverse-ep fast-qb-wo-add-ep \
+    native fast-qb fast-qb-wo-paged-dq fast-qb-wo-sparse-dq fast-qb-wo-inverse-dq fast-qb-wo-add-dq; do
   DIES=0,1 TRACE_RANK0=1 TRACE_LONG=1 bash probes/engine8/replay.sh --profile "$profile" --reject || break
+done
+for profile in native-ep fast-qb-wo-add-ep native fast-qb-wo-add-dq; do
+  DIES=0 TRACE_RANK0=1 TRACE_LONG=1 bash probes/engine8/replay.sh --profile "$profile" --reject || break
 done
 DIES=0 bash probes/engine8/replay.sh --profile native-ep
 DIES=0,1 bash probes/engine8/replay.sh --profile native

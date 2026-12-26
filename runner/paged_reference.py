@@ -5,7 +5,13 @@ import random
 import torch
 
 
-def case(t,device,stream,cap=8192,ratio=0,sinks=None,sparse=False):
+def inverse_lut(device):
+    idx=torch.arange(64,dtype=torch.int32)
+    sign=(1-2*(idx%2)).float()
+    return torch.cat([4*(idx^1),sign.view(torch.int32)]).to(device)
+
+
+def case(t,device,stream,cap=8192,ratio=0,sinks=None,sparse=False,rotate=False):
     seed=15036+t+10*ratio
     if sparse:
         if t!=6 or ratio not in (1,2) or cap%128 or not 1152<=cap<=16384:
@@ -74,17 +80,30 @@ def case(t,device,stream,cap=8192,ratio=0,sinks=None,sparse=False):
             8,1,512,batch_size=1,max_seqlen_q=t,max_seqlen_ori_kv=cap,
             max_seqlen_cmp_kv=cap//ratio if ratio else 0,ori_topk=256 if draft else 0,cmp_topk=512 if ratio else 0,
             has_ori_kv=True,has_cmp_kv=bool(ratio),**opts)
+    if rotate:
+        rotgen=torch.Generator(device=device).manual_seed(seed+123)
+        angles=alloc(t,1,1,128,dtype=torch.float32)
+        cos,sin=angles.split(64,dim=-1)
+        lut=inverse_lut(device)
     meta=prepare(133)
     def run(key):
         if key:
-            if sparse:
-                return torch.ops.lxr_paged.window(q,cache,sink,seq,table,cmp,ctab,ratio,ids[:,0],selected)
-            return torch.ops.lxr_paged.window(q,cache,sink,seq,table,cmp,ctab,ratio)
-        return torch.ops._C_ascend.npu_sparse_flash_mla(
+            keys=(ids[:,0],selected) if sparse else (None,None)
+            trig=(cos,sin,lut) if rotate else ()
+            return torch.ops.lxr_paged.window(q,cache,sink,seq,table,cmp,ctab,ratio,*keys,*trig)
+        result=torch.ops._C_ascend.npu_sparse_flash_mla(
             q,ori_kv=cache,sinks=sink,ori_block_table=table,ori_sparse_indices=slots,
             cmp_kv=cmp,cmp_block_table=ctab,cmp_sparse_indices=ids,
             metadata=meta,softmax_scale=512**-0.5,topk_value_mode=1,return_softmax_lse=False,**opts)[0]
+        if rotate:
+            torch.ops._C_ascend.inplace_partial_rotary_mul(result.unsqueeze(1),cos,sin,'interleave',[448,512],negate_sin=True)
+        return result
     def reset(j):
+        if rotate:
+            phase=torch.empty((t,1,1,32),dtype=torch.float32,device=device).normal_(std=8.,generator=rotgen)
+            phase=phase.repeat_interleave(2,dim=-1)
+            cos.copy_(phase.cos())
+            sin.copy_(phase.sin())
         if j%8==0:
             cache.normal_(generator=gen)
             if cmp is not None:cmp.normal_(generator=gen)
@@ -98,7 +117,7 @@ def case(t,device,stream,cap=8192,ratio=0,sinks=None,sparse=False):
             raise RuntimeError(('Attention output shape or type mismatch',t,ratio))
         if not torch.isfinite(y).all() or not torch.equal(y,z):
             where=torch.nonzero(y!=z)
-            raise RuntimeError(('Attention mismatch',t,ratio,sparse,end,len(where),where[:2].tolist(),
+            raise RuntimeError(('Attention mismatch',t,ratio,sparse,rotate,end,len(where),where[:2].tolist(),
                                 float((y.float()-z.float()).abs().max())))
         checked+=z.numel()
     if sinks is not None:
@@ -166,5 +185,5 @@ def case(t,device,stream,cap=8192,ratio=0,sinks=None,sparse=False):
         ref=run(0)
         validate(ref,graphs[0][1][-1],end)
         validate(ref,graphs[1][1][i%count],end)
-    print("PAGED_RESULT",json.dumps(dict(t=t,ratio=ratio,sparse=sparse,seed=seed,cap=cap,window_stride=rows,eager_ends=ends,checked=checked,
+    print("PAGED_RESULT",json.dumps(dict(t=t,ratio=ratio,sparse=sparse,rotate=rotate,seed=seed,cap=cap,window_stride=rows,eager_ends=ends,checked=checked,
           captures=count,replays=len(bench),timed_ends=bench[-64:],us=times,medians=list(map(median,times)))),flush=True)

@@ -22,8 +22,16 @@ DUAL_TP = PAGED_TP + '-dq'
 SPARSE_TP = 'fast-qb-wo-sparse'
 SPARSE_EP = SPARSE_TP + '-ep'
 SPARSE_DQ = SPARSE_TP + '-dq'
-DUAL_PROFILES = (DUAL_TP, SPARSE_DQ)
-SPARSE_PROFILES = (SPARSE_TP, SPARSE_EP, SPARSE_DQ)
+INVERSE_TP = 'fast-qb-wo-inverse'
+INVERSE_EP = INVERSE_TP + '-ep'
+INVERSE_DQ = INVERSE_TP + '-dq'
+ADD_TP = 'fast-qb-wo-add'
+ADD_EP = ADD_TP + '-ep'
+ADD_DQ = ADD_TP + '-dq'
+ADD_PROFILES = (ADD_TP, ADD_EP, ADD_DQ)
+INVERSE_PROFILES = (INVERSE_TP, INVERSE_EP, INVERSE_DQ, *ADD_PROFILES)
+DUAL_PROFILES = (DUAL_TP, SPARSE_DQ, INVERSE_DQ, ADD_DQ)
+SPARSE_PROFILES = (SPARSE_TP, SPARSE_EP, SPARSE_DQ, *INVERSE_PROFILES)
 PAGED_PROFILES = (PAGED_TP, PAGED_EP, DUAL_TP, *SPARSE_PROFILES)
 SPARSE_CHECKS = 38*6*8*512*4
 PAGED_CHECKS = (40*6+3*5)*8*512*4
@@ -32,10 +40,10 @@ WKV_PROFILES = (WKV_TP, WKV_EP, FUSED_WKV_TP, FUSED_WKV_EP, *PAGED_PROFILES)
 W8_PROFILES = (W8_TP, W8_EP, *WKV_PROFILES, FUSED_TP, FUSED_EP)
 AUX_PROFILES = (AUX_TP, AUX_EP, *W8_PROFILES)
 NZ_DRAFT = ('nz-draft', 'fast-qb-wo-nz-draft', AUX_TP, W8_TP, WKV_TP, FUSED_TP, FUSED_WKV_TP,
-            PAGED_TP, DUAL_TP, SPARSE_TP, SPARSE_DQ)
+            PAGED_TP, DUAL_TP, SPARSE_TP, SPARSE_DQ, INVERSE_TP, INVERSE_DQ, ADD_TP, ADD_DQ)
 NZ_PROFILES = ('nz', 'fast-qb-wo-nz', *NZ_DRAFT)
 STREAM_PROFILES = ('stream-ep', 'fast-qb-stream-ep', 'fast-qb-wo-stream-ep', AUX_EP, W8_EP, WKV_EP,
-                   FUSED_EP, FUSED_WKV_EP, PAGED_EP, SPARSE_EP)
+                   FUSED_EP, FUSED_WKV_EP, PAGED_EP, SPARSE_EP, INVERSE_EP, ADD_EP)
 PROFILES = (*NZ_PROFILES, *STREAM_PROFILES, 'native', 'fast', 'fast-qb', 'fast-qb-wo', 'native-ep', 'fast-ep', 'fast-qb-ep', 'fast-qb-wo-ep')
 DRAFTS = 'vllm:spec_decode_num_drafts'
 PROPOSED = 'vllm:spec_decode_num_draft_tokens'
@@ -118,6 +126,7 @@ def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=F
             expected.update(c1=20, c2=18)
         if profile in SPARSE_PROFILES:
             expected.update(sparse_c1=20,sparse_c2=18,sparse_checked=SPARSE_CHECKS)
+        if profile in INVERSE_PROFILES:expected.update(inverse=43)
         require(paged==expected, f'Incomplete paged attention on rank {item["rank"]}: {paged}')
     else:
         require(paged is None, f'Unexpected paged attention on rank {item["rank"]}')
@@ -157,6 +166,8 @@ def check_hooks(item, profile, draft='graph', *, probe_shared=False, probe_wkv=F
                 f'Incomplete TP8 W8A8 shared MLP on rank {item["rank"]}: {share}')
     else:
         require(share is None, f'Unexpected TP8 W8A8 shared MLP on rank {item["rank"]}')
+    require((share or {}).get('add')==(43 if profile in ADD_PROFILES else None),
+            f'Unexpected shared add on rank {item["rank"]}')
     aux = item['hooks'].get('aux')
     if profile in AUX_PROFILES:
         require(draft == 'graph' and aux and aux.get('ngram') is True
@@ -367,6 +378,8 @@ def report(root, requested=None, *, audit=False):
         require(done.get('nz5', False) is (profile in NZ_DRAFT), 'Unexpected NZ draft configuration')
         require(done.get('aux', False) is (profile in AUX_PROFILES), 'Unexpected auxiliary configuration')
         require(done.get('paged', False) is (profile in PAGED_PROFILES), 'Unexpected paged attention')
+        require(done.get('shared_add', False) is (profile in ADD_PROFILES), 'Unexpected shared add')
+        require(done.get('inverse', False) is (profile in INVERSE_PROFILES), 'Unexpected inverse RoPE')
         require(done.get('sparse', False) is (profile in SPARSE_PROFILES), 'Unexpected sparse attention')
         require(done.get('dual') == ('4' if profile in DUAL_PROFILES else None), 'Unexpected dual quantization')
         require(done.get('share8') == ('1,1' if profile in W8_PROFILES else None),
@@ -439,6 +452,12 @@ def report(root, requested=None, *, audit=False):
     pairs += [('native', WKV_TP), (W8_TP, WKV_TP), (W8_EP, WKV_EP),
               (AUX_TP, WKV_TP), (AUX_EP, WKV_EP)]
     pairs += [('native', FUSED_TP), ('native', FUSED_WKV_TP)]
+    pairs += [('native', ADD_TP), ('native', ADD_DQ), (ADD_TP, ADD_DQ),
+              (INVERSE_TP, ADD_TP), (INVERSE_EP, ADD_EP), (INVERSE_DQ, ADD_DQ),
+              ('fast-qb', ADD_TP), ('fast-qb', ADD_DQ), ('fast-qb-ep', ADD_EP)]
+    pairs += [('native', INVERSE_TP), ('native', INVERSE_DQ), (INVERSE_TP, INVERSE_DQ),
+              (SPARSE_TP, INVERSE_TP), (SPARSE_EP, INVERSE_EP), (SPARSE_DQ, INVERSE_DQ),
+              ('fast-qb', INVERSE_TP), ('fast-qb', INVERSE_DQ), ('fast-qb-ep', INVERSE_EP)]
     pairs += [('native', SPARSE_TP), ('native', SPARSE_DQ), (SPARSE_TP, SPARSE_DQ),
               (PAGED_TP, SPARSE_TP), (PAGED_EP, SPARSE_EP), (DUAL_TP, SPARSE_DQ),
               ('fast-qb', SPARSE_TP), ('fast-qb', SPARSE_DQ), ('fast-qb-ep', SPARSE_EP)]

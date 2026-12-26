@@ -8,6 +8,8 @@
 
 | 实验范围 | 度量结果 | 如何解读 |
 |---|---:|---|
+| [A3 双 DIE，逆旋转和共享专家加法融合](docs/shard-engine.md#逆旋转和共享专家加法融合)，128 / 2048 输入，512 输出 | **EP8 12.707 / 14.482 ms，TP8 12.698 / 14.239 ms** | 双分片，原生拒绝采样。各布局每步各少 43 次独立逆旋转和 43 次独立加法。EP8 长输入单用逆旋转为 14.468 ms |
+| [A3 单 DIE，相同融合](docs/shard-engine.md#逆旋转和共享专家加法融合)，同负载 | **EP8 11.399 / 12.909 ms，TP8 11.651 / 13.341 ms** | 单分片，引擎含主干、草稿与采样，无跨卡通信。与下方 8.420 ms 的计算回放范围不同 |
 | [A3 双 DIE，索引稀疏注意力](docs/shard-engine.md#索引稀疏注意力)，128 / 2048 输入，512 输出 | **EP8 13.041 / 14.633 ms，TP8 13.114 / 14.428 ms** | 仅两个物理分片，dummy 权重与原生拒绝采样。保留 Top-K，按索引读取长上下文的压缩 KV。与下行同口径 |
 | [A3 双 DIE，原生拒绝采样](docs/shard-engine.md#双-die-拒绝采样复测)，128 / 2048 输入，512 输出 | **EP8 13.242 / 15.245 ms，TP8 13.213 / 14.927 ms** | 两个物理分片，dummy 权重。逐组复核了同布局的预热、六个生成序列和接受计数 |
 | [A3 双 DIE，TP8 尺寸引擎](docs/shard-engine.md)，128 输入，512 输出 | **31.298 → 18.101 → 16.037 → 14.375 → 13.161 ms/step** | 合成接受。逐步加入 NZ 专家、辅助算子与分档图、共享 W8、Engram 分列及 mHC 融合，最后加入分页注意力和双量化 |
@@ -42,6 +44,8 @@ MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1214-w4a8-Ascend ./bench8.sh
 
 ### 给八卡验证 Agent 的增量测试清单
 
+**循环测试建议**　已设置 `MODEL_DIR`、`DEVICES` 且有本地基础镜像时，运行 `./bench8.sh --offline --version 0.35 --suite both --diagnose --operators`。共六组，每种布局各保留原生、fast-qb 和当前完整候选。只测三组时选 `--suite ep8` 或 `--suite tp8`。当前完整候选、W2 探针选组和失败回退说明见[增量验证](docs/agent-bench8.md#增量验证)。用明确的 `--profiles` 可以固定历史组合。
+
 在常规基线之外，优先验证下列两条路径。可合入同一轮，已在同一轮选中的组无需重复添加。A2 和 A3 使用相同的配置名。先测 EP8 的连续专家归属，再测纯 TP8 的 W2 补齐和 NZ 直读。两种并行方式分别与自己的原生组比较。
 
 | 顺序 | 同轮对照 | 需要回答的问题 |
@@ -49,7 +53,7 @@ MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1214-w4a8-Ascend ./bench8.sh
 | 1 | `native-ep,fast-qb-ep,fast-qb-stream-ep,fast-qb-wo-stream-ep,fast-qb-wo-stream-aux-ep,fast-qb-wo-stream-aux-w8-ep` | 先替换主干和草稿路由专家，再替换 Wo_A、Wo_B，再测辅助算子、分档图和共享专家投影。确认 AllGather、每个 rank 的归属与 40+3 层覆盖 |
 | 2 | `native,fast-qb,fast-qb-wo,fast-qb-wo-nz,fast-qb-wo-nz-draft,fast-qb-wo-nz-draft-aux,fast-qb-wo-nz-draft-aux-w8` | 依次确认 Wo、主干 NZ 专家、草稿 NZ 专家、辅助算子、分档图和共享专家投影的增量收益，记录 W2 实际 K |
 
-已完成基础对照时，可直接运行[八卡增量验证](docs/agent-bench8.md#增量验证)。先测 `native-ep,fast-qb-ep,fast-qb-wo-fused-wkv-ep,fast-qb-wo-paged-ep,fast-qb-wo-sparse-ep`。纯 TP8 对应 `native,fast-qb,fast-qb-wo-fused-wkv,fast-qb-wo-paged`。保留 `--diagnose --operators`。W8 只改共享专家的两次投影，路由专家保持 W4A8。纯 TP8 当 W2 自动探针选 K=320 时可加 `fast-qb-wo-paged-dq,fast-qb-wo-sparse-dq`。核对[分页和双量化的独立对照](docs/shard-engine.md#分页注意力和双量化)。
+要分离每项增益，按[八卡增量验证](docs/agent-bench8.md#增量验证)增加中间组。W8 只改共享专家的两次投影，路由专家保持 W4A8。另见[分页和双量化的独立对照](docs/shard-engine.md#分页注意力和双量化)。
 
 使用 `--diagnose --operators` 在正式计时后额外采集设备事件和 rank 0 的算子时间，见[测试命令与反馈字段](docs/agent-bench8.md#逐算子计时和反馈)。贪心结果不一致的组单列，同轮其他组可用 `report --profiles` 独立复核。以平均 step、P95 和真实接受长度分别判断速度和稳定性。
 

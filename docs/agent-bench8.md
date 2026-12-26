@@ -2,7 +2,7 @@
 
 本指南给持有模型和设备权限的内网 Agent。目标是在**单机八个逻辑设备**上测 DeepSeek V4.1 Flash 的真实解码速度，分别报告平均 step、P95、实际输出 TPS、接受长度和固定 4.661 的折算 TPS。入口为仓库根目录下的 [bench8.sh](../bench8.sh)。
 
-已经跑过原生和 `fast-qb` 的循环验证，下一轮建议从[增量验证](#增量验证)开始。对比两次启动的贪心输出可用[跨轮检查](#跨轮排查贪心漂移)，无需重跑旧镜像。
+已经跑过原生和 `fast-qb` 的循环验证，建议直接使用[增量验证](#增量验证)中的 `--suite both`，或用 `--suite ep8` 先跑三组。固定的旧六组只运行到 Q_B。对比两次启动的贪心输出可用[跨轮检查](#跨轮排查贪心漂移)，无需重跑旧镜像。
 
 ## 逐算子计时和反馈
 
@@ -192,18 +192,43 @@ OUT="$PWD/runs/stream-ep-$(date +%Y%m%d-%H%M%S)"
 
 ### 增量验证
 
-已跑过基础组时，先用一轮较小的清单确认方向。以下命令使用前文的 `MODEL_DIR` 和本地 0.35 openEuler 基础镜像。A3 把 `--soc a2` 改为 `--soc a3`。保留原先测试用的显存比例和种子。
+循环验证每次拉取后先检查 `git rev-parse HEAD` 和 `plan`。以下命令使用前文的 `MODEL_DIR`、`DEVICES` 和本地 0.35 openEuler 基础镜像。A3 把 `--soc a2` 改为 `--soc a3`，也可以省略 `--soc` 自动检测。显存比例、种子、输入输出长度沿用同一口径。真实权重需要加载六次，卡时紧张时先将 `SUITE` 改为 `ep8`。
+
+```bash
+set -euo pipefail
+git rev-parse HEAD
+SUITE=both
+OUT="runs/${SUITE}-$(git rev-parse --short HEAD)-$(date +%Y%m%d-%H%M%S)"
+args=(--soc a2 --version 0.35 --offline --suite "$SUITE" --diagnose --operators
+      --lengths 128,2048 --tokens 512 --repeat 3 --seed 77 --context 8192 --memory 0.90)
+./bench8.sh plan "${args[@]}"
+./bench8.sh all "${args[@]}" --output "$OUT"
+./bench8.sh audit --output "$OUT"
+cat "$OUT/summary.operators.md"
+```
+
+| 选项 | 实际执行顺序 |
+|---|---|
+| `--suite ep8` | `native-ep,fast-qb-ep,fast-qb-wo-add-ep` |
+| `--suite tp8` | `native,fast-qb,fast-qb-wo-add-dq`，探针确认原生 K=288 时第三组自动改为 `fast-qb-wo-add` |
+| `--suite both` | EP8 三组再接纯 TP8 三组。两种布局各自比较 |
+
+`--suite` 随提交选择候选，和固定清单 `--profiles` 二选一。记录 `plan.json` 的 `revision`、`build_profiles` 和探针后的 `profiles`。镜像只为可能用到的功能编译。只有完成 W2 探针后才能确定纯 TP8 的最终清单。显式指定 `-dq` 且 K=288 时仍会报错，不会换组。加载、捕获或逐值校验有一项失败，请保留失败组的首个错误与各 rank 覆盖，按下面的中间组定位。只需复核成功的组时用 `./bench8.sh audit --output "$OUT" --profiles 已完成的组名列表`，不要合并不同版本的结果。
+
+重点回传完整候选和本轮同布局的两个对照，包含 mean、P95、接受长度、实际和折算 TPS、贪心重复是否稳定、首个不同 token 的位置，以及 `summary.operators.md` 的分段和热点。诊断和时间线采集在正式计时之后。保留原生对照不一致的观测值，单独列出通过的配对。
+
+**需要拆分增益时**，下面的清单按分列、分页、稀疏、逆旋转、加法逐项增加。
 
 ```bash
 OUT="runs/paged-ep8-$(date +%Y%m%d-%H%M%S)"
 ./bench8.sh --soc a2 --version 0.35 --offline --output "$OUT" \
-  --profiles native-ep,fast-qb-ep,fast-qb-wo-fused-wkv-ep,fast-qb-wo-paged-ep,fast-qb-wo-sparse-ep \
+  --profiles native-ep,fast-qb-ep,fast-qb-wo-fused-wkv-ep,fast-qb-wo-paged-ep,fast-qb-wo-sparse-ep,fast-qb-wo-inverse-ep,fast-qb-wo-add-ep \
   --diagnose --operators --lengths 128,2048 --tokens 512 --repeat 3 --seed 77
 ./bench8.sh audit --output "$OUT"
 cat "$OUT/summary.operators.md"
 ```
 
-纯 TP8 更换输出目录，组名改为 `native,fast-qb,fast-qb-wo-fused-wkv,fast-qb-wo-paged`。W2 的自动探针确认 physical K 为 320 时，可在同一轮末尾加 `fast-qb-wo-paged-dq,fast-qb-wo-sparse-dq`。K=288 时加 `fast-qb-wo-sparse`。两种布局分别保留本轮原生组。若分列组启动失败，先用下表的 fused 组隔离原因。按第 1 节保留检查记录。
+纯 TP8 更换输出目录，组名改为 `native,fast-qb,fast-qb-wo-fused-wkv,fast-qb-wo-paged`。W2 的自动探针确认 physical K 为 320 时，可在同一轮末尾加 `fast-qb-wo-paged-dq,fast-qb-wo-sparse-dq,fast-qb-wo-inverse-dq,fast-qb-wo-add-dq`。K=288 时加 `fast-qb-wo-sparse,fast-qb-wo-inverse,fast-qb-wo-add`。两种布局分别保留本轮原生组。若分列组启动失败，先用下表的 fused 组隔离原因。按第 1 节保留检查记录。
 
 | 组名 | 继承的配置 | 本组增加的计算 |
 |---|---|---|
@@ -217,6 +242,8 @@ cat "$OUT/summary.operators.md"
 | `fast-qb-wo-sparse-ep` | `fast-qb-wo-paged-ep` | 使用原生 Top-K 的索引与有效长度，替换长上下文 C1/C2 的稀疏注意力 |
 | `fast-qb-wo-sparse` | `fast-qb-wo-paged` | 同上，纯 TP8 |
 | `fast-qb-wo-sparse-dq` | `fast-qb-wo-paged-dq` | 同上，纯 TP8 K=320 并保留双量化 |
+| `fast-qb-wo-inverse`，以及同名加 `-ep` 或 `-dq` | 同后缀 `fast-qb-wo-sparse` | 43 层主干与草稿的逆旋转合入注意力输出 |
+| `fast-qb-wo-add`，以及同名加 `-ep` 或 `-dq` | 同后缀 `fast-qb-wo-inverse` | 共享专家下投影同时加上路由输出，保留 BF16 中间舍入 |
 | `fast-qb-wo-stream-aux-w8-wkv-ep` | `fast-qb-wo-stream-aux-w8-ep` | 仅加 Engram 分列，便于隔离 mHC 收益 |
 | `fast-qb-wo-nz-draft-aux-w8-wkv` | `fast-qb-wo-nz-draft-aux-w8` | 仅加 Engram 分列，便于隔离 mHC 收益 |
 
@@ -227,6 +254,9 @@ cat "$OUT/summary.operators.md"
 5. 分页组镜像要求 `io.dsv41.paged=1`。每个 rank 在加载完成后使用本地 43 层的注意力 sink 和随机 Q、KV 对照 CANN。确认 `hooks.paged910` 中 `checked=4177920`，`t6=2,t5=3,c1=20,c2=18`。这些计数表示捕获覆盖。独立短请求的设备时间线每步应有 5 次 `lx_paged_swa` 和 38 次 `lx_paged_prefix`。L2048 应为 5 次 SWA 和 38 次原生 `SparseFlashMlaVllm`。保留 `paged_swa_kernel_ms`、`paged_prefix_kernel_ms`、`smla_kernel_ms` 和 `smla_interval_ms`。分档图跨界时只在上界覆盖全部可见压缩键的图内启用对应核。
 6. 双量化仅支持已补齐的纯 TP8，要求镜像 `io.dsv41.dual=1`。检查 `hooks.boundary910.dual` 的 `mode=4,routed=40,shared=40`。与同轮 `fast-qb-wo-paged` 比较，主干每层少两次独立量化，保留三层草稿原量化。K=288 跳过带 `-dq` 的组，保留探针结论。
 7. 稀疏组要求新镜像标签 `io.dsv41.sparse=1`。每个 rank 的 `hooks.paged910` 还要有 `sparse_c1=20,sparse_c2=18,sparse_checked=3735552`。在 L2048 时间线中每步应有 38 次 `lx_sparse_gather`、38 次 `lx_paged_sparse`、5 次分页 SWA、零次 `SparseFlashMlaVllm`。保留 `paged_gather_kernel_ms`、`paged_sparse_kernel_ms` 和包含两者的 `smla_interval_ms`。短输入的独立 64 输出采样应仍走分页前缀，正式 512 输出请求会在生成途中跨档。若加载后的逐值检查失败，保存首个失败的 ratio、长度、位置和差值，回退到同布局的分页组。
+
+8. 逆旋转要求 `io.dsv41.inverse=1`、每 rank 的 `hooks.paged910.inverse=43`。相对同布局的 sparse 组，每步少 43 次独立逆旋转，索引器仍会调用旋转核。
+9. 加法融合还要求 `io.dsv41.shared-add=1`、每 rank 的 `hooks.share8.add=43`。主干和草稿共 43 次共享下投影应走融合分支。对照同后缀 inverse 组的专家区间和独立 Add 次数，归约路径保持一致。
 
 ### 同轮比较共享专家
 

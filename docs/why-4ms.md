@@ -4,6 +4,21 @@
 
 4.661 是每轮产出长度，包含主模型的一个 token。它提高 TPS，不能把 26 ms 的一次前向缩短到 4 ms。按各请求分项平均和先平均时延再相除有少量差异。
 
+## 按同一组边界比较
+
+[Yuan 的 AOT 报告](https://github.com/linfeng-yuan/ascend-dsv41-kernels/blob/208b2fce96e35efc4bd0bccdf56547b6b6b9607a/docs/ASCENDC_AOT.md#L283-L300)另有一次八卡服务实测，平均 step 3.5297 ms、产出 4.650501 token、1319.72 token/s。其独立设备采样的典型窗口为 49 条记录。下表沿用[多层分组](https://github.com/linfeng-yuan/vllm-ascend/blob/bfbb08575e75e717da179ca889144da49bbbb918/vllm_ascend/models/deepseek_v41/low_latency/fused_layer.py#L430-L535)，先对每个位置取设备耗时中位数，再相加。没有把间隙计入，不能用合计替代平均 step。PR 的 89 条、3.641 ms 与 AOT 的 49 条、3.5297 ms 属于不同测试。
+
+| 设备记录范围 | A3 EP8 ms | A3 TP8 ms | Yuan AOT ms | TP8 减 Yuan ms |
+|---|---:|---:|---:|---:|
+| Track F，8 个主干组及草稿三层 | 8.50914 | 8.24479 | 2.90932 | +5.33547 |
+| 两次 MIX，含词表投影 | 0.40799 | 0.41355 | 0.09735 | +0.31620 |
+| 其余计算及采样 | 2.64025 | 2.71177 | 0.58793 | +2.12384 |
+| 合计 | 11.55739 | 11.37011 | 3.59460 | +7.77551 |
+
+A3 采用[双 DIE 原生拒绝采样](shard-engine.md#逆旋转和共享专家加法融合)的两项融合版，L128 的独立短请求。约 69% 的 TP8 设备时差在 Track F 内。这个范围含 38 层主干及三层草稿，留出两层单独的 Engram 相关计算。A3 纯 TP8 的该组中，主干专家及共享分支 3.643 ms，mHC 与合并进去的投影 1.902 ms，注意力与输出投影 1.137 ms，两类归约核 0.434 ms，其余 QKV 和路由 0.616 ms，草稿三层 0.514 ms。归约等待可能还落在其他核和空隙中。
+
+这 38 层的路由上投影 1.582 ms，下投影 0.887 ms，合计 2.470 ms。按每个槽位各读一次 INT4 计算，每个 rank 的 38 层权重字节数为 `38 × 36 × 5120 × (576 + 320) / 2`，约 3.14 GB。覆盖全部 40 层则是 3.30 GB，对应两次投影合计 2.606 ms。这里按 W2 补齐后的 K=320 计，不含尺度和激活，未扣除重复命中与缓存复用，实际 HBM 流量还需要硬件计数器。把多个算子合并为一次启动可以省去部分中间读写与调度，投影权重本身仍要读。两端设备、权重格式、采样负载及物理卡数也不同，无法直接从此表单独算出 SuperKernel 的收益。
+
 ## 代码实现与 A3 对应项
 
 下表按 [2fc94e5 版本的 specialized decoder](https://github.com/linfeng-yuan/vllm-ascend/tree/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/models/deepseek_v41/low_latency) 核对。PR 报告每步 89 个 kernel。内核仓库另有一组 3.5297 ms 的 AOT 服务测试，使用不同的后端快照。两组数据及原始 DSL 的移植分析见 [SuperKernel 笔记](yuan-superkernel-910.md)。
@@ -16,7 +31,7 @@
 | 索引和状态 | 长短 ACL 图、元数据重放、索引发布与复用，Engram 查表和投影重叠 | 有 512、1025、8192 三档图，按 CPU 长度上界选择，保留压缩 KV 和索引键写入。长图仍依赖原生 SMLA 和 QLI。Engram 投影列分片后聚合 |
 | 采样和通信 | [spec_decode.py](https://github.com/linfeng-yuan/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/models/deepseek_v41/low_latency/spec_decode.py#L324-L380) 用 UbMem 窗口、词表分片、MIX BF16 LM Head、验证与采样、目标和草稿数据交接 | 保留 vLLM 主干和草稿调度，优化随机采样前缀和，有边界回退。仍有词表聚合、独立验证、草稿准备与输入整理开销 |
 
-## 26 ms 的时间花在哪里
+## 早期 TP2 测试的 26 ms 花在哪里
 
 `results/finalA.kernels.csv` 来自计时结束后额外的 128 输入、32 输出请求。以第 0 层 SMLA 的启动作为周期边界，排除首个预填充周期，取 rank 0 的 7 步。下表按同一时轴分段，重叠的共享专家耗时已落在 MoE 段中。分布可通过 `python3 bench/critical.py results/finalA.kernels.csv` 复核。
 

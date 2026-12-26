@@ -9,7 +9,8 @@ import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'deploy/ascend'))
 from report import (AUX_TP, AUX_EP, W8_EP, W8_TP, WKV_EP, WKV_TP, WKV_PROFILES, FUSED_WKV_EP, FUSED_WKV_TP,
                     PAGED_EP, PAGED_TP, DUAL_TP, PAGED_PROFILES, DUAL_PROFILES, SPARSE_PROFILES,
-                    SPARSE_DQ, SPARSE_EP, check_hooks, DRAFTS, ACCEPTED, PROPOSED)
+                    SPARSE_DQ, SPARSE_EP, INVERSE_EP, INVERSE_DQ, INVERSE_PROFILES, ADD_EP, ADD_DQ, ADD_PROFILES,
+                    check_hooks, DRAFTS, ACCEPTED, PROPOSED)
 import operators
 
 DUAL_PROBES={'tpdual1','tpdual2','tppd2','tpfx2'}
@@ -105,8 +106,7 @@ def read(path, physical, profile, extras=None, *, reject=False):
     return digests,stats
 
 
-def check_paged_reference(path):
-    tests=list(map(json.loads,path.read_text().splitlines()))
+def check_paged_reference(tests):
     assert [(x['t'],x['ratio']) for x in tests]==[(6,1),(6,2),(6,0),(5,0)]
     for x in tests:
         t,r=x['t'],x['ratio']
@@ -124,8 +124,7 @@ def check_paged_reference(path):
     assert sum(x['checked'] for x in tests)==30900224
 
 
-def check_sparse_reference(path):
-    tests=list(map(json.loads,path.read_text().splitlines()))
+def check_sparse_reference(tests):
     assert [(x['ratio'],x['cap']) for x in tests]==[(r,c) for r in (1,2) for c in (8192,1152,16384)]
     for x in tests:
         r,cap=x['ratio'],x['cap']
@@ -170,31 +169,41 @@ def check_paged_trace(root, name, profile, physical, *, long=False):
     assert count('lx_paged_sparseILi2')==(18 if sparse else 0)
     assert calls.get('SparseFlashMlaVllm',0)==(0 if prefix or sparse else 38 if paged else 43)
     assert calls.get('hcom_allReduce',0)==(88 if physical==2 else 0)
+    inverse=profile in INVERSE_PROFILES
+    add=profile in ADD_PROFILES
+    if add:
+        assert count('lx_share_downILi96ELb1E')==43
+        assert all(k['op']!='Add' for k in info['by_stage'] if k['stage']=='expert_and_shared')
+    if profile in SPARSE_PROFILES:
+        assert calls.get('InplacePartialRotaryMul')==(16 if long else 8)+43*(not inverse)
     if long and profile in SPARSE_PROFILES:
-        assert info['records_per_cycle']==(1430 if physical==2 else 1331)-80*dual
+        assert info['records_per_cycle']==(1430 if physical==2 else 1331)-80*dual-43*inverse-43*add
     if not long:
-        assert info['records_per_cycle']==(1210 if physical==1 else 1309)-80*dual
+        assert info['records_per_cycle']==(1210 if physical==1 else 1309)-80*dual-43*inverse-43*add
     print(path.name,'cycles',info['cycles'],'records',info['records_per_cycle'],
           'device ms',round(info['device_cycle_ms'],4),'position ms',round(info['sum_position_medians_ms'],4))
 
 
 def check_rejection_pair(root, prefix, optimized, dyn):
-    """Same physical ranks, layout, inputs and stock sampler in all three runs."""
+    """Same physical ranks, layout, inputs and stock sampler across all paired runs."""
     ep=prefix=='ep'
     suffix='-ep' if ep else ''
     expected=None
     sparse=SPARSE_EP if ep else SPARSE_DQ
+    inverse=INVERSE_EP if ep else INVERSE_DQ
+    add=ADD_EP if ep else ADD_DQ
     for name,profile in ((prefix+'rej2','native'+suffix),(prefix+'qbrej2','fast-qb'+suffix),
-                         ('eppgrej2' if ep else 'tpdqrej2',optimized),(prefix+'sprej2',sparse)):
+                         ('eppgrej2' if ep else 'tpdqrej2',optimized),(prefix+'sprej2',sparse),
+                         (prefix+'rotrej2',inverse),(prefix+'addrej2',add)):
         path=root/(name+'.jsonl')
-        out,_=read(path,2,profile,dyn if profile in (optimized,sparse) else '',reject=True)
+        out,_=read(path,2,profile,dyn if profile in (optimized,sparse,inverse,add) else '',reject=True)
         with path.open() as f:
             counters=[x['counters'] for x in map(json.loads,f) if x['kind']=='timing']
         if expected is None:
             expected=out,counters
         assert len(out)==7 and len(counters)==6 and (out,counters)==expected,(prefix,name)
         for long in (False,True):
-            if profile in (optimized,sparse):
+            if profile in (optimized,sparse,inverse,add):
                 check_paged_trace(root,name,profile,2,long=long)
                 continue
             trace=root/(name+('L' if long else '')+'kernels.csv')
@@ -212,8 +221,21 @@ def main():
     ap=argparse.ArgumentParser()
     ap.add_argument('root',type=Path,nargs='?',default=Path(__file__).resolve().parent)
     a=ap.parse_args()
-    check_paged_reference(a.root/'pagedcheck.jsonl')
-    check_sparse_reference(a.root/'sparsecheck.jsonl')
+    def results(prefix):
+        return list(map(json.loads,(a.root/(prefix+'check.jsonl')).read_text().splitlines()))
+    check_paged_reference(results('paged'))
+    check_sparse_reference(results('sparse'))
+    rotated=results('inverse')
+    assert len(rotated)==10 and all(x['rotate'] is True for x in rotated)
+    check_paged_reference(rotated[:4])
+    check_sparse_reference(rotated[4:])
+    adds=results('add')
+    assert [(t['t'],t['mode']) for t in adds]==[(6,1),(6,3),(5,1),(5,3)]
+    for a0 in adds:
+        assert a0['checked']==196*a0['t']*5120 and a0['repeats']==64
+        assert len(a0['us'])==2 and all(len(v)==64 for v in a0['us'])
+        assert all(math.isfinite(t) and t>0 for v in a0['us'] for t in v)
+        assert a0['medians']==list(map(median,a0['us']))
     meta='meta910,engram910,scan910'
     dyn=meta+',dynamic910'
     check_rejection_pair(a.root,'ep',PAGED_EP,dyn)
@@ -243,8 +265,9 @@ def main():
         (1,'tpnative1','native',[('tpdual1',FUSED_WKV_TP),('tppage1',FUSED_WKV_TP)]),
         (2,'tpnative2','native',[('tpfull2',FUSED_WKV_TP),('tpdual2',FUSED_WKV_TP),
                                  ('tppd2',FUSED_WKV_TP),('tpfx2',FUSED_WKV_TP)]),
-        (1,'eprej1','native-ep',[('eppr1',FUSED_WKV_EP),('epfxr1',FUSED_WKV_EP),('eppgrej1',PAGED_EP)]),
-        (1,'tprej1','native',[('tpdqrej1',DUAL_TP)]),
+        (1,'eprej1','native-ep',[('eppr1',FUSED_WKV_EP),('epfxr1',FUSED_WKV_EP),
+                                 ('eppgrej1',PAGED_EP),('epaddrej1',ADD_EP)]),
+        (1,'tprej1','native',[('tpdqrej1',DUAL_TP),('tpaddrej1',ADD_DQ)]),
         (2,'native2','native-ep',[('eppg2',PAGED_EP)]),
         (2,'tpnative2','native',[('tppg2',PAGED_TP),('tpdq2',DUAL_TP)])]:
         reject='rej' in ref
@@ -257,7 +280,7 @@ def main():
         for name,profile in tests:
             assert check_requests(name,profile)==baseline,(ref,name,'tokens or acceptance differ')
             check_paged_trace(a.root,name,profile,n)
-            if name in ('eppg2','tppg2','tpdq2','tpdqrej1'):
+            if name in ('eppg2','tppg2','tpdq2','tpdqrej1','epaddrej1','tpaddrej1'):
                 check_paged_trace(a.root,name,profile,n,long=True)
     for native,baseline,fast,fused in [('eprej1','native-ep','epbrej1',FUSED_WKV_EP),
                                        ('tprej1','native','tpbrej1',FUSED_WKV_TP)]:

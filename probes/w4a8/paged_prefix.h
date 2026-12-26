@@ -109,10 +109,11 @@ __aicore__ inline void prefix_cube(GM_ADDR query, GM_ADDR swa, GM_ADDR cmp, GM_A
     }
 }
 }
-template<int Ratio,bool Sparse>
+template<int Ratio,bool Sparse,int Rotate>
 __aicore__ inline void lx_attention_body(GM_ADDR q,GM_ADDR swa,GM_ADDR sink,GM_ADDR seq,
         GM_ADDR score,GM_ADDR prob,GM_ADDR pv,GM_ADDR out,GM_ADDR table,GM_ADDR cmp,GM_ADDR ct,
-        int capacity,int pages,int windowStride,int cpages,int stride,GM_ADDR lengths){
+        int capacity,int pages,int windowStride,int cpages,int stride,GM_ADDR lengths,
+        GM_ADDR co,GM_ADDR sn,GM_ADDR lut,int cs,int ss){
 
     int i=GetBlockIdx();
     int t=i;
@@ -128,33 +129,35 @@ __aicore__ inline void lx_attention_body(GM_ADDR q,GM_ADDR swa,GM_ADDR sink,GM_A
     }
     if ASCEND_IS_AIC prefix_cube<Ratio,Sparse>(q,swa,cmp,score,prob,pv,end,t,table,ct,pages,windowStride,cpages,stride,count);
     if ASCEND_IS_AIV {
-        if(count>0)vector<0,2>(sink,score,prob,pv,out,end,Ratio,t,i%2,nullptr,nullptr,nullptr,count);
-        else vector<0,1>(sink,score,prob,pv,out,end,Ratio,t,i%2,nullptr,nullptr,nullptr,count);
+        if(count>0)vector<Rotate,2>(sink,score,prob,pv,out,end,Ratio,t,i%2,co,sn,lut,count,cs,ss);
+        else vector<Rotate,1>(sink,score,prob,pv,out,end,Ratio,t,i%2,co,sn,lut,count,cs,ss);
     }
 }
-template<int Ratio>
+template<int Ratio,int Rotate>
 __global__ __aicore__ void lx_paged_prefix(GM_ADDR q,GM_ADDR swa,GM_ADDR sink,GM_ADDR seq,
         GM_ADDR score,GM_ADDR prob,GM_ADDR pv,GM_ADDR out,GM_ADDR table,GM_ADDR cmp,GM_ADDR ct,
-        int capacity,int pages,int windowStride,int cpages,int stride){
+        int capacity,int pages,int windowStride,int cpages,int stride,
+        GM_ADDR co,GM_ADDR sn,GM_ADDR lut,int cs,int ss){
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
-    lx_attention_body<Ratio,false>(q,swa,sink,seq,score,prob,pv,out,table,cmp,ct,
-                                   capacity,pages,windowStride,cpages,stride,nullptr);
+    lx_attention_body<Ratio,false,Rotate>(q,swa,sink,seq,score,prob,pv,out,table,cmp,ct,
+                                   capacity,pages,windowStride,cpages,stride,nullptr,co,sn,lut,cs,ss);
 }
-template<int Ratio>
+template<int Ratio,int Rotate>
 __global__ __aicore__ void lx_paged_sparse(GM_ADDR q,GM_ADDR swa,GM_ADDR sink,GM_ADDR seq,
         GM_ADDR score,GM_ADDR prob,GM_ADDR pv,GM_ADDR out,GM_ADDR table,GM_ADDR cmp,GM_ADDR lens,
-        int capacity,int pages,int windowStride){
+        int capacity,int pages,int windowStride,
+        GM_ADDR co,GM_ADDR sn,GM_ADDR lut,int cs,int ss){
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
-    lx_attention_body<Ratio,true>(q,swa,sink,seq,score,prob,pv,out,table,cmp,nullptr,
-                                  capacity,pages,windowStride,0,0,lens);
+    lx_attention_body<Ratio,true,Rotate>(q,swa,sink,seq,score,prob,pv,out,table,cmp,nullptr,
+                                  capacity,pages,windowStride,0,0,lens,co,sn,lut,cs,ss);
 }
-#define LX_SPARSE_CALL(R) lx_paged_sparse<R><<<6,nullptr,stream>>>(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[12],a[13],capacity,pages,windowStride)
-extern "C" void lx_sparse(void *stream,int ratio,int capacity,int pages,int windowStride,int cpages,int stride,uint8_t** a){
-    if(ratio==1){LX_G(1,36);LX_SPARSE_CALL(1);}
-    if(ratio==2){LX_G(2,36);LX_SPARSE_CALL(2);}
+#define LX_SPARSE_CALL(R,Q) lx_paged_sparse<R,Q><<<6,nullptr,stream>>>(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[12],a[13],capacity,pages,windowStride,a[14],a[15],a[16],cs,ss)
+extern "C" void lx_sparse(void *stream,int ratio,int capacity,int pages,int windowStride,int cpages,int stride,int cs,int ss,uint8_t** a){
+    if(ratio==1){LX_G(1,36);if(a[14]){LX_SPARSE_CALL(1,2);}else{LX_SPARSE_CALL(1,0);}}
+    if(ratio==2){LX_G(2,36);if(a[14]){LX_SPARSE_CALL(2,2);}else{LX_SPARSE_CALL(2,0);}}
 }
-#define LX_PREFIX_CALL(R) lx_paged_prefix<R><<<6,nullptr,stream>>>(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[9],a[10],capacity,pages,windowStride,cpages,stride)
-extern "C" void lx_prefix(void *stream,int ratio,int capacity,int pages,int windowStride,int cpages,int stride,uint8_t** a){
-    if(ratio==1){LX_PREFIX_CALL(1);}
-    if(ratio==2){LX_PREFIX_CALL(2);}
+#define LX_PREFIX_CALL(R,Q) lx_paged_prefix<R,Q><<<6,nullptr,stream>>>(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[9],a[10],capacity,pages,windowStride,cpages,stride,a[14],a[15],a[16],cs,ss)
+extern "C" void lx_prefix(void *stream,int ratio,int capacity,int pages,int windowStride,int cpages,int stride,int cs,int ss,uint8_t** a){
+    if(ratio==1){if(a[14]){LX_PREFIX_CALL(1,2);}else{LX_PREFIX_CALL(1,0);}}
+    if(ratio==2){if(a[14]){LX_PREFIX_CALL(2,2);}else{LX_PREFIX_CALL(2,0);}}
 }

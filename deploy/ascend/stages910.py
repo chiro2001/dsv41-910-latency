@@ -83,7 +83,7 @@ def stages(dt, records):
             qend=q[i-1]+width if native else front[i-1]+2
             put('qkv',q[i-1],qend)
             put('index_kv',qend,attention_start(a))
-        assert key(a+1)=='InplacePartialRotaryMul'
+        assert key(a+1)=='InplacePartialRotaryMul' or ('lx_paged_' in key(a) and 'lx_wo8' in key(a+1))
         put('smla',attention_start(a),a+1)
         h=all_post[2*i] if native else next(j for j in range(a,att[i+1]) if key(j)=='lxr_mhc910_fast' or j in fused_gate)
         r=[j for j in range(a,att[i+1]) if key(j)=='hcom_allReduce']

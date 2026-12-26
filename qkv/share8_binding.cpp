@@ -7,6 +7,7 @@
 namespace {
 extern "C" void shared_up(void*,uint8_t*,uint8_t*,uint8_t*,int,int);
 extern "C" void shared_down(void*,int,int,uint8_t**);
+extern "C" void shared_down_add(void*,int,int,uint8_t**);
 uint8_t* checked(const at::Tensor &v,const at::Tensor &ref,at::ScalarType dtype,int64_t count) {
     TORCH_CHECK(v.device()==ref.device() && v.scalar_type()==dtype && v.numel()==count);
     TORCH_CHECK(v.is_contiguous() && reinterpret_cast<uintptr_t>(v.data_ptr())%32==0);
@@ -33,7 +34,7 @@ at::Tensor up(const at::Tensor& input,const at::Tensor& weight,int64_t mode) {
     return output;
 }
 at::Tensor down(const at::Tensor& act,const at::Tensor& weight,const at::Tensor& ws,
-                const at::Tensor& xs,int64_t mode) {
+                const at::Tensor& xs,int64_t mode,const std::optional<at::Tensor>& routed) {
     const int t=act.size(0);
     TORCH_CHECK((t==5||t==6) && act.dim()==2 && act.size(1)==288 && (mode==1||mode==3));
     TORCH_CHECK(weight.dim()==4 && weight.size(0)==20 && weight.size(1)==9 &&
@@ -45,12 +46,18 @@ at::Tensor down(const at::Tensor& act,const at::Tensor& weight,const at::Tensor&
     auto c=checked(ws,act,at::kBFloat16,5120);
     auto d=checked(xs,act,at::kFloat,t);
     auto e=checked(raw,act,at::kInt,t*5120);
+    uint8_t* residual=nullptr;
+    if(routed){
+        TORCH_CHECK(routed->sizes()==output.sizes());
+        residual=checked(*routed,act,at::kBFloat16,t*5120);
+    }
     auto f=checked(output,act,at::kBFloat16,t*5120);
     auto stream=c10_npu::getCurrentNPUStream().stream();
     at_npu::native::OpCommand cmd;
     cmd.Name("lxr_share8_down").SetCustomHandler([=](){
-        uint8_t* args[]={a,b,c,d,e,f};
-        shared_down(stream,t,mode,args);
+        uint8_t* args[]={a,b,c,d,e,f,residual};
+        if(residual) shared_down_add(stream,t,mode,args);
+        else shared_down(stream,t,mode,args);
         return 0;
     });
     cmd.Run();
@@ -59,7 +66,7 @@ at::Tensor down(const at::Tensor& act,const at::Tensor& weight,const at::Tensor&
 }
 TORCH_LIBRARY(lxr_share8,m) {
     m.def("up(Tensor input, Tensor packed, int mode) -> Tensor");
-    m.def("down(Tensor act, Tensor packed, Tensor ws, Tensor xs, int mode) -> Tensor");
+    m.def("down(Tensor act, Tensor packed, Tensor ws, Tensor xs, int mode, Tensor? routed=None) -> Tensor");
     m.impl("up",c10::DispatchKey::PrivateUse1,&up);
     m.impl("down",c10::DispatchKey::PrivateUse1,&down);
 }

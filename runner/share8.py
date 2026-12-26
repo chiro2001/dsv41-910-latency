@@ -9,10 +9,13 @@ _ready={}
 _active=set()
 _captured=set()
 _from_gate=None
+_merged=set()
 
 
 def coverage():
-    return dict(ready=len(_ready),captured=len(_captured),active=len(_active))
+    stats=dict(ready=len(_ready),captured=len(_captured),active=len(_active))
+    if _merged:stats.update(add=len(_merged))
+    return stats
 
 
 def _pack(w,width):
@@ -29,18 +32,22 @@ def _swiglu(self,raw,sx):
         activate_left=True,quant_mode=1,swiglu_mode=1,clamp_limit=self.swiglu_limit)
 
 
-def _forward(self,x,state,verify=False):
+def _forward(self,x,state,verify=False,routed=None):
     u,d,up,down=state
     a,b=self.layer.gate_up_proj,self.layer.down_proj
     prior=_from_gate(x,'shared') if _from_gate is not None else None
     q,s=n.npu_dynamic_quant(x) if prior is None else prior
     raw=torch.ops.lxr_share8.up(q,up,u)
     act,scale=_swiglu(self,raw,s)
-    out=torch.ops.lxr_share8.down(act,down,b.weight_scale,scale,d)
+    out=torch.ops.lxr_share8.down(act,down,b.weight_scale,scale,d,routed)
     if verify:
         ref=n.npu_quant_matmul(q,a.weight,a.weight_scale,output_dtype=torch.int32)
         ra,rs=_swiglu(self,ref,s)
         y=n.npu_quant_matmul(ra,b.weight,b.weight_scale,pertoken_scale=rs,output_dtype=torch.bfloat16)
+        if os.getenv('LX_SHARE_ADD')=='1':
+            added=torch.ops.lxr_share8.down(act,down,b.weight_scale,scale,d,x)
+            if not torch.equal(added.cpu(),(y+x).cpu()) or not torch.isfinite(added).all().item():
+                raise RuntimeError('Shared BF16 add validation failed')
         for name,v,w in [('up',raw,ref),('act',act,ra),('scale',scale,rs),('down',out,y)]:
             if not torch.equal(v.cpu(),w.cpu()) or not torch.isfinite(v).all().item():
                 raise RuntimeError('TP8 shared validation failed for '+name)
@@ -72,6 +79,24 @@ def install():
     if u not in (1,3,7,11) or d not in (1,3):
         raise ValueError('Unknown TP8 shared mode')
     torch.ops.load_library(str(Path(__file__).resolve().parents[1]/'qkv/build/share8.so'))
+    merge=os.getenv('LX_SHARE_ADD')=='1'
+    if merge:
+        from vllm_ascend.ops.fused_moe.fused_moe import AscendMoERunner as Runner
+        enabled=Runner._shared_gate_add_enabled.fget
+        def gate_add(self):
+            shared=getattr(self,'ascend_shared_experts',None)
+            if id(shared) not in _ready or not torch.npu.is_current_stream_capturing():
+                return enabled(self)
+            if (self._megamoe_shared_expert_fused or not self._plain_tail_add
+                or shared.parallel_mode().name!='TENSOR_PARALLEL' or shared.multistream_overlap
+                or self.routed_scaling_factor!=1 or self.routed_output_transform is not None
+                or self.moe_config.hidden_dim!=5120 or self.moe_config.hidden_dim_unpadded not in (0,5120)
+                or getattr(shared.layer,'expert_gate',None) is not None or self._fused_output_is_reduced):
+                raise ValueError(('Unsupported shared add',self._plain_tail_add,self.routed_scaling_factor,
+                                  self.moe_config.hidden_dim,self.moe_config.hidden_dim_unpadded,
+                                  self._fused_output_is_reduced))
+            return True
+        Runner._shared_gate_add_enabled=property(gate_add)
     modules=[]
     init,orig,load=S.__init__,S.forward,R.load_model
     def construct(self,*args,**kwargs):
@@ -91,16 +116,22 @@ def install():
             early_reduce_scatter=False,routed_output=None,routed_output_is_reduced=False):
         state=_ready.get(id(self))
         x=prepared_input.hidden_states
-        if (state and submitted_gate_up is None and routed_output is None and not early_reduce_scatter
+        add=merge and routed_output is not None and state is not None
+        if add and (not torch.npu.is_current_stream_capturing() or routed_output_is_reduced
+                    or routed_output.dtype!=torch.bfloat16 or routed_output.shape!=x.shape or defer_output_wait):
+            raise ValueError('Expected local BF16 routed result before TP reduction')
+        if (state and submitted_gate_up is None and (routed_output is None or add) and not early_reduce_scatter
             and not self.multistream_overlap and not prepared_input.is_gathered
             and self._select_mlp_path().name=='A8_INT_FUSED'
             and x.ndim==2 and x.shape[0] in (5,6) and x.shape[1]==5120 and x.is_contiguous()
             and x.dtype==torch.bfloat16 and x.device==state[2].device):
-            out=_forward(self,x,state)
+            out=_forward(self,x,state,routed=routed_output)
+            if add:_merged.add(id(self))
             _active.add(id(self))
             if torch.npu.is_current_stream_capturing():
                 _captured.add(id(self))
             return self._apply_output_gate(x,out)
+        if add:raise RuntimeError('Expected prepared TP8 shared projection')
         return orig(self,prepared_input,milestones,defer_output_wait,submitted_gate_up,
                     early_reduce_scatter,routed_output,routed_output_is_reduced)
     S.__init__,S.forward,R.load_model=construct,run,loaded
