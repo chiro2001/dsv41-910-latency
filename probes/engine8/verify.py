@@ -150,6 +150,35 @@ def check_paged_trace(root, name, profile, physical, *, long=False):
           'device ms',round(info['device_cycle_ms'],4),'position ms',round(info['sum_position_medians_ms'],4))
 
 
+def check_rejection_pair(root, prefix, optimized, dyn):
+    """Same physical ranks, layout, inputs and stock sampler in all three runs."""
+    ep=prefix=='ep'
+    suffix='-ep' if ep else ''
+    expected=None
+    for name,profile in ((prefix+'rej2','native'+suffix),(prefix+'qbrej2','fast-qb'+suffix),
+                         ('eppgrej2' if ep else 'tpdqrej2',optimized)):
+        path=root/(name+'.jsonl')
+        out,_=read(path,2,profile,dyn if profile==optimized else '',reject=True)
+        with path.open() as f:
+            counters=[x['counters'] for x in map(json.loads,f) if x['kind']=='timing']
+        if expected is None:
+            expected=out,counters
+        assert len(out)==7 and len(counters)==6 and (out,counters)==expected,(prefix,name)
+        for long in (False,True):
+            if profile==optimized:
+                check_paged_trace(root,name,profile,2,long=long)
+                continue
+            trace=root/(name+('L' if long else '')+'kernels.csv')
+            info=operators.summarize(trace)
+            native=profile.startswith('native')
+            assert info['stage_map']==('T6K5-native-v1' if native else 'T6K5-QB-v1')
+            assert info['cycles']>=6 and info['fixed_order'] and len(info['stage_cycle_ms'])==19
+            assert abs(sum(info['stage_cycle_ms'].values())-info['device_cycle_ms'])<1e-5
+            assert info['records_per_cycle']==(2466 if ep else 2337) - (0 if native else 700)
+            calls={r['op']:r['calls_per_step'] for r in info['by_name']}
+            assert calls['SparseFlashMlaVllm']==43 and calls['hcom_allReduce']==88
+
+
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument('root',type=Path,nargs='?',default=Path(__file__).resolve().parent)
@@ -157,6 +186,8 @@ def main():
     check_paged_reference(a.root/'pagedcheck.jsonl')
     meta='meta910,engram910,scan910'
     dyn=meta+',dynamic910'
+    check_rejection_pair(a.root,'ep',PAGED_EP,dyn)
+    check_rejection_pair(a.root,'tp',DUAL_TP,dyn)
     groups=[
         (1,'native1','native-ep',[('epaux1',AUX_EP,dyn),('epfull1',FUSED_WKV_EP,dyn)]),
         (1,'tpnative1','native',[('tpnz1','fast-qb-wo-nz-draft',''),('tpdyn1','fast-qb-wo-nz-draft',dyn),

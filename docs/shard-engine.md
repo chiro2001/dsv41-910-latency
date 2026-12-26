@@ -181,6 +181,23 @@ EP8 与 TP8 双量化的短输入平均只差 0.024 ms。长输入中 TP8 少 0.
 
 每个长输入周期保留 38 个原生稀疏注意力、5 个分页 SWA。长输入相对短输入的设备周期增量中，约 86% 到 87% 位于主干注意力和索引与压缩 KV 两个区间。按上述 Yuan 的近似分组重新统计 L128，EP8 的 Track F、MIX、其余位置分别为 8.313、0.407、2.660 ms，TP8 双量化对应 8.710、0.414、2.727 ms。
 
+## 双 DIE 拒绝采样复测
+
+关闭合成接受判定，保留拒绝采样和两个 rank 的实际通信。其余六个分片的贡献仍由本地结果模拟。下表的每对耗时为稳态均值与 P95。EP8 两个输入长度分别保留 252、251 个间隔，纯 TP8 分别保留 247、252 个。两个布局的原生输出不同，只在相同布局内比较。每个候选的预热与六个生成序列哈希、六次接受计数都与本组原生配置一致。
+
+| 配置 | L128 平均 / P95 ms | L2048 平均 / P95 ms | L128 / L2048 折算 token/s | 设备时间线 |
+|---|---:|---:|---:|---|
+| [native-ep](../probes/engine8/eprej2.jsonl) | 27.890 / 29.133 | 28.318 / 29.342 | 167.1 / 164.6 | [短](../probes/engine8/eprej2kernels.csv) · [长](../probes/engine8/eprej2Lkernels.csv) |
+| [fast-qb-ep](../probes/engine8/epqbrej2.jsonl) | 23.447 / 24.679 | 23.869 / 24.930 | 198.8 / 195.3 | [短](../probes/engine8/epqbrej2kernels.csv) · [长](../probes/engine8/epqbrej2Lkernels.csv) |
+| [fast-qb-wo-paged-ep](../probes/engine8/eppgrej2.jsonl) | **13.242 / 14.828** | **15.245 / 16.218** | 352.0 / 305.7 | [短](../probes/engine8/eppgrej2kernels.csv) · [长](../probes/engine8/eppgrej2Lkernels.csv) |
+| [native](../probes/engine8/tprej2.jsonl) | 31.405 / 32.037 | 31.812 / 32.466 | 148.4 / 146.5 | [短](../probes/engine8/tprej2kernels.csv) · [长](../probes/engine8/tprej2Lkernels.csv) |
+| [fast-qb](../probes/engine8/tpqbrej2.jsonl) | 26.953 / 27.783 | 27.389 / 28.025 | 172.9 / 170.2 | [短](../probes/engine8/tpqbrej2kernels.csv) · [长](../probes/engine8/tpqbrej2Lkernels.csv) |
+| [fast-qb-wo-paged-dq](../probes/engine8/tpdqrej2.jsonl) | **13.213 / 14.167** | **14.927 / 15.097** | 352.8 / 312.3 | [短](../probes/engine8/tpdqrej2kernels.csv) · [长](../probes/engine8/tpdqrej2Lkernels.csv) |
+
+相对 fast-qb 系列，整套后续改动在 EP8 省下 10.205 / 8.624 ms，在纯 TP8 省下 13.740 / 12.462 ms。两种最终配置分别比合成接受判定时多 0.105 / 0.205 和 0.052 / 0.091 ms。两次测量的生成序列和步数也有变化。部分原生组运行时，主机有低优先级的独立编译任务。不能把小幅差值直接解读为拒绝采样的独占开销。
+
+本组 dummy logits 的平均产出约 5.69 到 5.79，表中仍按 4.661 折算。八路实测要重新核对真实路由、最慢 rank 等待、采样结果与精度。
+
 ## 复跑与复核
 
 在 [A3 环境](reproduce.md)中准备清单中的 1214 元数据后，按实际分配设置 `DIES`。以下在仓库根目录执行。一次只启动一组。每次在 `probes/engine8/test.XXXXXX` 下单独输出，失败时查 `log`。
@@ -192,6 +209,9 @@ source moe/vendor.sh
 python3 runner/reduce.py --source conf/1214 --output models/e384 --experts 384 --draft-experts 128
 bash deploy/ascend/inside.sh build 1 1 1 1 1 1 1 1
 ASCEND_RT_VISIBLE_DEVICES=0 python3 probes/engine8/check_paged.py
+for profile in native-ep fast-qb-ep fast-qb-wo-paged-ep native fast-qb fast-qb-wo-paged-dq; do
+  DIES=0,1 TRACE_RANK0=1 TRACE_LONG=1 bash probes/engine8/replay.sh --profile "$profile" --reject || break
+done
 DIES=0 bash probes/engine8/replay.sh --profile native-ep
 DIES=0,1 bash probes/engine8/replay.sh --profile native
 DIES=0,1 TRACE_RANK0=1 bash probes/engine8/replay.sh --profile fast-qb
