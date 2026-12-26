@@ -1,6 +1,6 @@
 # DeepSeek V4.1 Flash on Ascend 910 A3
 
-**W4A8 低时延推理实验** · [MITNC-1.1](LICENSE) · [八卡验证计划](docs/tp8-plan.md) · [计时方法](docs/measurement.md)
+**W4A8 低时延推理实验** · [MITNC-1.1](LICENSE) · [算子清单与 SuperKernel](docs/kernels-910.md) · [八卡验证计划](docs/tp8-plan.md) · [计时方法](docs/measurement.md)
 
 本项目研究如何降低昇腾 910 A3 上 DeepSeek V4.1 Flash 的单请求解码时延。目标配置为八卡 TP8、BS=1、DSpark K=5。仓库包含 Ascend C 算子、vLLM-Ascend worker 插件、路由回放和可离线复核的测量数据。
 
@@ -9,8 +9,10 @@
 | 实验范围 | 度量结果 | 如何解读 |
 |---|---:|---|
 | [A3 TP2 引擎](docs/engine.md)，128 输入，1280 输出 | **40.103 → 26.568 ms/step** | 同配置减少 33.75%，实测 decode 116.33 → 175.47 token/s。采用 dummy 权重与合成接受判定 |
-| [TP8 单分片](docs/tp8-priority.md)，40 层主干与 3 层草稿 | **13.031 ms** | 每层独立的 dummy 专家权重，回放引擎专家编号。无跨卡通信及完整采样 |
+| [TP8 单分片](docs/tp8-fusion.md)，40 层主干与 3 层草稿 | **13.009 → 12.228 ms** | 192 对回放，逐层独立 dummy 专家权重，保留归约位置。无跨卡通信及完整采样 |
 | [TP8 尺寸、两 rank 归约](docs/yuan-fastpath.md) | **16.332 → 12.842 ms** | 主干循环使用 4 组专家权重，86 次两路 HCCL 归约。与上一行的权重复用、路由均不同 |
+
+[追加的固定槽位调度测试](docs/tp8-fusion.md#追加试验tp8-主干固定槽位调度)中，slot12 两轮首次捕获分别为 11.843 和 12.148 ms。第二轮重复捕获为 12.238 ms，当前按约 **12 ms 本地计算**评估。
 
 每轮 4.661 token 是 TP2 引擎对照中给定的合成期望。单分片和两 rank 回放不产出 token，不用于换算八卡 TPS。全部引擎请求都用程序生成的输入，测试不涉及线上用户请求。
 
@@ -34,7 +36,7 @@ bash bench/verify_public.sh
 | W4A8 路由专家 | [INT4 Cube 流水](moe/a3_stream.asc)、[激活、再量化与合并](moe/a3_vector.asc)、[与 CANN 的对照](docs/w4a8-ep8.md) |
 | mHC 与投影融合 | [mHC](mhc/exact/fast/kernel.asc)、[门控融合](probes/w4a8/gate.asc)、[跨层边界](probes/w4a8/join.py) |
 | Attention | [QKV](qkv/packed.asc)、[SMLA 与索引](attention/attention910.py)、[TP8 Wo_A](probes/w4a8/wogen.py) |
-| 调度与回放 | [vLLM 插件](runner/)、[43 层图](probes/w4a8/faststack.py)、[独立权重对照](probes/w4a8/rank_probe.py)、[EP8](docs/ep8-screen.md) |
+| 调度与回放 | [vLLM 插件](runner/)、[43 层图](probes/w4a8/faststack.py)、[独立权重对照](probes/w4a8/rank_probe.py)、[43 层融合实验](probes/w4a8/p0rank.py)、[EP8](docs/ep8-screen.md) |
 | 架构参考 | [950DT 的时延来源](docs/why-4ms.md)、[Track F 移植分析](docs/yuan-superkernel-910.md)、[PyPTO 对照](docs/pypto-910.md) |
 
 ## 参考与许可

@@ -47,6 +47,19 @@ python3 p0.py
 python3 p0screen.py | tee p0_local.log
 ```
 
+### 43 层权重排布、融合与并行布局
+
+按第 1 节编译公共内核后，在仓库根目录执行。脚本自行编译探针，输出到独立临时子目录，不会覆盖归档结果。一次只执行一个测试脚本。默认读取逻辑设备 0，可用 `DIE` 设置可见设备。
+
+```bash
+bash probes/w4a8/p01_repro.sh confirm   # 两轮 TP8 融合对照及相对时间线
+bash probes/w4a8/p01_repro.sh full      # 包含 confirm 及预排布、分块、收尾消融
+bash probes/w4a8/p01_repro.sh ep        # EP4、EP8 各两轮
+bash probes/w4a8/p01_repro.sh slots     # 主干固定槽位与 96 组逐层输出对照
+```
+
+`full` 和 `slots` 需要约 72.1 GiB 额外的主机内存。测试机有 128 GiB 的主机内存配额。单 DIE 可用显存为 64 GiB。范围和数值检查见[融合记录](tp8-fusion.md)。
+
 ## 3. TP2 裁剪引擎对照
 
 在仓库根目录按 [x0ken0 的 1214 量化版本](https://www.modelscope.cn/models/x0ken0/DeepSeek-V4.1-Flash-1214-w4a8-Ascend) 的原始条款取得配置与分词器。仅将 [清单](../env/1214.sha256) 内的六个文件放入 `conf/1214/`。参考版本标识为 `ddde0ef06c9ecca0bbf94557c0a5fc83894121fe`。不需要下载权重。确认可用逻辑设备 0 和 1。使用新的输出名，防止已有结果被覆盖。

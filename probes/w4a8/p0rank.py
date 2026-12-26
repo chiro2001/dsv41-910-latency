@@ -1,0 +1,238 @@
+"""TP8 one rank, identical inputs and 40+3 independent expert banks.
+
+With --packed, each physical W4 slot alternates between NZ and offline packed bytes.
+36 GiB per layout cannot both fit in 64 GiB alongside the rest of
+the graph. Copies run outside events and each chunk has its own warmup.
+"""
+import ctypes as ct
+
+import argparse,os,time
+from pathlib import Path
+import torch,torch_npu as n
+import numpy as np
+import faststack as mod
+import p0
+import ep_rank
+import rank_trials
+from moe.a3_adapter import load_kernels
+from types import SimpleNamespace
+from chain import launch,qkv
+from mix import ptr
+from moe.fast_moe import FastMoE
+from attention.attention910 import PAGE
+
+
+class Banks:
+    def __init__(self,stages,stream):
+        self.stream=stream
+        self.which='nz'
+        self.host=[]
+        self.device=[]
+        self.fn=ct.CDLL("libascendcl.so").aclrtMemcpy
+        self.fn.argtypes=[ct.c_void_p,ct.c_size_t,ct.c_void_p,ct.c_size_t,ct.c_int]
+        self.fn.restype=ct.c_int
+        for stage in stages:
+            for up,down in stage.routed:
+                for (w,_,_),tile in ((up,320),(down,1024)):
+                    assert w.dtype==torch.int32 and w.is_contiguous() and not w.storage_offset()
+                    assert w.nbytes == w.untyped_storage().nbytes()
+                    packed=p0.pack(w,tile)
+                    assert w.shape==packed.shape and packed.nbytes==w.nbytes
+                    stream.synchronize()
+                    h1=torch.empty(w.nbytes,dtype=torch.uint8,device='cpu')
+                    h2=torch.empty_like(h1)
+                    self.copy(h1,w,2)
+                    self.copy(h2,packed,2)
+                    self.host.append({'nz':h1,'packed':h2})
+                    self.device.append(w)
+                    del packed
+            print('staged',len(self.host),'weights',flush=True)
+    def copy(self,out,inp,direction):
+        assert out.nbytes==inp.nbytes
+        rc=self.fn(out.data_ptr(),out.nbytes,inp.data_ptr(),inp.nbytes,direction)
+        if rc:raise RuntimeError(('aclrtMemcpy',rc))
+    def switch(self,kind):
+        if self.which==kind:return
+        self.stream.synchronize()
+        start=time.perf_counter()
+        for w,h in zip(self.device,self.host):self.copy(w,h[kind],1)
+        self.which=kind
+        print('switch',kind,round(time.perf_counter()-start,2),'seconds',flush=True)
+
+class Packed:
+    def __init__(self,stream):
+        self.handle=ct.CDLL(str(Path('p0build/a3streambuild/liblx_a3_stream.so').resolve()))
+        self.fn=self.handle.lx_p0_gemm_launch
+        self.fn.argtypes=[ct.c_void_p]*6+[ct.c_uint32]*6
+        self.fn.restype=None
+        self.stream=stream.npu_stream
+    def __call__(self,q,tags,w,sc,tile,sched):
+        m,k=q.shape
+        e,kw,n8=w.shape
+        n=n8*8
+        tile,sched=((9,0) if k==5120 else (2,0))
+        assert kw==k and (k,n) in [(5120,640),(320,5120)] and m in (15,36)
+        assert tags.numel()==m and tags.dtype==torch.int32 and sc.shape==(e,1,n)
+        out=torch.empty((m*2,n),device=q.device,dtype=torch.float16)
+        self.fn(self.stream,*(x.data_ptr() for x in [q,tags,w,sc,out]),m,k,n,tile,e,sched)
+        return out
+
+class LocalLayers(mod.Layers):
+    def run(self,mode):
+        assert self.cfg.live and not self.cfg.pair
+        p,t=self.plan,self.t
+        tile=self.tile
+        if '@' in mode:
+            mode,override=mode.split('@')
+            assert self.cfg.live and mode in ('direct','tail','interleave','join','early','jpace')
+            if self.main:
+                tile=tuple(map(int,override.split('x')))
+                assert len(tile)==2
+        inp,weights,ws,_,buf,q,sx,ab,_,s,keep,_=self.data
+        if not self.main:self.context(self.ctx,self.pos6-6)
+        step=p.prepare(self.pos,draft=not self.main)
+        outputs=[]
+        joined=mode in ('join','early','jpace')
+        if joined:
+            join=ct.CDLL(str(Path('libjoin.so').resolve())).join8
+            join.argtypes=[ct.c_void_p,ct.c_int,ct.c_int,ct.c_int,ct.POINTER(ct.c_void_p)]
+            join.restype=None
+        split=mode in ('interleave','jpace')
+        merged=joined or mode in ('tail','interleave')
+        for j,a in enumerate(self.layers):
+            if not j:state=tuple(v[j] for v in inp)
+            tmp,b,out=keep
+            cur=ptr(*state,*(v[j] for v in [*weights,*buf,tmp,q,sx,b,out,ws,ab]))
+            if joined and j>0:
+                cur=ptr(*state,*(v[j] for v in [*weights,*buf,tmp,q,sx,b,out,ws,ab]),routed,idx,scores,shared)
+                join(s,t,1,8 if mode!='join' else 7,cur)
+            else:
+                launch(s,t,1,7,cur)
+            r,y,post,comb,pre=[v[j] for v in buf]
+            rope=step.rope[bool(a.ratio)]
+            _,qi,qs=qkv.run(ab[j],a.q_gamma,a.kv_gamma,*rope[:2],a.swa.view(-1,PAGE,1,512),self.xy,4)
+            query=p.rotary(p.qmm((qi,qs),a.qb).view(t,p.heads,512),rope)
+            if a.src==a.layer_id:a.publish(y,step)
+            hidden=a.attend(query,step)
+            rotated=p.rotary(hidden,rope,inverse=True)
+            att=self.wo[j](rotated) @ a.ob
+            gate=self.gate[j]
+            r2,x,post2,comb2,pre2,logits=self.gs[j](att,r,pre,post,comb)
+            scores,_,_=n.npu_moe_gating_top_k(logits,k=gate.k,bias=gate.bias,group_select_mode=1,
+                        renorm=0,norm_type=2,out_flag=False,routed_scaling_factor=1.5)
+            # Keep the live scores but fix the expert workload across variants.
+            labels=self.selection[j]
+            self.side.wait_stream(self.stream)
+            with torch.npu.stream(self.side):
+                sq,ss=n.npu_dynamic_quant(x)
+                sh=self.shared[j]
+                if split:
+                    su=n.npu_quant_matmul(sq,*sh.s13,output_dtype=torch.int32)
+                else:shared=FastMoE.shared(sh,sq,ss)
+            ops=torch.ops.lx_ep_rank if self.cfg.ep>1 else torch.ops.lx_a3_moe
+            bits,idx,tags,xs=ops.dispatch(x,labels,0,gate.e//self.cfg.ep,True)
+            wa,wb=self.routed[j]
+            mm=self.mm
+            op=self.merge
+            if split:self.side.wait_stream(self.stream)
+            raw=mm(bits,tags,*wa[:2],tile[0],2)
+            if split:
+                with torch.npu.stream(self.side):
+                    smid,sc=torch.ops._C_ascend.npu_dequant_swiglu_quant(
+                        x=su,weight_scale=sh.s13_fp,activation_scale=ss,
+                        activate_left=True,quant_mode=1,swiglu_mode=1,clamp_limit=10.)
+            bits,sm=op(raw,tags,wa[2],xs.view(-1),True)
+            if split:
+                with torch.npu.stream(self.side):
+                    shared=n.npu_quant_matmul(smid,*sh.s2,pertoken_scale=sc,output_dtype=torch.bfloat16)
+            raw=mm(bits,tags,*wb[:2],tile[1],4)
+            routed=raw if self.finish and self.finish.mode else op(raw,tags,wb[2],sm,False)[0]
+            if not merged:
+                collapsed=n.npu_moe_token_unpermute(routed,idx.abs(),probs=scores.bfloat16())
+            self.stream.wait_stream(self.side)
+            if joined and j+1<self.count:
+                result=x  # next boundary reads the four pre-combine tensors, x is not read.
+            else:
+                if self.finish:result=self.finish(routed,wb[2],sm,idx,labels,scores,shared)
+                elif merged:result=torch.ops.lx_a3_moe.combine(routed,idx,scores,shared)
+                else:result=collapsed+shared
+            state=(result,r2,pre2,post2,comb2)
+            outputs.append((att,r2,x,post2,comb2,pre2,logits,scores,labels,shared,routed,state[0],idx,tags))
+        return outputs
+
+
+@torch.inference_mode()
+def main(args):
+    seed=args.seed
+    count=args.count
+    torch.npu.set_device(0)
+    torch.npu.config.allow_internal_format=True
+    torch.manual_seed(seed)
+    mod.load_custom()
+    torch.ops.load_library(str(Path('../../mhc/exact/build/mhc910_fast.so').resolve()))
+    load_kernels()
+    if args.ep == 1:
+        mod.tprun.load()
+        weights=mod.tprun.weights
+    else:
+        assert not args.packed
+        weights=ep_rank.setup(args.ep)
+        torch.manual_seed(seed)
+    mod.qkv.initialize()
+    stream=torch.npu.Stream()
+    stream.wait_stream(torch.npu.current_stream())
+    with torch.npu.stream(stream):
+        plan=mod.AttentionPlan('npu:0',tp=8,max_len=512,nz='kn',wo_a='tbmm',wo_b='nd')
+        trace=np.load('routes.npz')
+        cfg=SimpleNamespace(seed=seed,pair=False,tp=True,live=True,ep=args.ep,routed_weights=weights)
+        stages=[LocalLayers(plan,t,stream,cfg,trace) for t in (6,5)]
+        target,draft=stages
+        draft.ctx=torch.randn(6,5120,device='npu',dtype=torch.bfloat16)
+        draft.pos6=target.pos
+        inputs=[torch.randn(count+4,t,5120,dtype=torch.bfloat16,device='npu') for t in (6,5)]
+        for stage,tag in zip(stages,('target128','draft128')):
+            ids=trace[tag].astype(np.int32)
+            if args.ep>1:
+                stage.tile=(128,256)
+                ids,distinct,slots=ep_rank.busiest(ids,stage.gate[0].e,args.ep)
+                print('owner',tag,args.ep,distinct[:count].mean(),slots[:count].mean(),flush=True)
+            stage.recorded=torch.tensor(ids).view(256,stage.count,stage.t,-1).npu()
+            stage.selection=stage.recorded[0].clone()
+        plan._precompute_metadata()
+        print('initial GiB',torch.npu.memory_allocated()/2**30,flush=True)
+        # Build the remaining 36 independent banks once outside capture.
+        gen=target.data[-1]
+        for j in range(4,40):
+            up=mod._w8(5120,576,'npu:0',gen)
+            target.shared.append(SimpleNamespace(fused_shared=True,s13=up,s13_fp=up[1].float(),s2=mod._w8(288,5120,'npu:0',gen)))
+            target.routed.append(weights(384,gen))
+            if (j+1)%8==0:
+                stream.synchronize()
+                print('banks',j+1,'GiB',torch.npu.memory_allocated()/2**30,flush=True)
+        for matrix in (0,1):
+            assert len({w[matrix][0].data_ptr() for stage in stages for w in stage.routed})==43
+        run(args,stages,stream,inputs)
+
+def run(args,stages,stream,inputs):
+    if args.packed:
+        packed=Packed(stream)
+        banks=Banks(stages,stream)
+    else:
+        packed=banks=None
+    rank_trials.measure(args,stages,stream,inputs,banks,packed)
+
+if __name__=='__main__':
+    assert os.environ.get('TASK_QUEUE_ENABLE')=='0'
+    ap=argparse.ArgumentParser()
+    ap.add_argument('--seed',type=int,default=831)
+    ap.add_argument('--count',type=int,default=96)
+    ap.add_argument('--chunk',type=int,default=16)
+    ap.add_argument('--packed',action='store_true')
+    ap.add_argument('--modes',nargs='+',default=['direct','jpace'])
+    ap.add_argument('--profile')
+    ap.add_argument('--check-outputs',nargs='+',default=[])
+    ap.add_argument('--ep',type=int,choices=(1,4,8),default=1)
+    args=ap.parse_args()
+    assert all(k in args.modes for k in args.check_outputs)
+    assert args.chunk>0 and args.count%args.chunk==0 and 8<=args.count<=256
+    main(args)

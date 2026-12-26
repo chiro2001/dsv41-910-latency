@@ -1,0 +1,133 @@
+p0paired
+initial GiB 7.667028903961182
+banks 8 GiB 11.300391674041748
+banks 16 GiB 18.56736135482788
+banks 24 GiB 25.83448886871338
+banks 32 GiB 33.10180616378784
+banks 40 GiB 40.368823528289795
+staged 80 weights
+staged 86 weights
+checked nz direct [0, 48, 95]
+checked nz jpace [0, 48, 95]
+checked nz ahead [0, 48, 95]
+checked nz split [0, 48, 95]
+switch packed 0.65 seconds
+checked packed direct [0, 48, 95]
+checked packed jpace [0, 48, 95]
+switch nz 0.65 seconds
+completed 16
+switch packed 0.65 seconds
+completed 32
+switch nz 0.65 seconds
+completed 48
+switch packed 0.66 seconds
+completed 64
+switch nz 0.65 seconds
+completed 80
+switch packed 0.65 seconds
+completed 96
+switch nz 0.65 seconds
+checked nz direct [0, 48, 95]
+p1blocks
+initial GiB 7.667028903961182
+banks 8 GiB 11.300391674041748
+banks 16 GiB 18.56736135482788
+banks 24 GiB 25.83448886871338
+banks 32 GiB 33.10180616378784
+banks 40 GiB 40.368823528289795
+staged 80 weights
+staged 86 weights
+checked nz direct [0, 48, 95]
+checked nz jpace [0, 48, 95]
+checked nz rotate [0, 48, 95]
+checked nz wide [0, 48, 95]
+checked nz interleave [0, 48, 95]
+checked nz avec0 [0, 48, 95]
+checked nz avec1 [0, 48, 95]
+checked nz avec2 [0, 48, 95]
+checked nz avec3 [0, 48, 95]
+checked nz jvec3 [0, 48, 95]
+switch packed 0.65 seconds
+checked packed direct [0, 48, 95]
+checked packed jpace [0, 48, 95]
+switch nz 0.65 seconds
+completed 16
+switch packed 0.65 seconds
+completed 32
+switch nz 0.65 seconds
+completed 48
+switch packed 0.65 seconds
+completed 64
+switch nz 0.65 seconds
+completed 80
+switch packed 0.69 seconds
+completed 96
+switch nz 0.65 seconds
+checked nz direct [0, 48, 95]
+p1tail
+initial GiB 7.667028903961182
+banks 8 GiB 11.300391674041748
+banks 16 GiB 18.56736135482788
+banks 24 GiB 25.83448886871338
+banks 32 GiB 33.10180616378784
+banks 40 GiB 40.368823528289795
+checked nz direct [0, 48, 95]
+checked nz tail [0, 48, 95]
+checked nz interleave [0, 48, 95]
+checked nz restore0 [0, 48, 95]
+checked nz restore1 [0, 48, 95]
+checked nz restore2 [0, 48, 95]
+checked nz rvec0 [0, 48, 95]
+checked nz rvec1 [0, 48, 95]
+checked nz rvec2 [0, 48, 95]
+checked nz avec2 [0, 48, 95]
+completed 16
+completed 32
+completed 48
+completed 64
+completed 80
+completed 96
+p1confirm1
+initial GiB 7.667028903961182
+banks 8 GiB 11.300391674041748
+banks 16 GiB 18.56736135482788
+banks 24 GiB 25.83448886871338
+banks 32 GiB 33.10180616378784
+banks 40 GiB 40.368823528289795
+checked nz direct [0, 48, 95]
+checked nz wide [0, 48, 95]
+checked nz avec2 [0, 48, 95]
+checked nz rvec2 [0, 48, 95]
+checked nz jpace [0, 48, 95]
+checked nz wd2 [0, 48, 95]
+checked nz wj2 [0, 48, 95]
+checked nz wi22 [0, 48, 95]
+checked nz wr22 [0, 48, 95]
+completed 16
+completed 32
+completed 48
+completed 64
+completed 80
+completed 96
+p1confirm2
+initial GiB 7.667028903961182
+banks 8 GiB 11.300391674041748
+banks 16 GiB 18.56736135482788
+banks 24 GiB 25.83448886871338
+banks 32 GiB 33.10180616378784
+banks 40 GiB 40.368823528289795
+checked nz direct [0, 48, 95]
+checked nz wide [0, 48, 95]
+checked nz avec2 [0, 48, 95]
+checked nz rvec2 [0, 48, 95]
+checked nz jpace [0, 48, 95]
+checked nz wd2 [0, 48, 95]
+checked nz wj2 [0, 48, 95]
+checked nz wi22 [0, 48, 95]
+checked nz wr22 [0, 48, 95]
+completed 16
+completed 32
+completed 48
+completed 64
+completed 80
+completed 96

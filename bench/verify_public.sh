@@ -10,5 +10,8 @@ python3 moe/a3_report.py >/dev/null
 python3 probes/w4a8/report.py
 python3 probes/w4a8/verify.py
 python3 probes/w4a8/rank_summary.py
+python3 probes/w4a8/verify_p01.py
+python3 probes/w4a8/verify_ep.py
+python3 probes/w4a8/verify_slots.py
 (cd probes/w4a8 && python3 verifyfast.py)
 echo "PASS - archived CPU checks"

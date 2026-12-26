@@ -1,0 +1,68 @@
+slots1
+initial GiB 7.667028903961182
+banks 8 GiB 11.300391674041748
+banks 16 GiB 18.56736135482788
+banks 24 GiB 25.83448886871338
+banks 32 GiB 33.10180616378784
+banks 40 GiB 40.368823528289795
+staged 80 weights
+staged 86 weights
+checked nz direct [0, 48, 95]
+checked nz wide [0, 48, 95]
+checked nz jpace [0, 48, 95]
+checked nz wr22 [0, 48, 95]
+checked nz slot10 [0, 48, 95]
+checked nz slot20 [0, 48, 95]
+checked nz slot01 [0, 48, 95]
+checked nz slot02 [0, 48, 95]
+checked nz slot11 [0, 48, 95]
+checked nz slot22 [0, 48, 95]
+checked nz slot12 [0, 48, 95]
+checked nz slot21 [0, 48, 95]
+switch packed 0.65 seconds
+checked packed direct [0, 48, 95]
+checked packed jpace [0, 48, 95]
+switch nz 0.73 seconds
+completed 16
+switch packed 0.65 seconds
+completed 32
+switch nz 0.67 seconds
+completed 48
+switch packed 0.65 seconds
+completed 64
+switch nz 0.69 seconds
+completed 80
+switch packed 0.65 seconds
+completed 96
+switch nz 0.65 seconds
+checked nz direct [0, 48, 95]
+slots2
+initial GiB 7.667028903961182
+banks 8 GiB 11.300391674041748
+banks 16 GiB 18.56736135482788
+banks 24 GiB 25.83448886871338
+banks 32 GiB 33.10180616378784
+banks 40 GiB 40.368823528289795
+checked nz direct [0, 48, 95]
+checked nz slot21 [0, 48, 95]
+checked nz slot12 [0, 48, 95]
+checked nz slot22 [0, 48, 95]
+checked nz slot11 [0, 48, 95]
+checked nz slot02 [0, 48, 95]
+checked nz slot01 [0, 48, 95]
+checked nz slot20 [0, 48, 95]
+checked nz slot10 [0, 48, 95]
+checked nz wr22 [0, 48, 95]
+checked nz jpace [0, 48, 95]
+checked nz wide [0, 48, 95]
+checked nz slot00 [0, 48, 95]
+checked nz slot02_b [0, 48, 95]
+checked nz slot12_b [0, 48, 95]
+checked nz slot22_b [0, 48, 95]
+completed 16
+completed 32
+completed 48
+completed 64
+completed 80
+completed 96
+all outputs 96 43 125337600 wr22 slot02 slot12 slot22 slot00 slot02_b slot12_b slot22_b

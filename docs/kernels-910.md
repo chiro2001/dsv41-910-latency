@@ -1,0 +1,34 @@
+# 910 A3 算子清单与 SuperKernel 可行性
+
+2026-12-26。以下按 [wr22 的真实调用顺序](../probes/w4a8/p0rank.py)整理。单 DIE 上的 43 层图用到了 **8 类自研算子，每层 9 次设备执行**，其中 INT4 分组矩阵乘执行两次。[设备时间线](../probes/w4a8/p1kernels.csv)的 7 次回放共 6237 条任务记录，每次 891 条，其中 387 条来自表中实现。记录数不代表耗时比例，也不能与另一引擎按不同边界统计的启动次数直接对比。
+
+## 当前 TP8 分片路径
+
+核心代码是面向 `dav-2201` 的 Ascend C，Bisheng 编译。部分文件由 Python 按尺寸生成 Ascend C。主机使用 C++ 的 PyTorch 算子注册或 Python ctypes 启动，在 torch_npu 图中回放。MIX 指一次启动内 Cube 和 Vector 核协同。下面的可行性指把设备计算代码重构进同一入口，已有的主机调用和共享库接口不能充当核内调用。
+
+| 设备入口与源码 | 当前职责与实现 | 进入更大融合核的条件 |
+|---|---|---|
+| [lx_roll](../probes/w4a8/mix.asc) | MIX。复用 [mHC](../mhc/exact/fast/kernel.asc)，残差与混合、归一化、量化、W8A8 Q_A/KV 投影及反量化 | 已有预取和并行计算。当前 20 个 Cube、40 个 Vector，需与后继阶段统一分核 |
+| [lxr_qkv_norm](../qkv/packed.asc) | Vector。Q 归一化及动态量化，KV 归一化、部分旋转和分页写回 | 可接到上一阶段后，保留页地址、舍入和读写依赖。Q_B 仍走外部矩阵乘 |
+| [lx_wo8c](../probes/w4a8/wogen.py) | 从 [Wo_A](../attention/woa910.asc) 生成 TP8 的 BF16 Cube 特化，4096×1024 | 可复用列分块和预取。Wo_B 实验版出现 BF16 差异，当前保留原生计算 |
+| [lxr_ffn_gate](../probes/w4a8/gate.asc) | MIX。FFN 前 mHC 与门控矩阵乘重叠，产出 logits | 需接收 Wo_B 归约结果。Top-K 仍在外部 |
+| [lx_split_dispatch5/6](../moe/a3_kernels.asc) | Vector。路由排序、动态量化、INT8 拆成两路有符号 INT4、逆索引与专家计数 | 可复用 dispatch_impl。分块启动前要确认本组所有输入和计数已写完 |
+| [lx_stream_gemm](../moe/a3_stream.asc)，上投影、下投影各一次 | Cube。NZ 权重，双缓冲，INT4×INT4，INT32 累加，输出两路 FP16。TP8 每份 288 个有效通道，物理补到 320 | 复用 Data::product 与读权重流水。重排 L1 生命周期与事件，明确何时能覆盖上一个分块 |
+| [lx_v320](../probes/w4a8/p1vec.py) | 从 [A3 向量代码](../moe/a3_vector.asc) 特化。分量还原、限幅 SwiGLU、行级重量化和打包 | 与上投影尾块重叠时要等完整的 gate、up 和该行最大值就绪 |
+| [lx_restore](../probes/w4a8/epilogue.asc) | Vector。下投影还原与缩放、逆路由、门控加权和共享专家相加，每 token 5 个分块 | 下投影与共享专家都需就绪。按原顺序执行两次 BF16 舍入。当前只支持全部槽位本地可见的 TP8 |
+
+[短上下文注意力](../attention/attention910.py)中的 SMLA、Q_B、查询和输出旋转、Wo_B，门控 Top-K 以及共享专家主要使用 CANN、torch_npu 或 vLLM-Ascend 的已有算子。其他实验另有 [Triton 压缩 KV](../attention/triton910.py)、[索引处理](../attention/index_kernels910.py) 和 [HCCL 两 rank 归约](../probes/w4a8/faststack.py)。这些都不计为上表的自研 Ascend C 入口。CPU 可用 `python3 probes/w4a8/verify_p01.py` 复算记录数。
+
+## 从局部融合到设备侧多层循环
+
+1. **先做局部对照。** [join.py](../probes/w4a8/join.py) 已让上一层专家合并和下一层 mHC 复用 UB，但其间缺少真实归约。[EP8 原型](../probes/w4a8/inline.tail)已将打包、两次矩阵乘和两段向量处理置于同一 MIX 的一次启动中。四个全核屏障版本把[路由主干计算](ep8-screen.md)从 4.262 ms 增至 4.649 ms。这一结果来自较早的独立 EP8 算子试验。优先试 TP8 下投影与还原的分块通知，并与当前两次启动的组合逐值、逐图对照。
+2. **再做跨层预取。** 在 FFN 收尾和归约期间让空闲 Cube 读取下一层 Q_A/KV 权重。现有 INT4 双缓冲按代码占 480 KiB L1，需先释放已消费的缓冲。把 20/40 和 24/48 两种网格统一到一个常驻网格，所有参与方遵守相同的屏障协议。第一版用两层地址表和双缓冲，验证后一层实际使用前一层输出和预取的权重。
+3. **最后扩大覆盖。** 按每层 Wo_B 和 FFN 各一次归约验证真实八 rank 通信。外部 SMLA、Top-K 等先留在融合组之间。要实现 [Yuan Track F](yuan-superkernel-910.md) 式连续多层常驻，需要将组内剩余算子和通信改成可在设备端调用的实现。现有 ACL 图回放仍有上述独立启动。
+
+## PTODSL 适合做什么
+
+针对本项目，建议用 PTODSL 探索 **W8A8 Q_A/KV 预取和 Vector 收尾**，暂时保留原生 INT4 路径。可从[已有双轮探针](../probes/pypto910/rolling.py)出发，对照 Ascend C 的相同分块、舍入、核数和同步。先验证真实的跨轮数据依赖，再用 43 层图看净收益。
+
+- [PTOAS v0.86](https://github.com/hw-native-sys/PTOAS/releases/tag/v0.86) 与 0.79 对同一组显式调度的 A2/A3 探针生成了[相同的设备反汇编](../probes/pypto910/evidence.txt)。该探针只离线编译，使用 INT8 矩阵乘和 INT32 向量加法。尚无同形状 PTODSL 快于 Ascend C 的设备数据。
+- [A2/A3 TMatmul 类型检查](https://github.com/hw-native-sys/pto-isa/blob/bf766f127740d39efc25588083623cd389013542/include/pto/npu/a2a3/TMatmul.hpp#L99-L113)中的整数输入组合是 INT8×INT8 累加到 INT32。直接重写现有双路有符号 INT4 路径需要新增支持或自行提供设备实现。这个约束适用于该 PTO 模板，A3 的 Ascend C 代码已经在用 INT4。
+- [PTODSL 的混合后端示例](https://github.com/hw-native-sys/PTOAS/blob/v0.86/ptodsl/examples/mixed_backend_kernel_module.py#L11-L46)以 A5 为目标，模块边界传 GM 指针和标量。尚需验证在 A3 上能否把原生 INT4 函数和 DSL 生成代码放入同一入口，并跨阶段复用 L1、UB 与事件。

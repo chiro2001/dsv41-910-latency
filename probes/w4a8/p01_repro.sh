@@ -1,0 +1,73 @@
+#!/bin/bash
+# Requires the common libraries from runner/build_910.sh --kernels-only.
+set -eo pipefail
+umask 077
+ulimit -c 0
+here=$(realpath "$(dirname "$0")")
+cd "$here/../.."
+source env/base.sh
+source moe/vendor.sh
+export PYTHONPATH=$PWD:${PYTHONPATH:-}
+export ASCEND_RT_VISIBLE_DEVICES=${DIE:-0} OMP_NUM_THREADS=1 TASK_QUEUE_ENABLE=0
+cd "$here"
+out=$(mktemp -d "$here/repro.XXXXXX")
+echo "Output $out"
+measure() {
+    local group=$1 name=$2
+    shift 2
+    python3 p0rank.py "$@" >"$out/$name.log" 2>&1 || { tail -24 "$out/$name.log";return 1; }
+    grep '^{' "$out/$name.log" >"$out/$name.jsonl"
+    {
+        echo "$name"
+        grep -E '^(initial GiB|banks |staged |checked |completed |switch |dispatch checks passed |owner |all outputs )' "$out/$name.log"
+    } >>"$out/${group}checks.txt"
+    echo "Completed $name"
+}
+python3 prepare.py
+python3 tpbuild.py
+bash tpbuild/a3_stream_build.sh
+bash tpbuild/a3_build.sh --candidate
+bash mix_build.sh
+bash wobuild.sh
+bash gate_build.sh
+bash join_build.sh
+bash p1build.sh
+bash epibuild.sh
+modes=(direct wide avec2 rvec2 jpace wd2 wj2 wi22 wr22)
+case "${1:-confirm}" in
+    confirm|full)
+        if [[ ${1:-} == full ]]; then
+            # Two raw W4 layouts in CPU RAM need over 72 GiB plus framework memory.
+            python3 p0build.py
+            bash p0build/a3_stream_build.sh
+            python3 p0.py
+            measure p01 p0paired --packed --seed 831 --modes direct jpace ahead split
+            measure p01 p1blocks --packed --seed 2479 --modes direct jpace rotate wide interleave avec0 avec1 avec2 avec3 jvec3
+            measure p01 p1tail --seed 831 --modes direct tail interleave restore0 restore1 restore2 rvec0 rvec1 rvec2 avec2
+        fi
+        measure p01 p1confirm1 --seed 831 --modes "${modes[@]}" --profile "$out/p1ranktrace"
+        python3 extract_timeline.py "$out/p1ranktrace" | tr -d '\r' > "$out/p1kernels.csv"
+        measure p01 p1confirm2 --seed 2479 --modes "${modes[@]}"
+        python3 verify_p01.py "$out"
+        ;;
+    slots)
+        python3 p0build.py
+        bash p0build/a3_stream_build.sh
+        bash slotbuild.sh
+        measure slot slots1 --seed 831 --packed --modes direct wide jpace wr22 slot10 slot20 slot01 slot02 slot11 slot22 slot12 slot21
+        measure slot slots2 --seed 2479 --modes direct slot21 slot12 slot22 slot11 slot02 slot01 slot20 slot10 wr22 jpace wide slot00 slot02_b slot12_b slot22_b --check-outputs wr22 slot02 slot12 slot22 slot00 slot02_b slot12_b slot22_b
+        python3 verify_slots.py "$out"
+        ;;
+    ep)
+        bash epbuild.sh
+        modes=(direct t128x256 t192x512 t256x1024 t384x512 t384x1024 i256x512 i384x1024)
+        for run in 1 2; do
+            seed=831
+            if [[ $run == 2 ]]; then seed=2479; fi
+            measure ep epfour$run --ep 4 --seed "$seed" --modes "${modes[@]}"
+            measure ep epeight$run --ep 8 --seed "$seed" --modes "${modes[@]}"
+        done
+        python3 verify_ep.py "$out"
+        ;;
+    *) echo 'Use confirm, full, ep or slots' >&2; exit 2 ;;
+esac

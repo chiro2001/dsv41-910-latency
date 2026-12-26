@@ -1,0 +1,166 @@
+"""Block-interleaved local rank graph timing. No communication."""
+import torch,random,statistics as st,json
+
+def measure(args,stages,stream,inputs,banks,packed):
+    count=args.count
+    ep=args.ep
+    methods=dict(direct=('direct',320,512,2,4),jpace=('jpace',320,512,2,4),
+                 ahead=('direct',320,512,0,0),split=('direct',128,512,2,4),
+                 rotate=('direct',320,512,4,4),wide=('direct',320,1024,2,4),
+                 interleave=('interleave',320,512,2,4),tail=('tail',320,512,2,4))
+    from v320 import Vector
+    from epilogue import Restore
+    vec={}
+    slots={}
+    tail={}
+    for name in args.modes:
+        if name.startswith('slot'):
+            from slot_gemm import SlotGemm
+            methods[name]=('tail',320,1024,2,4)
+            slots[name]=SlotGemm(stream,name[4:].split('_',1)[0])
+            vec[name]=Vector(stream,2)
+            tail[name]=Restore(stream,2)
+        if name.startswith(('wd','wj','wr','wi')) and name[2:].isdigit():
+            stub={'wd':'direct','wj':'jpace','wr':'tail','wi':'interleave'}[name[:2]]
+            methods[name]=(stub,320,1024,2,4)
+            vec[name]=Vector(stream,int(name[2]))
+            if name[1] in 'ri':tail[name]=Restore(stream,int(name[3]))
+        if name.startswith(('restore','rvec')):
+            methods[name]=methods['tail']
+            tail[name]=Restore(stream,int(name[-1]))
+            if name.startswith('rvec'):vec[name]=Vector(stream,2)
+        if name.startswith(('avec','jvec')):
+            methods[name]=methods['direct' if name[0]=='a' else 'jpace']
+            vec[name]=Vector(stream,int(name[-1]))
+    if ep>1:
+        from ep_rank import check_meta
+        assert not tail and not vec and not packed
+        methods={'direct':('tail',256,512,2,4)}
+        for name in args.modes[1:]:
+            assert name[0] in 'ti'
+            a,b=map(int,name[1:].split('x'))
+            methods[name]=('tail' if name[0]=='t' else 'interleave',a,b,2,4)
+    def execute(layout,name):
+        mode,up,down,a,b=methods[name]
+        def mm(q,tags,w,sc,tile,sched):
+            k=q.shape[1]
+            return torch.ops.lx_a3_stream.gemm(q,tags,w,sc,tile,a if k==5120 else b)
+        out=[]
+        for stage in stages:
+            stage.finish=tail.get(name)
+            stage.merge=vec.get(name,torch.ops.lx_a3_sparse.merge)
+            stage.mm=packed if layout=='packed' else slots.get(name,mm)
+            out.extend(stage.run(f'{mode}@{up}x{down}'))
+        return out
+    def update(j):
+        for stage,values in zip(stages,inputs):
+            stage.data[0][0][0].copy_(values[j])
+            stage.selection.copy_(stage.recorded[j])
+    def reset(layout):
+        if banks:banks.switch(layout)
+    layouts={'nz':args.modes}
+    if packed:layouts['packed']=['direct','jpace']
+    assert args.modes[0]=='direct'
+    graphs={}
+    times={}
+    refs={}
+    checks=[0,count//2,count-1]
+    def validate(layout,name):
+        g,out=graphs[layout,name]
+        for i in checks:
+            update(i)
+            g.replay()
+            stream.synchronize()
+            rows=[[a.cpu() for a in row] for row in out]
+            if i not in refs:
+                assert (layout,name)==('nz','direct')
+                refs[i]=rows
+            for j,(r,row) in enumerate(zip(refs[i],rows)):
+                stage=stages[int(j>=40)]
+                assert torch.equal(row[8],stage.recorded[i,j if j<40 else j-40].cpu())
+                if ep>1:
+                    cap=stage.gate[0].e//ep
+                    live=check_meta(row[8],cap,row[12],row[13])
+                    # Check the combined output with an independent CPU gather.
+                    scores,ids,shared,values,result,idx=row[7:13]
+                    local_sum=torch.zeros_like(shared,dtype=torch.float32)
+                    for k in range(ids.size(1)):
+                        pos=idx.view_as(ids)[:,k].long()
+                        selected=values[pos.clamp_min(0)].float()
+                        selected[pos<0]=0.
+                        local_sum+=selected*scores[:,k:k+1].bfloat16().float()
+                    assert torch.equal(result,local_sum.bfloat16()+shared),(name,i,j,'combine')
+                for col,(x,y) in enumerate(zip(r,row)):
+                    if col==10 and ep>1:x,y=x[:live],y[:live]
+                    if col==10 and name in tail and tail[name].mode:continue
+                    if col==11 and methods[name][0]=='jpace' and j not in (39,42):continue
+                    assert torch.isfinite(y).all() and torch.equal(x,y),(layout,name,i,j,col,int((x!=y).sum()))
+        print('checked',layout,name,checks,flush=True)
+    for layout,modes in layouts.items():
+        reset(layout)
+        for name in modes:
+            execute(layout,name)
+            stream.synchronize()
+            g=torch.npu.NPUGraph()
+            with torch.npu.graph(g,stream=stream):out=execute(layout,name)
+            graphs[layout,name]=g,out
+            times[layout,name]=[None]*count
+            validate(layout,name)
+    rng=random.Random(args.seed)
+    for start in range(0,count,args.chunk):
+        order=list(layouts)
+        if (start//args.chunk)%2==0:order.reverse()
+        for layout in order:
+            reset(layout)
+            modes=list(layouts[layout])
+            for i in range(-4,args.chunk):
+                j=start+i
+                update(j)
+                rng.shuffle(modes)
+                ev={}
+                for name in modes:
+                    a,b=torch.npu.Event(enable_timing=True),torch.npu.Event(enable_timing=True)
+                    a.record()
+                    graphs[layout,name][0].replay()
+                    b.record()
+                    ev[name]=a,b
+                stream.synchronize()
+                if i>=0:
+                    for name,(a,b) in ev.items():times[layout,name][j]=round(a.elapsed_time(b),6)
+        print('completed',start+args.chunk,flush=True)
+    for (layout,name),ms in times.items():
+        print(json.dumps(dict(layout=layout,mode=name,seed=args.seed,**({'ep':ep} if ep>1 else {}),avg=st.mean(ms),p95=sorted(ms)[int(.95*len(ms))],ms=ms)),flush=True)
+    if banks:
+        reset('nz')
+        validate('nz','direct')
+
+    if args.check_outputs:
+        # Snapshot before the next replay. Some projection buffers are shared
+        # by captured graphs. Compare all 43 materialized layer outputs.
+        for name in args.check_outputs:
+            assert methods[name][0]!='jpace'
+        for j in range(count):
+            update(j)
+            for name in ['direct',*args.check_outputs]:
+                g,out=graphs['nz',name]
+                g.replay()
+                values=torch.cat([row[11] for row in out]).cpu()
+                assert values.shape==(40*6+3*5,5120)
+                if name=='direct':
+                    assert torch.isfinite(values).all()
+                    reference=values
+                else:
+                    assert torch.equal(reference,values),(name,j,int((reference!=values).sum()))
+        print('all outputs',count,43,count*values.numel(),*args.check_outputs,flush=True)
+
+    if args.profile:
+        import torch_npu.profiler as prof
+        g=graphs['nz',args.modes[-1]][0]
+        for _ in range(5):g.replay()
+        stream.synchronize()
+        with prof.profile(activities=[prof.ProfilerActivity.NPU],on_trace_ready=prof.tensorboard_trace_handler(args.profile),
+                          experimental_config=prof._ExperimentalConfig(profiler_level=prof.ProfilerLevel.Level0)):
+            for i in range(7):
+                update(i)
+                g.replay()
+            stream.synchronize()

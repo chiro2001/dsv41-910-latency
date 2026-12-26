@@ -46,7 +46,7 @@ class Layers:
         for j in range(4 if self.main else 3):
             up=_w8(5120,576,plan.device,gen)
             self.shared.append(SimpleNamespace(fused_shared=True,s13=up,s13_fp=up[1].float(),s2=_w8(288,5120,plan.device,gen)))
-            self.routed.append(tprun.weights(e,gen) if cfg.tp else
+            self.routed.append(getattr(cfg,'routed_weights',tprun.weights)(e,gen) if cfg.tp else
                                (_w4(e//4,5120,4608,plan.device,gen),_w4(e//4,2304,5120,plan.device,gen)))
         tag='target128' if self.main else 'draft128'
         pad=(36 if self.main else 15) if cfg.tp else (16 if self.main else 12)

@@ -1,0 +1,96 @@
+epfour1
+dispatch checks passed 4
+owner target128 4 11.44765625 11.99765625
+owner draft128 4 3.2604166666666665 6.979166666666667
+initial GiB 7.145317077636719
+banks 8 GiB 10.36268424987793
+banks 16 GiB 16.79749870300293
+banks 24 GiB 23.22956132888794
+banks 32 GiB 29.665287971496582
+banks 40 GiB 36.098727226257324
+checked nz direct [0, 48, 95]
+checked nz t128x256 [0, 48, 95]
+checked nz t192x512 [0, 48, 95]
+checked nz t256x1024 [0, 48, 95]
+checked nz t384x512 [0, 48, 95]
+checked nz t384x1024 [0, 48, 95]
+checked nz i256x512 [0, 48, 95]
+checked nz i384x1024 [0, 48, 95]
+completed 16
+completed 32
+completed 48
+completed 64
+completed 80
+completed 96
+epeight1
+dispatch checks passed 8
+owner target128 8 7.271354166666667 7.65625
+owner draft128 8 2.3472222222222223 5.086805555555555
+initial GiB 7.129504680633545
+banks 8 GiB 10.332330703735352
+banks 16 GiB 16.739373207092285
+banks 24 GiB 23.147243976593018
+banks 32 GiB 29.554020404815674
+banks 40 GiB 35.95954656600952
+checked nz direct [0, 48, 95]
+checked nz t128x256 [0, 48, 95]
+checked nz t192x512 [0, 48, 95]
+checked nz t256x1024 [0, 48, 95]
+checked nz t384x512 [0, 48, 95]
+checked nz t384x1024 [0, 48, 95]
+checked nz i256x512 [0, 48, 95]
+checked nz i384x1024 [0, 48, 95]
+completed 16
+completed 32
+completed 48
+completed 64
+completed 80
+completed 96
+epfour2
+dispatch checks passed 4
+owner target128 4 11.44765625 11.99765625
+owner draft128 4 3.2604166666666665 6.979166666666667
+initial GiB 7.145317077636719
+banks 8 GiB 10.36268424987793
+banks 16 GiB 16.79749870300293
+banks 24 GiB 23.22956132888794
+banks 32 GiB 29.665287971496582
+banks 40 GiB 36.098727226257324
+checked nz direct [0, 48, 95]
+checked nz t128x256 [0, 48, 95]
+checked nz t192x512 [0, 48, 95]
+checked nz t256x1024 [0, 48, 95]
+checked nz t384x512 [0, 48, 95]
+checked nz t384x1024 [0, 48, 95]
+checked nz i256x512 [0, 48, 95]
+checked nz i384x1024 [0, 48, 95]
+completed 16
+completed 32
+completed 48
+completed 64
+completed 80
+completed 96
+epeight2
+dispatch checks passed 8
+owner target128 8 7.271354166666667 7.65625
+owner draft128 8 2.3472222222222223 5.086805555555555
+initial GiB 7.129504680633545
+banks 8 GiB 10.332330703735352
+banks 16 GiB 16.739373207092285
+banks 24 GiB 23.147243976593018
+banks 32 GiB 29.554020404815674
+banks 40 GiB 35.95954656600952
+checked nz direct [0, 48, 95]
+checked nz t128x256 [0, 48, 95]
+checked nz t192x512 [0, 48, 95]
+checked nz t256x1024 [0, 48, 95]
+checked nz t384x512 [0, 48, 95]
+checked nz t384x1024 [0, 48, 95]
+checked nz i256x512 [0, 48, 95]
+checked nz i384x1024 [0, 48, 95]
+completed 16
+completed 32
+completed 48
+completed 64
+completed 80
+completed 96
