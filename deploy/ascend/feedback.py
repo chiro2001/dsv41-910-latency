@@ -159,7 +159,7 @@ def write(packet,dest,round_id,assessment):
     require(assessment in ('observe','retest','rollback','review'),'Unknown assessment')
     date=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     body=dict(schema=SCHEMA,round=round_id,created_utc=date,assessment=assessment,**packet)
-    opts=dict(separators=(',',':')) if body['kind']=='routes' else dict(indent=2)
+    opts=dict(separators=(',',':')) if body['kind'] in ('routes','comm','micro') else dict(indent=2)
     data=(json.dumps(body,ensure_ascii=False,allow_nan=False,sort_keys=True,**opts)+'\n').encode()
     require(len(data)<16*1024*1024,'Reduce the number of profiles in this packet')
     digest=hashlib.sha256(data).hexdigest()

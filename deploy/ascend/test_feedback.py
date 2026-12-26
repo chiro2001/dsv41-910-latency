@@ -150,6 +150,11 @@ class FeedbackTests(unittest.TestCase):
         self.assertFalse(packet[-1]['spaced_fp_ranks_equal'])
         self.assertFalse(packet[-1]['spaced_fp_replay_stable'])
         self.assertEqual(packet[1]['fp_ref_mismatches'],0)
+        with redirect_stdout(io.StringIO()):
+            compact=feedback.write(dict(kind='comm',soc='a2',passes=packet),self.root/'packet',12,'observe')
+        self.assertEqual(compact.read_bytes().count(b'\n'),1)
+        self.assertEqual(json.loads(compact.read_text())['passes'],packet)
+        self.assertLess(compact.stat().st_size,4096)
         self.assertNotIn('redacted',json.dumps(packet))
         self.assertNotIn('private',json.dumps(packet))
         for bad in (results[:-1],results[1:]+results[:1],results[:3]+results[:3]):
