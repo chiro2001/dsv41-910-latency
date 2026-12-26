@@ -141,6 +141,22 @@ class HostTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 weights.header(file, {'x'})
 
+    def test_engram_only_on_indexed_shard(self):
+        # A shard may have another copy of a key indexed to a different file.
+        with TemporaryDirectory() as tmp:
+            file = Path(tmp) / 'file.safetensors'
+            raw = json.dumps({'x': {'data_offsets': [0, 4], 'dtype': 'I8', 'shape': [4]},
+                              'y': {'data_offsets': [4, 8], 'dtype': 'F32', 'shape': [1]}}).encode()
+            data = struct.pack('<Q', len(raw)) + raw + b'12345678'
+            file.write_bytes(data)
+            expected = {'x': ('I8', 4), 'y': ('I8', 4)}
+            self.assertEqual(weights.header(file, {'x'}, expected), len(data))
+            with self.assertRaisesRegex(ValueError, 'Engram storage'):
+                weights.header(file, {'y'}, expected)
+            file.write_bytes(data[:-1])
+            with self.assertRaisesRegex(ValueError, 'truncated tensor'):
+                weights.header(file, {'x'}, expected)
+
     def test_refuse_shortcuts(self):
         with self.assertRaises(ValueError):
             weights.check_keys({}, [1, 14])

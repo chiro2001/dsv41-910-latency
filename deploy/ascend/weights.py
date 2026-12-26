@@ -29,7 +29,7 @@ def header(file,names,engram=None):
         if k=='__metadata__':continue
         lo,hi=entry['data_offsets']
         require(0<=lo<=hi<=size-8-length,f'truncated tensor in {file.name}: {k}')
-        if engram and k in engram:
+        if engram and k in names and k in engram:
             dtype,nbytes=engram[k]
             require(entry.get('dtype')==dtype and hi-lo==nbytes,
                     f'Unexpected Engram storage for {k}, expected {dtype} {nbytes} bytes')
