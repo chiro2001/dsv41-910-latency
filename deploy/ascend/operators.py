@@ -183,6 +183,9 @@ def feedback(root, plan, profiles):
             grouped=defaultdict(float)
             for row in item['by_name']:
                 name=row['op']
+                if name in ('plan_lookup','bs1_ngram','visible',
+                            'lxr_categorical_sample_1k','lxr_categorical_finalize_1k'):
+                    cols[name+'_calls']=row['calls_per_step']
                 for label, expr in (
                         ('W1_with_activation','GroupedMatmulSwigluQuantWeightNzV2'),
                         ('W2','GroupedMatmulWeightNz'),
@@ -198,7 +201,7 @@ def feedback(root, plan, profiles):
                         ('query','lx_qb8'),
                         ('smla','^SparseFlashMlaVllm$'),
                         ('plans','Metadata|plan_lookup'),
-                        ('sampling','categorical_sample')):
+                        ('sampling','categorical_sample|categorical_finalize')):
                     if re.search(expr,name):
                         grouped[label]+=row['mean_us_per_step']/1000
                         break

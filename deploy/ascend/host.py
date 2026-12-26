@@ -13,7 +13,7 @@ import tempfile
 import uuid
 
 from weights import validate
-from report import PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES
+from report import PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES
 from board import classify, detect
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -52,6 +52,7 @@ def context(dst, nz8=False, stream_ep=False):
     # Do not send weights, unrelated untracked files, logs or credentials to Docker.
     files=['LICENSE','env/base.sh','moe/vendor.sh','runner/trace910.py','runner/slot910.py',
            'runner/kv910.py','runner/qkv910.py','runner/wo910.py','runner/w2pad910.py',
+           'runner/meta910.py','runner/engram910.py','runner/scan910.py','runner/dynamic910.py','runner/short910.py',
            'probes/w4a8/wogen.py','attention/woa910.asc','deploy/ascend/Dockerfile','deploy/ascend/inside.sh',
            'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py','deploy/ascend/diagnostics.py',
            'deploy/ascend/operators.py','deploy/ascend/stages910.py']
@@ -188,6 +189,9 @@ def main():
     a.nz8=any(k in NZ_PROFILES for k in profiles)
     a.nz5=any(k in NZ_DRAFT for k in profiles)
     a.stream_ep=any(k in STREAM_PROFILES for k in profiles)
+    a.aux=any(k in AUX_PROFILES for k in profiles)
+    if a.aux and (a.draft!='graph' or not 1026<=a.context<=16384):
+        p.error('aux requires --draft graph and --context from 1026 to 16384')
     needs_fast=any(k.startswith('fast') for k in profiles)
     if a.native_only and (a.nz8 or a.stream_ep or needs_fast):p.error('fast, nz and stream-ep require kernels')
     a.build_fast=needs_fast or (not a.nz8 and not a.stream_ep and not a.native_only)
@@ -226,6 +230,8 @@ def main():
     image=json.loads(capture([a.docker,'image','inspect',a.image]))[0]
     labels=image['Config']['Labels'] or {}
     if labels.get('io.dsv41.soc')!=a.soc:raise ValueError('image SoC mismatch, rebuild for this node')
+    if a.action!='check' and a.aux and labels.get('io.dsv41.aux')!='1':
+        raise ValueError('rebuild the image to include auxiliary patches')
     if a.operators and labels.get('io.dsv41.operators')!='1':
         raise ValueError('rebuild this image before using --operators')
     if a.diagnose and labels.get('io.dsv41.diagnose')!='1':

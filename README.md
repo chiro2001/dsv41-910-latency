@@ -8,8 +8,8 @@
 
 | 实验范围 | 度量结果 | 如何解读 |
 |---|---:|---|
-| [A3 双 DIE，TP8 尺寸引擎](docs/shard-engine.md)，128 输入，512 输出 | **31.298 → 18.101 → 16.772 ms/step** | 纯 TP8 两个分片，先换投影、mHC 与 NZ 专家，再换元数据、哈希、采样，含真实两路通信 |
-| [A3 双 DIE，EP8 尺寸引擎](docs/shard-engine.md)，同负载 | **27.686 → 23.558 → 18.816 → 18.097 ms/step** | 原生、fast-qb、再换 EP8 专家、再换 Wo。其余六个 rank 不参与 |
+| [A3 双 DIE，TP8 尺寸引擎](docs/shard-engine.md)，128 输入，512 输出 | **31.298 → 18.101 → 16.772 → 16.037 ms/step** | 纯 TP8 两个分片，先换投影、mHC 与 NZ 专家，再换元数据、哈希、采样，最后加短前缀分档图 |
+| [A3 双 DIE，EP8 尺寸引擎](docs/shard-engine.md)，同负载 | **27.686 → 23.558 → 18.816 → 18.097 → 16.092 ms/step** | 原生、fast-qb、再换 EP8 专家、再换 Wo、最后加辅助优化与分档图。其余六个 rank 不参与 |
 | [A3 TP2 引擎](docs/engine.md)，128 输入，1280 输出 | **40.103 → 26.568 ms/step** | 同配置减少 33.75%，实测 decode 116.33 → 175.47 token/s。采用 dummy 权重与合成接受判定 |
 | [EP8 最忙分组回放](docs/ep8-worker.md)，43 层单分片 | **17.066 → 13.389 ms** | 同轮只替换主干和草稿路由专家，192 对均更快。无真实通信，已提供 AllGather 下的八路测试组 |
 | [ModelSlim NZ 草稿](docs/tp8-nz-draft.md)，43 层 TP8 单分片 | **10.941 → 10.563 ms** | 只替换草稿路由专家。用短前缀注意力及主干共享加法融合后为 8.869 ms |
@@ -44,8 +44,8 @@ MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1214-w4a8-Ascend ./bench8.sh
 
 | 顺序 | 同轮对照 | 需要回答的问题 |
 |---|---|---|
-| 1 | `native-ep,fast-qb-ep,fast-qb-stream-ep,fast-qb-wo-stream-ep` | 先替换主干和草稿路由专家，再替换 Wo_A、Wo_B。确认 AllGather、每个 rank 的归属与 40+3 层覆盖 |
-| 2 | `native,fast-qb,fast-qb-wo,fast-qb-wo-nz,fast-qb-wo-nz-draft` | 依次确认 Wo、主干 NZ 专家、草稿 NZ 专家的增量收益，记录 W2 实际 K |
+| 1 | `native-ep,fast-qb-ep,fast-qb-stream-ep,fast-qb-wo-stream-ep,fast-qb-wo-stream-aux-ep` | 先替换主干和草稿路由专家，再替换 Wo_A、Wo_B，最后加辅助算子与分档图。确认 AllGather、每个 rank 的归属与 40+3 层覆盖 |
+| 2 | `native,fast-qb,fast-qb-wo,fast-qb-wo-nz,fast-qb-wo-nz-draft,fast-qb-wo-nz-draft-aux` | 依次确认 Wo、主干 NZ 专家、草稿 NZ 专家、辅助算子与分档图的增量收益，记录 W2 实际 K |
 
 使用 `--diagnose --operators` 在正式计时后额外采集设备事件和 rank 0 的算子时间，见[测试命令与反馈字段](docs/agent-bench8.md#逐算子计时和反馈)。贪心结果不一致的组单列，同轮其他组可用 `report --profiles` 独立复核。以平均 step、P95 和真实接受长度分别判断速度和稳定性。
 

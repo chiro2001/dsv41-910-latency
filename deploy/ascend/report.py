@@ -6,9 +6,12 @@ from statistics import mean, median
 from board import classify
 from weights import require
 
-NZ_DRAFT = ('nz-draft', 'fast-qb-wo-nz-draft')
+AUX_TP = 'fast-qb-wo-nz-draft-aux'
+AUX_EP = 'fast-qb-wo-stream-aux-ep'
+AUX_PROFILES = (AUX_TP, AUX_EP)
+NZ_DRAFT = ('nz-draft', 'fast-qb-wo-nz-draft', AUX_TP)
 NZ_PROFILES = ('nz', 'fast-qb-wo-nz', *NZ_DRAFT)
-STREAM_PROFILES = ('stream-ep', 'fast-qb-stream-ep', 'fast-qb-wo-stream-ep')
+STREAM_PROFILES = ('stream-ep', 'fast-qb-stream-ep', 'fast-qb-wo-stream-ep', AUX_EP)
 PROFILES = (*NZ_PROFILES, *STREAM_PROFILES, 'native', 'fast', 'fast-qb', 'fast-qb-wo', 'native-ep', 'fast-ep', 'fast-qb-ep', 'fast-qb-wo-ep')
 DRAFTS = 'vllm:spec_decode_num_drafts'
 PROPOSED = 'vllm:spec_decode_num_draft_tokens'
@@ -81,6 +84,15 @@ def check_inspection(inspection, profile, soc, w2_k=None):
 
 
 def check_hooks(item, profile, draft='graph'):
+    aux = item['hooks'].get('aux')
+    if profile in AUX_PROFILES:
+        require(draft == 'graph' and aux and aux.get('ngram') is True
+                and aux.get('lookups') == ['qli6','qsli6','smla5','smla6']
+                and aux.get('scan_installed') == ['draft','target']
+                and aux.get('graph_limits') == [512,1025],
+                f'Incomplete auxiliary coverage on rank {item["rank"]}: {aux}')
+    else:
+        require(aux is None, f'Unexpected auxiliary coverage on rank {item["rank"]}')
     check_stream(item['hooks'], item['rank'], profile, run=True, draft=draft)
     nz = item['hooks'].get('nz8', {})
     if profile in NZ_PROFILES:
@@ -125,6 +137,14 @@ def check_hooks(item, profile, draft='graph'):
             require(not seen, f'{name} unexpectedly active on native')
 
 
+def check_limit(row):
+    upper = row.get('upper')
+    require(type(upper) is int and upper >= 6, f'Missing BS1 length bound: {upper}')
+    expected = 512 if upper <= 512 else 1025 if upper <= 1025 else 0
+    require(row.get('graph_limit') == expected,
+            f'Wrong graph for prefix bound {upper}: {row.get("graph_limit")}')
+
+
 def measure(record, profile, draft):
     """Return aligned intervals per rank. Final asynchronous flush may skip draft."""
     require(0 < record['decode_s'] <= record['elapsed_s'] and record['ttft_ms'] >= 0,
@@ -145,6 +165,8 @@ def measure(record, profile, draft):
         require(len(intervals) > 6, 'Too few consecutive T=6 K=5 steps. Increase --tokens.')
         for i in intervals:
             r = rows[i]
+            if profile in AUX_PROFILES:
+                check_limit(r)
             require(r.get('target_graph') == 6 and
                     r.get('draft_graph') == (5 if draft == 'graph' else None),
                     f'Unexpected graph replay rank {item["rank"]} step {i}: {r}')
@@ -263,6 +285,7 @@ def report(root, requested=None, *, audit=False):
         require(done.get('wo8', False) is profile.startswith('fast-qb-wo'), 'Unexpected Wo_A/Wo_B configuration')
         require(done.get('nz8', False) is (profile in NZ_PROFILES), 'Unexpected NZ expert configuration')
         require(done.get('nz5', False) is (profile in NZ_DRAFT), 'Unexpected NZ draft configuration')
+        require(done.get('aux', False) is (profile in AUX_PROFILES), 'Unexpected auxiliary configuration')
         require(done.get('stream_ep', False) is (profile in STREAM_PROFILES),
                 'Unexpected streaming EP8 expert configuration')
         require(done.get('diagnose', False) is diagnosed, f'{profile} diagnostic plan mismatch')
@@ -321,6 +344,7 @@ def report(root, requested=None, *, audit=False):
               ('native', 'fast-qb-wo-nz-draft'), ('fast-qb-wo-nz', 'fast-qb-wo-nz-draft'),
               ('nz-draft', 'fast-qb-wo-nz-draft'), ('fast-qb-wo', 'fast-qb-wo-nz-draft')]
     pairs += [('native-ep', candidate) for candidate in STREAM_PROFILES]
+    pairs += [('native', AUX_TP), ('fast-qb-wo-nz-draft', AUX_TP), ('fast-qb-wo-stream-ep', AUX_EP)]
     pairs += [('fast-qb-ep', 'fast-qb-stream-ep'), ('fast-qb-wo-ep', 'fast-qb-wo-stream-ep'),
               ('fast-qb-stream-ep', 'fast-qb-wo-stream-ep'), ('stream-ep', 'fast-qb-stream-ep')]
     for native, fast in pairs:

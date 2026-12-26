@@ -24,7 +24,7 @@ def steps(item):
 def launch(a):
     import engine
     from diagnostics import _spans
-    from report import check_hooks
+    from report import AUX_PROFILES, check_hooks, check_limit
     from vllm import LLM, SamplingParams
     for key in list(os.environ):
         if key.startswith('LX_'):
@@ -34,24 +34,19 @@ def launch(a):
         os.environ['LX_SHARD_LAYOUT']='tp'
         if a.w2_k==320:
             os.environ['LX_TP8_W2_PAD']='1'
-        if 'nz' in a.profile:
-            os.environ['LX_NZ8']='1'
-        if a.profile.endswith('-draft'):
-            os.environ['LX_NZ5']='1'
-    if a.profile.startswith('fast'):
-        os.environ.update(LX_PATCH='shard910,'+engine.PATCHES,LX_QKV_SPLIT='asc',LX_QKV_MODE='4',LX_QB_ROPE='9')
-    if a.profile.startswith('fast-qb-wo'):
-        os.environ['LX_WO8']='1'
-    if '-stream-' in a.profile:
-        os.environ['LX_STREAM_EP']='1'
-    if a.extras:
+    engine.configure_profile(a,prefix='shard910,')
+    if a.profile in AUX_PROFILES:
+        if a.extras:
+            raise ValueError('Aux profiles already include the extra patches')
+        a.extras=engine.AUX_PATCHES
+    elif a.extras:
         valid={'meta910','engram910','scan910','dynamic910'}
         if not set(a.extras.split(',')) <= valid:
             raise ValueError('Unsupported extra patch')
         os.environ['LX_PATCH']+=','+a.extras
         os.environ['LX_QSLI_TABLE']='1'
-        if a.validate_aux:
-            os.environ.update(LX_META_TEST='1',LX_ENGRAM_CHECK='1')
+    if a.validate_aux:
+        os.environ.update(LX_META_TEST='1',LX_ENGRAM_CHECK='1')
     n=a.physical
     model=a.model.resolve()
     cfg=json.loads((model/'config.json').read_text())['text_config']
@@ -63,13 +58,17 @@ def launch(a):
     if n==1:
         opts.pop('distributed_executor_backend')
     opts['engram_config']['cpu_offload']=not a.device_engram
-    opts['speculative_config'].update(rejection_sample_method='synthetic',synthetic_acceptance_length=4.661)
+    if a.shared_stream:
+        opts['additional_config']['multistream_overlap_shared_expert']=True
+    if not a.reject:
+        opts['speculative_config'].update(rejection_sample_method='synthetic',synthetic_acceptance_length=4.661)
     llm=LLM(**opts)
     inspection=sorted(llm.collective_rpc('lx_install',args=(False,)),key=lambda x:x['rank'])
     shards=sorted(llm.collective_rpc('lx_shard'),key=lambda x:x['rank'])
     assert [s['rank'] for s in inspection]==[s['rank'] for s in shards]==list(range(n))
     emit(kind='config',logical=8,physical=n,profile=a.profile,engram_cpu=not a.device_engram,
-         load='dummy',extras=a.extras,validate_aux=a.validate_aux,engram_vocab_size=cfg['engram_vocab_size'],synthetic=4.661,
+         load='dummy',extras=a.extras,validate_aux=a.validate_aux,engram_vocab_size=cfg['engram_vocab_size'],
+         synthetic=None if a.reject else 4.661,shared_stream=a.shared_stream,
          memory_gib=[s['memory']/2**30 for s in inspection],shards=shards)
     tok=llm.get_tokenizer()
     warm=engine.generate(llm,SamplingParams,engine.prompt(tok,128),64,0.,77)
@@ -82,6 +81,10 @@ def launch(a):
             assert [s['rank'] for s in details]==list(range(n))
             for item in details:
                 check_hooks(item,a.profile)
+                if a.profile in AUX_PROFILES:
+                    for row in item['rows']:
+                        if (row['t'],row['k'],row['new'])==(6,5,0):
+                            check_limit(row)
                 assert not item['events'] and not item['checks']
             values=[steps(s) for s in details]
             assert all(len(ts)==len(values[0]) for ts in values)
@@ -116,10 +119,13 @@ if __name__=='__main__':
     p.add_argument('--tokens',type=int,default=512)
     p.add_argument('--repeat',type=int,default=3)
     p.add_argument('--device-engram',action='store_true')
+    p.add_argument('--shared-stream',action='store_true',help='test the v0.35 multistream shared expert path')
+    p.add_argument('--reject',action='store_true',help='exercise the real rejection sampler with dummy logits')
     p.add_argument('--validate-aux',action='store_true',help='run eager host comparisons, invalidates timings')
     p.add_argument('--extras',default='',help='comma-separated extra experiments')
     p.add_argument('--profdir',type=Path,help='optional Level0 capture for rank 0 only')
     p.add_argument('--w2-k',type=int,choices=(288,320),default=320)
     p.add_argument('--profile',choices=['native-ep','fast-qb-ep','fast-qb-stream-ep','fast-qb-wo-stream-ep',
-                                        'native','nz','nz-draft','fast-qb-wo','fast-qb-wo-nz-draft'],default='native-ep')
+                                        'native','nz','nz-draft','fast-qb-wo','fast-qb-wo-nz-draft',
+                                        'fast-qb-wo-stream-aux-ep','fast-qb-wo-nz-draft-aux'],default='native-ep')
     launch(p.parse_args())

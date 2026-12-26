@@ -7,7 +7,7 @@ from statistics import mean
 import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'deploy/ascend'))
-from report import check_hooks, DRAFTS, ACCEPTED, PROPOSED
+from report import AUX_TP, AUX_EP, check_hooks, DRAFTS, ACCEPTED, PROPOSED
 import operators
 
 
@@ -87,13 +87,18 @@ def main():
     ap=argparse.ArgumentParser()
     ap.add_argument('root',type=Path,nargs='?',default=Path(__file__).resolve().parent)
     a=ap.parse_args()
+    meta='meta910,engram910,scan910'
+    dyn=meta+',dynamic910'
     groups=[
         (1,'native1','native-ep',[]),
-        (1,'tpnative1','native',[('tpnz1','fast-qb-wo-nz-draft','')]),
+        (1,'tpnative1','native',[('tpnz1','fast-qb-wo-nz-draft',''),('tpdyn1','fast-qb-wo-nz-draft',dyn)]),
         (2,'native2','native-ep',[('qb2','fast-qb-ep',''),('qb2trace','fast-qb-ep',''),
-                                  ('stream2','fast-qb-stream-ep',''),('wostream2','fast-qb-wo-stream-ep','')]),
+                                  ('stream2','fast-qb-stream-ep',''),('wostream2','fast-qb-wo-stream-ep',''),
+                                  ('epmeta2','fast-qb-wo-stream-ep',meta),('epdyn2','fast-qb-wo-stream-ep',dyn),
+                                  ('epaux2',AUX_EP,dyn)]),
         (2,'tpnative2','native',[('tpnz2','fast-qb-wo-nz-draft',''),
-                                 ('tpmeta2','fast-qb-wo-nz-draft','meta910,engram910,scan910')])]
+                                 ('tpmeta2','fast-qb-wo-nz-draft',meta),('tpdyn2','fast-qb-wo-nz-draft',dyn),
+                                 ('tpauxnamed2',AUX_TP,dyn)])]
     for n,ref,layout,candidates in groups:
         base,base_ms=read(a.root/(ref+'.jsonl'),n,layout,'')
         for name,profile,extra in candidates:
@@ -101,17 +106,19 @@ def main():
             assert out==base,(ref,name,'different dummy token sequence')
             print(ref,'to',name,'matched',len(out),'mean delta ms',
                   [round(ms[k]-base_ms[k],4) for k in ms])
-    for name in ('qb2trace','stream2','wostream2','tpnz1','tpnz2','tpmeta2'):
+    for name in ('qb2trace','stream2','wostream2','tpnz1','tpnz2','tpmeta2','epmeta2','epdyn2','tpdyn1','tpdyn2','epaux2','tpauxnamed2'):
         path=a.root/(name+'kernels.csv')
         profile=operators.summarize(path)
         assert profile['cycles']==14 and profile['fixed_order']
         assert profile['stage_map']=='T6K5-QB-v1'
         assert abs(sum(profile['positions_us'].values())/1000-profile['sum_position_medians_ms'])<1e-5
         assert abs(sum(profile['stage_cycle_ms'].values())-profile['device_cycle_ms'])<1e-5
-        assert profile['records_per_cycle']=={'qb2trace':1766,'tpnz1':1411,'tpmeta2':1507}.get(name,1508)
-        if name=='tpmeta2':
+        assert profile['records_per_cycle']=={'qb2trace':1766,'tpnz1':1411,'tpmeta2':1507,'epmeta2':1507,
+                                              'epdyn2':1424,'tpdyn2':1424,'tpdyn1':1327,'epaux2':1424,'tpauxnamed2':1424}.get(name,1508)
+        if 'meta' in name or 'dyn' in name or 'aux' in name:
             calls={row['op']:row['calls_per_step'] for row in profile['by_name']}
-            assert calls['plan_lookup']==10 and calls['bs1_ngram']==1
+            assert calls['plan_lookup']==(10 if 'meta' in name else 6) and calls['bs1_ngram']==1
+            assert calls.get('visible',0)==(0 if 'meta' in name else 2)
             assert calls['lxr_categorical_sample_1k']==5 and calls['lxr_categorical_finalize_1k']==1
         print(name,'rank 0 device ms',round(profile['device_cycle_ms'],4),
               'position medians ms',round(profile['sum_position_medians_ms'],4))

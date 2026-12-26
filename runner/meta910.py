@@ -8,6 +8,8 @@ import time
 import triton
 import triton.language as tl
 
+_lookups=set()
+
 @triton.jit
 def _plan_lookup(table, out, lengths, residual, CAP:tl.constexpr, C2:tl.constexpr):
     i=tl.load(lengths)
@@ -126,6 +128,7 @@ def install():
             out=torch.empty_like(table[0])
             residual=kw.get('cmp_residual_k') if kind=='qli' else None
             _plan_lookup[(1,)](table,out,seq,residual if residual is not None else seq,cap,residual is not None)
+            _lookups.add(kind+str(n))
             if verify and not active:
                 native=op(*args,**raw)
                 q=kw['cu_seqlens_q'].cpu().tolist()

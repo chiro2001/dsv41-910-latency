@@ -12,12 +12,13 @@ import sys
 from time import perf_counter
 
 from board import classify
-from report import PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, check_inspection, measure, save
+from report import AUX_PROFILES, PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, check_inspection, measure, save
 from weights import require, validate
 
 ROOT = Path('/results')
 MODEL = Path('/weights')
 PATCHES = 'kv910,slot910,qkv910,mhc.exact.fast.adapter'
+AUX_PATCHES = 'meta910,engram910,scan910,dynamic910'
 
 
 def versions():
@@ -144,16 +145,10 @@ def diagnose(llm, sampling, tokenizer, a):
     save(ROOT / 'diagnostics.json', dict(greedy=greedy, timed=timed))
 
 
-def run(a):
-    for k in list(os.environ):
-        if k.startswith('LX_'):
-            del os.environ[k]
-    os.environ['DSV41_REAL_BENCH'] = '1'
-    require(a.w2_k in ((2304,) if a.profile.endswith('-ep') else (288, 320)), 'Invalid W2 layout')
-    if a.w2_k == 320:
-        os.environ['LX_TP8_W2_PAD'] = '1'
+def configure_profile(a, prefix=''):
+    """Share the real worker patch selection with the partial-rank probe."""
     if a.profile.startswith('fast'):
-        os.environ.update(LX_PATCH=PATCHES, LX_QKV_SPLIT='asc', LX_QKV_MODE='4')
+        os.environ.update(LX_PATCH=prefix+PATCHES, LX_QKV_SPLIT='asc', LX_QKV_MODE='4')
     if a.profile.startswith('fast-qb'):
         os.environ['LX_QB_ROPE'] = '9'
     if a.profile.startswith('fast-qb-wo'):
@@ -164,6 +159,20 @@ def run(a):
         os.environ['LX_NZ8'] = '1'
     if a.profile in NZ_DRAFT:
         os.environ['LX_NZ5'] = '1'
+    if a.profile in AUX_PROFILES:
+        os.environ['LX_PATCH'] += ',' + AUX_PATCHES
+        os.environ.update(LX_QSLI_TABLE='1', LX_AUX='1')
+
+
+def run(a):
+    for k in list(os.environ):
+        if k.startswith('LX_'):
+            del os.environ[k]
+    os.environ['DSV41_REAL_BENCH'] = '1'
+    require(a.w2_k in ((2304,) if a.profile.endswith('-ep') else (288, 320)), 'Invalid W2 layout')
+    if a.w2_k == 320:
+        os.environ['LX_TP8_W2_PAD'] = '1'
+    configure_profile(a)
     from vllm import LLM, SamplingParams
     options = llm_options(a)
     start = perf_counter()
@@ -195,7 +204,7 @@ def run(a):
         collect(llm, generate, prompt, SamplingParams, tokenizer, a, ROOT)
     return dict(options=options, diagnose=a.diagnose, operators=a.operators, w2_k=a.w2_k, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''),
                 qb_mode=int(os.environ.get('LX_QB_ROPE', -1)), wo8=os.getenv('LX_WO8') == '1',
-                stream_ep=os.getenv('LX_STREAM_EP') == '1',
+                stream_ep=os.getenv('LX_STREAM_EP') == '1', aux=os.getenv('LX_AUX') == '1',
                 nz8=os.getenv('LX_NZ8') == '1', nz5=os.getenv('LX_NZ5') == '1')
 
 

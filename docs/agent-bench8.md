@@ -9,14 +9,14 @@
 ```bash
 OUT="runs/ep8-$(date +%Y%m%d-%H%M%S)"
 ./bench8.sh --soc a2 --version 0.35 --offline --output "$OUT" \
-  --profiles native-ep,fast-qb-ep,fast-qb-stream-ep,fast-qb-wo-stream-ep \
+  --profiles native-ep,fast-qb-ep,fast-qb-stream-ep,fast-qb-wo-stream-ep,fast-qb-wo-stream-aux-ep \
   --diagnose --operators --lengths 128,2048 --tokens 512 --repeat 3 --seed 77
 ./bench8.sh audit --output "$OUT"
 cat "$OUT/summary.operators.md"
 
 OUT="runs/tp8-$(date +%Y%m%d-%H%M%S)"
 ./bench8.sh --soc a2 --version 0.35 --offline --output "$OUT" \
-  --profiles native,fast-qb,fast-qb-wo,fast-qb-wo-nz,fast-qb-wo-nz-draft \
+  --profiles native,fast-qb,fast-qb-wo,fast-qb-wo-nz,fast-qb-wo-nz-draft,fast-qb-wo-nz-draft-aux \
   --diagnose --operators --lengths 128,2048 --tokens 512 --repeat 3 --seed 77
 ./bench8.sh audit --output "$OUT"
 cat "$OUT/summary.operators.md"
@@ -123,6 +123,7 @@ OUT="$PWD/runs/tp8-$(date +%Y%m%d-%H%M%S)"
 | `fast-qb-wo-nz` | TP8 | TP8 | 在 fast-qb-wo 上增加与 nz 相同的主干路由专家 |
 | `nz-draft` | TP8 | TP8 | 在 nz 上增加草稿 T5 的 128 个 W4A8 路由专家 |
 | `fast-qb-wo-nz-draft` | TP8 | TP8 | 在 fast-qb-wo-nz 上增加草稿 T5 的路由专家 |
+| `fast-qb-wo-nz-draft-aux` | TP8 | TP8 | 在 fast-qb-wo-nz-draft 上增加辅助算子与分档图 |
 | `native-ep` | TP8 | EP8 | 无 |
 | `fast-ep` | TP8 | EP8 | 与 fast 相同 |
 | `fast-qb-ep` | TP8 | EP8 | 与 fast-qb 相同 |
@@ -130,6 +131,7 @@ OUT="$PWD/runs/tp8-$(date +%Y%m%d-%H%M%S)"
 | `stream-ep` | TP8 | EP8 | 只替换 AllGather 下的 W4A8 主干和草稿本地专家 |
 | `fast-qb-stream-ep` | TP8 | EP8 | 在 fast-qb-ep 上启用 stream-ep |
 | `fast-qb-wo-stream-ep` | TP8 | EP8 | 在 fast-qb-wo-ep 上启用 stream-ep |
+| `fast-qb-wo-stream-aux-ep` | TP8 | EP8 | 在 fast-qb-wo-stream-ep 上增加辅助算子与分档图 |
 
 默认测试 `native,fast`。每组独立加载完整权重。除明确选择 NZ 或 stream-ep 专家的组以外，主干和草稿路由专家均走 vLLM-Ascend W4A8。所有组都保留真实路由。每组固定 BS=1、DSpark K=5、真实拒绝采样、主干 T6 图和默认草稿 T5 图、Engram 主机内存卸载。禁用前缀缓存和反分词。输入是可复现的公开示例文本，按实际分词器生成指定长度的 token 序列，不使用业务数据。
 
@@ -182,7 +184,15 @@ OUT="$PWD/runs/stream-ep-$(date +%Y%m%d-%H%M%S)"
 
 - 镜像名后缀为 `-nz-draft` 或 `-full-nz-draft`。复用镜像时确认 `io.dsv41.nz5=1`。原有 `nz`、`fast-qb-wo-nz` 只替换主干，EP8 不使用这两个 NZ 实现。
 - 新组的 `done.json` 必须同时有 `nz8=true` 和 `nz5=true`。除主干检查外，在 8 个 rank 核对 `inspection.json` 的 `nz5.validated=3`。在每次请求的 `details[].hooks.nz5` 中核对 `validated=3`、`t5=3`，`widths` 与主干一致。草稿图开启时还需 `captured=3`。缺层时保留日志，不将回退结果报告为加速。
-- 对照 `comparisons.nz-draft_vs_nz` 或 `comparisons.fast-qb-wo-nz-draft_vs_fast-qb-wo-nz` 隔离草稿的变化，并与同轮 `native` 核对贪心摘要。组装镜像没有启用本地短前缀实验或共享专家合并实验。
+- 对照 `comparisons.nz-draft_vs_nz` 或 `comparisons.fast-qb-wo-nz-draft_vs_fast-qb-wo-nz` 隔离草稿的变化，并与同轮 `native` 核对贪心摘要。只有组名带 `aux` 时启用分档图。
+
+### 辅助算子与分档图
+
+两组 `aux` 仅限 `--draft graph` 和 `--context 1026..16384`，推荐默认 8192。需新建镜像或确认标签 `io.dsv41.aux=1`。若卡时有限，在每个布局内保留同轮原生组、带 Wo 的最终专家组和对应 aux 组。先跑 EP8。所有组使用相同的权重、seed 和输出长度。
+
+- `meta910` 把原生 SMLA、QLI 和 QSLI 的元数据按长度建表。`engram910` 优化两层 n-gram 哈希。`scan910` 在采样累计概率接近阈值时回退原始前缀和。三个模块均用 Triton，保留真实拒绝采样。
+- `dynamic910` 根据已有的 CPU 长度上界选择 T6 图。上界不超过 512 时，C1 和 C2 的索引全部可见。513 至 1025 仅 C2 全部可见。更长请求回到完整图。三档均保留压缩和缓存写入。对所有 rank 检查各类查表、哈希调用、两类采样补丁安装与图分档。采样实际命中看独立的 `summary.operators.md`。在 A3 裁剪测试中，L128 的短请求可见 2 次 `visible` 与 6 次 `plan_lookup`，长前缀回到完整查表。不同设备请按本机 trace 记录。
+- 正式计时留意额外显存、加载耗时、长前缀完整图回退、贪心摘要和真实接受率。对候选加测 `--diagnose` 和 GSM8K。出现偏差时保留原始结果，回到没有 `aux` 的同布局对照。线上性能和精度均需八卡实测。
 
 ### 可选的 Q_B 融合对照
 

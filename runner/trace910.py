@@ -135,6 +135,12 @@ def fetch(worker, next_diag=False):
             if draft_stats['validated']:out['hooks']['nz5']=draft_stats
         if 'wo910' in sys.modules:
             out['hooks']['wo8_layers']=sys.modules['wo910'].coverage()
+        if os.getenv('LX_AUX')=='1':
+            out['hooks']['aux']=dict(
+                lookups=sorted(sys.modules['meta910']._lookups),
+                ngram=bool(sys.modules['engram910']._seen),
+                scan_installed=sorted(sys.modules['scan910']._installed),
+                graph_limits=sorted(getattr(r.cudagraph_manager,'_lx_length_graphs',{})))
         out['hooks']['mhc']=sorted(t for t,ok in getattr(sys.modules.get('mhc.adapter'),'_SEEN',()) if ok)
     if 'routeaudit' in sys.modules:
         out['routing']=sys.modules['routeaudit'].report(r)

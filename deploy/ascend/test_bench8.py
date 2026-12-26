@@ -192,6 +192,12 @@ def trace(rank, fast, count, graph):
     if os.getenv('LX_NZ5') == '1':
         hooks['nz5'] = dict(validated=3, t5=3, captured=3 if graph else 0, widths=hooks['nz8']['widths'])
     hooks['stream_ep'] = stream_stats(rank, graph)
+    if os.getenv('LX_AUX')=='1':
+        hooks['aux']=dict(lookups=['qli6','qsli6','smla5','smla6'],ngram=True,
+                          scan_installed=['draft','target'],graph_limits=[512,1025])
+        for j,row in enumerate(rows):
+            upper,limit=[(512,512),(513,1025),(1025,1025),(1026,0)][j%4]
+            row.update(upper=upper,graph_limit=limit)
     return dict(rank=rank, hooks=hooks, rows=rows, peak=1 << 30)
 
 
@@ -200,7 +206,7 @@ class FakeLLM:
         self.options = options
         options['speculative_config']['target_model_config'] = object()
         self.diagnose = False
-        self.fast = os.environ.get('LX_PATCH') == engine.PATCHES
+        self.fast = os.environ.get('LX_PATCH','').startswith(engine.PATCHES)
         self.counts = {report.DRAFTS: 0, report.ACCEPTED: 0, report.PROPOSED: 0}
 
     def get_tokenizer(self):
@@ -260,12 +266,12 @@ class FakeLLM:
 
 
 class FlowTests(unittest.TestCase):
-    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1', stream_label='1', diagnose_label='1', operators_label='1'):
+    def launch(self, *flags, w2_k=288, nz_label='1', draft_label='1', stream_label='1', diagnose_label='1', operators_label='1', aux_label='1'):
         def docker_read(cmd):
             if 'info' in cmd:
                 return '{"ascend":{}}'
             self.assertIn('inspect', cmd)
-            labels = {'io.dsv41.operators': operators_label, 'io.dsv41.diagnose': diagnose_label, 'io.dsv41.stream-ep': stream_label, 'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
+            labels = {'io.dsv41.aux': aux_label, 'io.dsv41.operators': operators_label, 'io.dsv41.diagnose': diagnose_label, 'io.dsv41.stream-ep': stream_label, 'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
                       'org.opencontainers.image.revision': 'test'}
             return json.dumps([dict(Id='sha256:test', Config=dict(Labels=labels))])
 
@@ -568,8 +574,39 @@ class FlowTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Unexpected wo_a'):
                 report.measure(req, 'fast-qb' + suffix, 'graph')
 
+    def test_aux(self):
+        self.launch('--profiles',','.join(['native','fast-qb-wo-nz-draft',report.AUX_TP,
+                                           'native-ep','fast-qb-wo-stream-ep',report.AUX_EP]),w2_k=320)
+        result=json.loads((self.root/'summary.json').read_text())
+        for base,profile in (('fast-qb-wo-nz-draft',report.AUX_TP),('fast-qb-wo-stream-ep',report.AUX_EP)):
+            for key in (profile,profile+'_vs_'+base):
+                self.assertTrue(result['comparisons'][key]['greedy_match'])
+            done=json.loads((self.root/profile/'done.json').read_text())
+            self.assertEqual(done['patches'],engine.PATCHES+','+engine.AUX_PATCHES)
+            req=json.loads((self.root/profile/'requests.jsonl').read_text().splitlines()[0])
+            for field in ('graph_limits','scan_installed','ngram','lookups'):
+                bad=deepcopy(req)
+                bad['details'][3]['hooks']['aux'].pop(field)
+                with self.assertRaisesRegex(ValueError,'Incomplete auxiliary'):
+                    report.measure(bad,profile,'graph')
+            for field in ('upper','graph_limit'):
+                bad=deepcopy(req)
+                bad['details'][2]['rows'][3].pop(field)
+                with self.assertRaisesRegex(ValueError,'length bound|Wrong graph'):
+                    report.measure(bad,profile,'graph')
+            with self.assertRaisesRegex(ValueError,'Unexpected auxiliary'):
+                report.measure(req,base,'graph')
+
+    def test_aux_guard(self):
+        with self.assertRaisesRegex(ValueError,'include auxiliary'):
+            self.launch('--profiles',report.AUX_EP,aux_label='0')
+        with TemporaryDirectory() as tmp:
+            files=host.context(Path(tmp))
+            for name in ('meta910','short910','engram910','dynamic910','scan910'):
+                self.assertIn('runner/'+name+'.py',files)
+
     def test_stream_ep(self):
-        self.launch('--profiles','native-ep,fast-qb-ep,stream-ep,fast-qb-stream-ep,fast-qb-wo-stream-ep')
+        self.launch('--profiles','native-ep,fast-qb-ep,'+','.join(report.STREAM_PROFILES))
         summary = json.loads((self.root / 'summary.json').read_text())
         self.assertIsNone(summary['tp8_w2_k'])
         for key in (*report.STREAM_PROFILES, 'fast-qb-stream-ep_vs_fast-qb-ep',

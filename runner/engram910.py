@@ -4,6 +4,8 @@ import triton
 import triton.language as tl
 import os
 
+_seen=set()
+
 
 @triton.jit
 def _bs1_ngram(tokens,positions,lookback,dead,past_dead,mapping,factors,primes,offsets,output,
@@ -42,7 +44,6 @@ def install():
     from vllm_ascend.models.deepseek_v41.engram.hash_state import AscendNgramHashState as Hash
     original=Hash.forward
     compare=os.getenv('LX_ENGRAM_CHECK','0')=='1'
-    seen=set()
     def forward(self,input_ids,positions,query_start_loc,dead_mask,lookback_token_ids,lookback_dead_mask,
                 slot_mapping=None,block_table=None,**kw):
         def ref():
@@ -59,8 +60,8 @@ def install():
                           self.token_map,self.multipliers,self.primes,self.offsets,out,
                           self.pad_id,self.token_map.numel())
         active=torch.npu.is_current_stream_capturing()
-        if active not in seen:
-            seen.add(active)
+        if active not in _seen:
+            _seen.add(active)
             print('LX_ENGRAM bs1 hash',active,flush=True)
         if compare and not active:
             base=ref()

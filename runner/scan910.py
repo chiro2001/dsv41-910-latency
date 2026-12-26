@@ -12,6 +12,8 @@ import textwrap
 import triton
 import triton.language as tl
 
+_installed=set()
+
 
 @triton.jit
 def _prefix_1k_guarded(mass,threshold):
@@ -56,8 +58,10 @@ def install():
         draft=importlib.import_module('vllm_ascend.ops.triton.sample.categorical_sample')
         assert draft._FINE_BLOCK_SIZE==1024 and draft._COARSE_BLOCK_SIZE==8192
         rewrite(draft,'_categorical_sample_kernel','token_threshold','draft')
+        _installed.add('draft')
     if stage!='draft':
         target=importlib.import_module('vllm_ascend.ops.triton.spec_decode.resample')
         assert target._RESAMPLE_BLOCK_SIZE==1024
         rewrite(target,'_categorical_finalize_kernel','remaining_threshold','target')
+        _installed.add('target')
     print('LX_SCAN fp32 1k prefixes',stage,flush=True)
