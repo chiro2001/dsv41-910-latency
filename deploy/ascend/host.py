@@ -13,11 +13,11 @@ import tempfile
 import uuid
 
 from weights import validate
+from report import PROFILES
 from board import classify, detect
 
 ROOT=Path(__file__).resolve().parents[2]
 VERSION='v0.35.0rc1'
-PROFILES={'native','fast','native-ep','fast-ep'}
 
 
 def capture(cmd):
@@ -57,7 +57,7 @@ def context(dst):
         ('mhc','__init__.py adapter.py mhc910.py build.sh csrc/binding.cpp csrc/mhc910.asc'),
         ('mhc/exact','__init__.py prepare.py binding.cpp build.sh experiment.asc cube.h vector.h'),
         ('mhc/exact/fast','__init__.py adapter.py build.sh kernel.asc vector.h'),
-        ('qkv','__init__.py build.sh binding.cpp packed.asc'),
+        ('qkv','__init__.py build.sh binding.cpp packed.asc qb8.asc check_query.py'),
     ):
         files.extend(directory+'/'+name for name in names.split())
     for name in files:
@@ -144,7 +144,7 @@ def main():
     p.add_argument('--docker',default='docker')
     p.add_argument('--offline',action='store_true')
     p.add_argument('--native-only',action='store_true',help='omit local extensions and test only the native engine')
-    p.add_argument('--profiles',default=None,help='comma-separated native,fast,native-ep,fast-ep')
+    p.add_argument('--profiles',default=None,help='comma-separated '+','.join(PROFILES))
     p.add_argument('--output',type=Path)
     p.add_argument('--lengths',default='128,2048')
     p.add_argument('--tokens',type=int,default=512)
@@ -163,7 +163,7 @@ def main():
         report(a.output,a.profiles.split(',') if a.profiles else None)
         return
     profiles=(a.profiles or ('native' if a.native_only else 'native,fast')).split(',')
-    if len(set(profiles))!=len(profiles) or not set(profiles)<=PROFILES:p.error('invalid profiles')
+    if len(set(profiles))!=len(profiles) or not set(profiles)<=set(PROFILES):p.error('invalid profiles')
     if a.native_only and any(k.startswith('fast') for k in profiles):p.error('fast requires kernels')
     ids=devices(a.devices)
     lens=[int(i) for i in a.lengths.split(',')]

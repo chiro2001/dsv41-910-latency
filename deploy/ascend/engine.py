@@ -12,7 +12,7 @@ import sys
 from time import perf_counter
 
 from board import classify
-from report import check_inspection, measure, save
+from report import PROFILES, check_inspection, measure, save
 from weights import require, validate
 
 ROOT = Path('/results')
@@ -118,6 +118,8 @@ def run(a):
     os.environ['DSV41_REAL_BENCH'] = '1'
     if a.profile.startswith('fast'):
         os.environ.update(LX_PATCH=PATCHES, LX_QKV_SPLIT='asc', LX_QKV_MODE='4')
+    if a.profile.startswith('fast-qb'):
+        os.environ['LX_QB_ROPE'] = '9'
     from vllm import LLM, SamplingParams
     options = llm_options(a)
     start = perf_counter()
@@ -141,12 +143,13 @@ def run(a):
                 spans = measure(request, a.profile, a.draft)
                 print('Measured', length, i, 'step_ms', sum(spans[0]) / len(spans[0]),
                       'decode_tps', (a.tokens - 1) / request['decode_s'], flush=True)
-    return dict(options=options, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''))
+    return dict(options=options, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''),
+                qb_mode=int(os.environ.get('LX_QB_ROPE', -1)))
 
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('profile', choices=['check', 'native', 'native-ep', 'fast', 'fast-ep'])
+    p.add_argument('profile', choices=['check', *PROFILES])
     p.add_argument('--soc', choices=['a2', 'a3'], required=True)
     p.add_argument('--lengths', required=True)
     for name in ('tokens', 'repeat', 'context', 'seed'):

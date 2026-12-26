@@ -9,7 +9,7 @@
 | 实验范围 | 度量结果 | 如何解读 |
 |---|---:|---|
 | [A3 TP2 引擎](docs/engine.md)，128 输入，1280 输出 | **40.103 → 26.568 ms/step** | 同配置减少 33.75%，实测 decode 116.33 → 175.47 token/s。采用 dummy 权重与合成接受判定 |
-| [TP8 单分片](docs/tp8-flat.md)，40 层主干与 3 层草稿 | **11.398 → 11.092 ms** | 主干门控核拆分激活，保留 Top-K 顺序，提前执行共享专家。逐层独立 dummy 专家权重，无通信及完整采样 |
+| [TP8 单分片](docs/tp8-query.md)，40 层主干与 3 层草稿 | **11.028 → 10.600 ms** | 在门控融合与提前共享专家的基础上，融合 Q_B 投影和部分 RoPE。逐层独立 dummy 专家权重，无通信及完整采样 |
 | [TP8 尺寸、两 rank 归约](docs/yuan-fastpath.md) | **16.332 → 12.842 ms** | 主干循环使用 4 组专家权重，86 次两路 HCCL 归约。与上一行的权重复用、路由均不同 |
 
 [按 Top-K 顺序执行专家](docs/tp8-flat.md)的三轮对照中，保留排序的 144 列 W1 基线为 11.398 ms，门控融合与提前共享专家组合为 11.092 ms，P95 为 11.289 ms。此前 [PTO S4 与双 INT4 打包测试](docs/pto-s4.md)中，同轮 192 列基线为 11.632 ms，144 列原生版为 11.219 ms，PTO 版为 11.195 ms。
@@ -26,7 +26,7 @@
 MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1214-w4a8-Ascend ./bench8.sh
 ```
 
-脚本自动识别 A2 / A3，分别选用 vLLM-Ascend 0.35 的 openEuler 镜像 `v0.35.0rc1-openeuler` / `v0.35.0rc1-a3-openeuler`。内网已预载镜像时加 `--offline`，自定义基础镜像用 `--base-image`。默认构建后执行 HCCL 预检及 TP8 原生和优化两组。加 `--profiles native,fast,native-ep,fast-ep` 可同时测试 TP8+EP8。原生与优化路径都使用真实接受判定。脚本仅启用已接入的 KV、slot、QKV 与 mHC 优化，单分片实验结果另列。
+脚本自动识别 A2 / A3，分别选用 vLLM-Ascend 0.35 的 openEuler 镜像 `v0.35.0rc1-openeuler` / `v0.35.0rc1-a3-openeuler`。内网已预载镜像时加 `--offline`，自定义基础镜像用 `--base-image`。默认构建后执行 HCCL 预检及 TP8 原生和优化两组。加 `--profiles native,fast,native-ep,fast-ep` 可同时测试 TP8+EP8。用 `--profiles native,fast,fast-qb` 单独验证 Q_B 融合的增益。原生与优化路径都使用真实接受判定。脚本仅启用已接入的 KV、slot、QKV 与 mHC 优化，单分片实验结果另列。
 
 ## 快速复核
 

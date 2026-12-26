@@ -139,7 +139,9 @@ class LocalLayers(mod.Layers):
                         a.publish(buf[1][j],step)
                 _,qi,qs=qkv.run(ab[j],a.q_gamma,a.kv_gamma,*rope[:2],a.swa.view(-1,PAGE,1,512),self.xy,4)
             r,y,post,comb,pre=[v[j] for v in buf]
-            query=p.rotary(p.qmm((qi,qs),a.qb).view(t,p.heads,512),rope)
+            if self.qb_fused:
+                query=self.qb_fused(qi,qs,self.qb_banks[self.qb_fused.parts][j],rope)
+            else:query=p.rotary(p.qmm((qi,qs),a.qb).view(t,p.heads,512),rope)
             if a.src==a.layer_id:
                 if self.overlap_kv:self.stream.wait_stream(self.side)
                 else:a.publish(y,step)
@@ -204,7 +206,7 @@ class LocalLayers(mod.Layers):
                     elif merged:result=torch.ops.lx_a3_moe.combine(routed,idx,scores,shared)
                     else:result=collapsed+shared
             state=(result,r2,pre2,post2,comb2)
-            outputs.append((att,r2,x,post2,comb2,pre2,logits,scores,labels,shared,routed,state[0],idx,tags,qi,qs,a.swa[126:126+t]))
+            outputs.append((att,r2,x,post2,comb2,pre2,logits,scores,labels,shared,routed,state[0],idx,tags,qi,qs,a.swa[126:126+t],query))
         return outputs
 
 

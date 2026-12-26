@@ -28,3 +28,20 @@ def apply(attn,ab,cos,sin,md,mode,keep_q):
     if (mode&24)==24:
         qi,scale=torch_npu.npu_dynamic_quant(bf)
     return None if mode&32 else bf,qi,scale
+
+
+def pack_query(qb,parts):
+    """Pack an immutable INT8 query shard before graph capture."""
+    w,ws=qb
+    assert w.shape==(1280,4096) and w.dtype==torch.int8
+    assert ws.shape==(4096,) and ws.dtype==torch.bfloat16
+    assert parts in (2,3)
+    kn=torch_npu.npu_format_cast(w,2) if torch_npu.get_npu_format(w)!=2 else w
+    weights=kn.t().contiguous().view(8,512,40,32)
+    widths=(192,192,128) if parts==3 else (256,256)
+    blocks=[a.transpose(1,2).contiguous().view(8,-1) for a in weights.split(widths,dim=1)]
+    return torch.cat(blocks,dim=1),ws
+
+
+def query_rope(qi,qs,packed,c,s,mode):
+    return torch.ops.lxr_qkv910.query_rope(qi,qs,*packed,c,s,_lut,mode)

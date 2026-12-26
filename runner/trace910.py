@@ -114,6 +114,8 @@ def fetch(worker, next_diag=False):
         out['rank']=int(worker.rank)
         out['hooks']={k:sorted(getattr(sys.modules.get(k),'_lx_seen',())) for k in
                       ('kv910','slot910','qkv910')}
+        out['hooks']['qb_rope']=sorted(getattr(sys.modules.get('qkv910'),'_qb_seen',()))
+        out['hooks']['qb_capture']=sorted(getattr(sys.modules.get('qkv910'),'_qb_captured',()))
         out['hooks']['mhc']=sorted(t for t,ok in getattr(sys.modules.get('mhc.adapter'),'_SEEN',()) if ok)
     if 'routeaudit' in sys.modules:
         out['routing']=sys.modules['routeaudit'].report(r)

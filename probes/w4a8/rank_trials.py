@@ -16,6 +16,7 @@ def measure(args,stages,stream,inputs,banks,packed):
     rolls={}
     downs={}
     flat={}
+    qb={}
     tail={}
     for name in args.modes:
         if name.startswith('s4_'):
@@ -38,6 +39,15 @@ def measure(args,stages,stream,inputs,banks,packed):
                         op=Tile(stream,tile,order)
                         assert not op.width
                         slots[name].w2=op
+                elif flag.startswith('qb'):
+                    from qb8 import Project,pack
+                    assert name not in qb
+                    qb[name]=Project(stream,int(flag[2:]))
+                    parts=qb[name].parts
+                    for stage in stages:
+                        if not hasattr(stage,'qb_banks'):stage.qb_banks={}
+                        if parts not in stage.qb_banks:
+                            stage.qb_banks[parts]=[pack(a.qb,parts) for a in stage.layers]
                 else:assert flag in ('b','c','d','early','kv')
             vec[name]=slots[name].merge
             tail[name]=Restore(stream,2)
@@ -97,6 +107,7 @@ def measure(args,stages,stream,inputs,banks,packed):
             return torch.ops.lx_a3_stream.gemm(q,tags,w,sc,tile,a if k==5120 else b)
         out=[]
         for stage in stages:
+            stage.qb_fused=qb.get(name)
             stage.flat=flat.get(name) if stage.main else None
             stage.early_shared=stage.main and 'early' in name.split('+')
             stage.overlap_kv=stage.main and 'kv' in name.split('+')

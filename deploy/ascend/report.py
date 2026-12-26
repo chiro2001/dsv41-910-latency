@@ -6,6 +6,7 @@ from statistics import mean, median
 from board import classify
 from weights import require
 
+PROFILES = ('native', 'fast', 'fast-qb', 'native-ep', 'fast-ep', 'fast-qb-ep')
 DRAFTS = 'vllm:spec_decode_num_drafts'
 PROPOSED = 'vllm:spec_decode_num_draft_tokens'
 ACCEPTED = 'vllm:spec_decode_num_accepted_tokens'
@@ -40,6 +41,13 @@ def check_inspection(inspection, profile, soc):
 
 
 def check_hooks(item, profile):
+    qb = item['hooks'].get('qb_rope', [])
+    if profile.startswith('fast-qb'):
+        require(6 in qb, f'Fused query RoPE inactive on rank {item["rank"]}, seen {qb}')
+        require(6 in item['hooks'].get('qb_capture', []),
+                f'Fused Q_B missing from T6 graph capture on rank {item["rank"]}')
+    else:
+        require(not qb, f'Unexpected fused query on rank {item["rank"]}')
     for name in ('mhc', 'qkv910', 'kv910', 'slot910'):
         seen = item['hooks'][name]
         if profile.startswith('fast'):
@@ -121,7 +129,7 @@ def report(root, requested=None):
     prompts = {}
     profiles = plan['profiles'] if requested is None else requested
     require(bool(profiles) and len(profiles) == len(set(profiles))
-            and set(profiles) <= set(plan['profiles']) <= {'native', 'fast', 'native-ep', 'fast-ep'},
+            and set(profiles) <= set(plan['profiles']) <= set(PROFILES),
             'Choose valid, distinct profiles from the saved plan')
     dest = root / ('summary.json' if requested is None else 'summary-' + '-'.join(profiles) + '.json')
     for profile in profiles:
@@ -130,6 +138,8 @@ def report(root, requested=None):
         require(done['profile'] == profile and done['soc'] == plan['soc'] and
                 done['versions'] == check['versions'] and done['checkpoint'] == plan['checkpoint'],
                 f'{profile} does not match preflight')
+        if profile.startswith('fast-qb'):
+            require(done.get('qb_mode') == 9, 'Unexpected or missing Q_B mode')
         validate_options(done['options'], profile, plan)
         check_inspection(json.loads((p / 'inspection.json').read_text()), profile, plan['soc'])
         warm = json.loads((p / 'canary.json').read_text())
@@ -153,18 +163,23 @@ def report(root, requested=None):
                   f"accept_length={stats['mean_tokens_per_step']:.3f} "
                   f"normalized@4.661={stats['normalized_tps']:.2f} tok/s")
     failed = []
-    for suffix in ('', '-ep'):
-        native, fast = 'native' + suffix, 'fast' + suffix
+    pairs = [(base + suffix, candidate + suffix)
+             for suffix in ('', '-ep')
+             for base, candidate in (('native', 'fast'), ('native', 'fast-qb'), ('fast', 'fast-qb'))]
+    for native, fast in pairs:
+        key = fast if native.startswith('native') else fast + '_vs_' + native
         if fast not in canaries:
             continue
         if native not in canaries:
-            out['comparisons'][fast] = dict(greedy_match=None)
+            if not native.startswith('native'):
+                continue
+            out['comparisons'][key] = dict(greedy_match=None)
             print(f'{fast} has no matching baseline. No A/B speedup calculated.')
             continue
         ok = canaries[native] == canaries[fast]
-        comp = out['comparisons'][fast] = dict(greedy_match=ok)
+        comp = out['comparisons'][key] = dict(greedy_match=ok)
         if not ok:
-            failed.append(fast)
+            failed.append(key)
             continue
         for n in plan['lengths']:
             a, b = (out['profiles'][k][n] for k in (native, fast))

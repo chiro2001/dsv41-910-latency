@@ -95,6 +95,7 @@ def trace(rank, fast, count, graph):
         for row in rows[:-1]:
             row['draft_graph'] = 5
     hooks = {k: [6] if fast else [] for k in ('qkv910', 'mhc', 'kv910', 'slot910')}
+    if os.getenv('LX_QB_ROPE')=='9':hooks.update(qb_rope=[5,6],qb_capture=[5,6])
     return dict(rank=rank, hooks=hooks, rows=rows, peak=1 << 30)
 
 
@@ -208,6 +209,21 @@ class FlowTests(unittest.TestCase):
             report.report(self.root)
         self.assertEqual(json.loads((self.root / 'summary.json').read_text())['comparisons']['fast'],
                          dict(greedy_match=False))
+
+    def test_fused_query(self):
+        self.launch('--profiles', ','.join(report.PROFILES))
+        data = json.loads((self.root / 'summary.json').read_text())
+        for suffix in ('', '-ep'):
+            profile = 'fast-qb' + suffix
+            for key in (profile, profile + '_vs_fast' + suffix):
+                self.assertTrue(data['comparisons'][key]['greedy_match'])
+            req = json.loads((self.root / profile / 'requests.jsonl').read_text().splitlines()[0])
+            req['details'][2]['hooks']['qb_capture'] = []
+            with self.assertRaisesRegex(ValueError, 'missing from T6 graph'):
+                report.measure(req, profile, 'graph')
+            req['details'][2]['hooks']['qb_rope'] = [5]
+            with self.assertRaisesRegex(ValueError, 'query RoPE inactive'):
+                report.measure(req, profile, 'graph')
 
     def test_eager_baseline(self):
         self.launch('--native-only', '--draft', 'eager')

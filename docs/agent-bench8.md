@@ -85,10 +85,27 @@ OUT="$PWD/runs/tp8-$(date +%Y%m%d-%H%M%S)"
 |---|---|---|---|
 | `native` | TP8 | TP8 | 无 |
 | `fast` | TP8 | TP8 | KV 写入、slot 计算、QKV 合并投影和后处理、mHC |
+| `fast-qb` | TP8 | TP8 | 在 fast 上融合 Q_B 投影与部分 RoPE |
 | `native-ep` | TP8 | EP8 | 无 |
 | `fast-ep` | TP8 | EP8 | 与 fast 相同 |
+| `fast-qb-ep` | TP8 | EP8 | 与 fast-qb 相同 |
 
 默认测试 `native,fast`。每组独立加载完整权重，主干和草稿路由专家均走 vLLM-Ascend W4A8。PTO S4、单分片回放和 TP2 专用优化均未接入此入口。每组固定 BS=1、DSpark K=5、真实拒绝采样、主干 T6 图和默认草稿 T5 图、Engram 主机内存卸载。禁用前缀缓存和反分词。输入是可复现的公开示例文本，按实际分词器生成指定长度的 token 序列，不使用业务数据。
+
+### 可选的 Q_B 融合对照
+
+要单独测量[第二次查询投影与旋转融合](tp8-query.md)的效果，先设置第 1 节的环境变量并预载第 2 节对应的官方镜像。以下两条命令按实际机型选一条。它们会重建组装镜像，并在同一节点按顺序测三组。
+
+```bash
+# A2，v0.35.0rc1-openeuler
+./bench8.sh --soc a2 --version 0.35 --offline --profiles native,fast,fast-qb
+# A3，v0.35.0rc1-a3-openeuler
+./bench8.sh --soc a3 --version 0.35 --offline --profiles native,fast,fast-qb
+```
+
+EP8 对照把组别换为 `native-ep,fast-ep,fast-qb-ep`。两种并行策略分开比较。每个命中的 Q_B 层在加载时多保留 5 MiB 预排布权重，43 层共约 215 MiB/rank。确认 `fast-qb/done.json` 中 `qb_mode` 为 9，且 `requests.jsonl` 中 8 个 rank 的 `details[].hooks.qb_rope` 和 `qb_capture` 均包含 6。若缺失，记录失败并检查 Q_B 的类型、形状和图捕获日志。
+
+在 `summary.json` 中看 `comparisons.fast-qb_vs_fast`，EP8 则看 `comparisons.fast-qb-ep_vs_fast-ep`。先核对 `greedy_match`，再看各输入长度的 step、输出 TPS 和显存变化。融合核已通过 A3 单分片测试，A2 和两种设备上的完整八路引擎均待验证。
 
 ## 4. 验收、复核和交接
 

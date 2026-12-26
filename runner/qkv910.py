@@ -1,5 +1,5 @@
 """Batch-one W8A8 projection packing for the Ascend 910 DSv4.1 layer.
-Precompute once after dummy weight loading, before capture. Models are immutable.
+Precompute once after weight loading, before capture. Models are immutable.
 """
 import os
 import torch
@@ -25,11 +25,38 @@ def pack(a):
             from w8 import Tile
             tile=Tile.parse(spec)
             setattr(a,'_lx_'+key,(tile,tile.pack(w)))
+    mode=os.getenv('LX_QB_ROPE')
+    if (mode is not None and qb.weight.shape==(1280,4096) and qb.weight_scale.numel()==4096
+        and a.head_dim==512 and a.nope_head_dim==448 and not hasattr(a,'_lx_qb')):
+        import qkv
+        mode=int(mode)
+        if mode not in (6,7,9):raise ValueError('Use Q_B mode 6, 7 or 9 for the 2-stripe layout')
+        a._lx_query=(mode,qkv.pack_query((qb.weight,qb.weight_scale.reshape(-1).contiguous()),2))
     a._lx_pair=(None if hasattr(a,'_lx_qa') else n.npu_format_cast(merged,29),scales)
     return True
 
 
 _lx_seen=set()
+_qb_seen=set()
+_qb_captured=set()
+
+
+def install_rotary(cls):
+    # vLLM-Ascend 0.35 calls this static method once on the exact Q tensor
+    # returned by _multistream_qkv. Consume a per-output marker, never
+    # suppress rotation on a KV, inverse or unrelated tensor.
+    original=cls._apply_rotary
+    def rotate(attn,value,cos,sin,*,inverse=False):
+        marker=getattr(value,'_lx_query_rope',None)
+        if marker is None:
+            return original(attn,value,cos,sin,inverse=inverse)
+        if inverse or marker[0] is not attn or marker[1] is not cos or marker[2] is not sin:
+            raise RuntimeError('Unexpected rotary call after fused Q_B')
+        del value._lx_query_rope
+        _qb_seen.add(value.shape[0])
+        if torch.npu.is_current_stream_capturing():_qb_captured.add(value.shape[0])
+        return value
+    cls._apply_rotary=staticmethod(rotate)
 
 
 def install():
@@ -47,6 +74,9 @@ def install():
         return y
     NPUModelRunner.load_model=load
     old=a.AscendDSAV41Impl._multistream_qkv
+    if os.getenv('LX_QB_ROPE') is not None:
+        if os.getenv('LX_QKV_SPLIT')!='asc':raise ValueError('Q_B fusion requires the Ascend C split')
+        install_rotary(a.AscendDSAV41Impl)
     do_check=os.getenv('LX_QKV_CHECK','0')=='1'
     split=os.getenv('LX_QKV_SPLIT','0')
     if split=='asc':
@@ -100,13 +130,18 @@ def install():
             else:
                 qr=attn.q_norm(qa.contiguous())
                 qi,qs=n.npu_dynamic_quant(qr)
-        if hasattr(attn,'_lx_qb'):
+        fused=getattr(attn,'_lx_query',None)
+        if fused is not None:
+            qb_mode,packed=fused
+            q=aq.query_rope(qi,qs,packed,cos,sin,qb_mode)
+            q._lx_query_rope=(attn,cos,sin)
+        elif hasattr(attn,'_lx_qb'):
             tile,w=attn._lx_qb
             q=tile.launch(qi,w,attn.wq_b.weight_scale,qs)
         else:
             q=n.npu_quant_matmul(qi,attn.wq_b.weight,attn.wq_b.weight_scale,
                                 pertoken_scale=qs,output_dtype=hidden_states.dtype)
-        q=q.unflatten(-1,(-1,512))
+        if fused is None:q=q.unflatten(-1,(-1,512))
         if packed_idx:qr=(qi,qs)
         if split=="0":main.wait_stream(stream)
         shape=hidden_states.size(0),idx
@@ -119,6 +154,7 @@ def install():
                     cache=attn.dsa_attn.swa_cache_layer.kv_cache
                     kv=cache[xy[:,0],xy[:,1]]
                 q0,qr0,_=old(self,attn,hidden_states,cos,sin,swa_metadata)
+                if fused is not None:self._apply_rotary(attn,q0,cos,sin)
                 kv0=self._project_kv(attn,hidden_states,cos,sin)
                 for key,x1,x0 in (('q',q,q0),('kv',kv.squeeze(1),kv0)):
                     diff=(x1-x0).float().norm()/x0.float().norm().clamp(min=1e-20)

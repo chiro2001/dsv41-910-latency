@@ -107,6 +107,25 @@ case "${1:-confirm}" in
         python3 extract_timeline.py "$out/slimtrace" | tr -d '\r' > "$out/slimkernels.csv"
         python3 verify_projection.py "$out" converted
         ;;
+    qb)
+        bash slotbuild.sh
+        bash narrow_build.sh
+        bash s4build.sh
+        bash w2build.sh
+        bash flatbuild.sh
+        bash qb8build.sh
+        python3 qb8.py > "$out/qb8.log" 2>&1
+        grep '^{' "$out/qb8.log" > "$out/qbscreen.jsonl"
+        grep '^qb8 checked' "$out/qb8.log" > "$out/qbchecks.txt"
+        TASK_QUEUE_ENABLE=1 PYTHONPATH="$here/../../runner:$PYTHONPATH" python3 ../../qkv/check_query.py > "$out/qworker.log" 2>&1
+        grep '^{' "$out/qworker.log" > "$out/qbworker.jsonl"
+        measure qb qbrank831 --seed 831 --s4-width 144 --modes direct narrow192x2 s4_13x2+flat0x0+early+qb6 s4_13x2+flat0x0+early+qb1 s4_13x2+flat0x0+early s4_13x2+flat0x0+early+qb9 s4_13x2+flat0x0+early+qb7 s4_13x2+flat0x0+early+qb7+b s4_13x2+flat0x0+early+qb9+b s4_13x2+flat0x0+early+b s4_13x2+flat0x0+early+qb1+b s4_13x2+flat0x0+early+qb6+b --check-outputs s4_13x2+flat0x0+early s4_13x2+flat0x0+early+qb1 s4_13x2+flat0x0+early+qb6 s4_13x2+flat0x0+early+qb7 s4_13x2+flat0x0+early+qb9 --profile "$out/qbtrace831"
+        measure qb qbrank2479 --seed 2479 --s4-width 144 --modes direct narrow192x2 s4_13x2+flat0x0+early+qb7 s4_13x2+flat0x0+early+qb9 s4_13x2+flat0x0+early s4_13x2+flat0x0+early+qb1 s4_13x2+flat0x0+early+qb6 s4_13x2+flat0x0+early+qb6+b s4_13x2+flat0x0+early+qb1+b s4_13x2+flat0x0+early+b s4_13x2+flat0x0+early+qb9+b s4_13x2+flat0x0+early+qb7+b --check-outputs s4_13x2+flat0x0+early s4_13x2+flat0x0+early+qb1 s4_13x2+flat0x0+early+qb6 s4_13x2+flat0x0+early+qb7 s4_13x2+flat0x0+early+qb9 --profile "$out/qbtrace2479"
+        for seed in 831 2479; do
+            python3 extract_timeline.py "$out/qbtrace$seed" | tr -d '\r' > "$out/qbkernels$seed.csv"
+        done
+        python3 verify_qb.py "$out"
+        ;;
     flat)
         bash slotbuild.sh
         bash narrow_build.sh
@@ -180,5 +199,5 @@ case "${1:-confirm}" in
         done
         python3 verify_ep.py "$out"
         ;;
-    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat or slots' >&2; exit 2 ;;
+    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat, qb or slots' >&2; exit 2 ;;
 esac

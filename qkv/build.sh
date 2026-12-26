@@ -16,7 +16,7 @@ if [ ! -e build/binding.o ] || [ "$HOST_KEY" != "$(cat build/host.cksum 2>/dev/n
       -I"$ASCEND_HOME_PATH/include" -I"$NPU/include" -I"$PYINC" &
     HOST_PID=$!
 fi
-bisheng -x asc --npu-arch=dav-2201 -O3 -fPIC -std=c++17 -shared packed.asc \
+bisheng -x asc --npu-arch=dav-2201 -O3 -fPIC -std=c++17 -shared packed.asc qb8.asc \
   -o build/libqkv910_kernel.so -L"$ASCEND_HOME_PATH/lib64" -lascendcl -lruntime
 if [ -n "${HOST_PID:-}" ]; then wait "$HOST_PID"; echo "$HOST_KEY" > build/host.cksum; fi
 g++ -shared -o build/qkv910.so build/binding.o -Lbuild -lqkv910_kernel \

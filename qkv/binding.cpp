@@ -47,3 +47,44 @@ TORCH_LIBRARY(lxr_qkv910,m) {
     m.def("run(Tensor ab,Tensor q_gamma,Tensor k_gamma,Tensor c,Tensor s,Tensor lut,Tensor(a!) cache,Tensor xy,int mode) -> (Tensor,Tensor,Tensor)");
     m.impl("run",c10::DispatchKey::PrivateUse1,&run);
 }
+
+namespace {
+extern "C" void qb8(void*,int,int,int,int,U*);
+T query_rope(const T& qi,const T& qs,const T& weights,const T& scales,const T& c,const T& s,
+             const T& lut,int64_t mode) {
+    TORCH_CHECK(mode>=0 && mode<12 && qi.dim()==2 && qi.size(1)==1280);
+    const int n=qi.size(0);
+    TORCH_CHECK(n==5 || n==6);
+    for(const auto& x : {qi,qs,weights,scales,lut}) {
+        TORCH_CHECK(x.device()==qi.device() && x.is_contiguous());
+    }
+    TORCH_CHECK(qi.scalar_type()==at::kChar && qs.scalar_type()==at::kFloat && qs.numel()==n);
+    TORCH_CHECK(weights.scalar_type()==at::kChar && weights.dim()==2 &&
+                weights.size(0)==8 && weights.size(1)==512*1280);
+    TORCH_CHECK(scales.scalar_type()==at::kBFloat16 && scales.numel()==4096);
+    TORCH_CHECK(lut.scalar_type()==at::kInt && lut.numel()==128);
+    for (const auto& x : {c,s}) {
+        TORCH_CHECK(x.device()==qi.device() && x.scalar_type()==at::kFloat && x.dim()>=2 &&
+                    x.size(0)>=n && x.size(-1)==64 && x.stride(-1)==1 &&
+                    x.stride(0)>=64 && x.stride(0)<=(1<<20));
+    }
+    auto raw=at::empty({n,4096},qi.options().dtype(at::kInt));
+    auto y=at::empty({n,8,512},qi.options().dtype(at::kBFloat16));
+    const int cs=c.stride(0),ss=s.stride(0);
+    auto stream=c10_npu::getCurrentNPUStream().stream();
+    U x=ptr(qi),w=ptr(weights),ws=ptr(scales),xs=ptr(qs),cx=ptr(c),sx=ptr(s),l=ptr(lut),
+        buf=ptr(raw),out=ptr(y);
+    at_npu::native::OpCommand cmd;
+    cmd.Name("lxr_qb8").SetCustomHandler([=]() -> int {
+        U args[]={x,w,ws,xs,cx,sx,l,buf,out};
+        qb8(stream,n,cs,ss,mode,args);
+        return 0;
+    });
+    cmd.Run();
+    return y;
+}
+}
+TORCH_LIBRARY_FRAGMENT(lxr_qkv910,m) {
+    m.def("query_rope(Tensor qi,Tensor qs,Tensor weights,Tensor scales,Tensor c,Tensor s,Tensor lut,int mode) -> Tensor");
+    m.impl("query_rope",c10::DispatchKey::PrivateUse1,&query_rope);
+}
