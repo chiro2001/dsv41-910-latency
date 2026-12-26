@@ -11,6 +11,7 @@ import subprocess
 import sys
 from time import monotonic
 
+import build910
 from weights import require
 
 SUITES=('tail','shared','ep','tp')
@@ -163,6 +164,9 @@ def summarize(raw):
     require(c['grid']==(grid if c['request']=='auto' else int(c['request'])),
             'Grid selection differs from recorded resources')
     fields=['suite','soc','revision','physical','effective','grid','request']
+    if 'build_jobs' in c:
+        require(type(c['build_jobs']) is int and c['build_jobs'] in build910.JOBS,'Invalid build concurrency')
+        fields.append('build_jobs')
     if c['suite']=='tail':
         summary=tail(raw['rows'])
     elif c['suite']=='shared':
@@ -199,43 +203,8 @@ def read(path):
     return out
 
 
-def build_jobs(suite,grid):
-    jobs=[]
-    if suite in ('ep','tp','shared'):
-        jobs.append(['qkv/build_share8.sh'])
-    if suite=='ep':
-        jobs+=[['probes/w4a8/ep8build.sh',str(grid)],
-               ['probes/w4a8/nz8worker.sh','ep20' if grid==20 else 'ep8']]
-    if suite=='tp':
-        jobs+=[['probes/w4a8/nz8build.sh'],['probes/w4a8/core20build.sh'],
-               ['probes/w4a8/nz8worker.sh','core20' if grid==20 else 'side6'],
-               ['probes/w4a8/nz5build.sh'],['probes/w4a8/nz8worker.sh','draft']]
-    return jobs
-
-
-def compile_ops(suite,grid,parallel):
-    from concurrent.futures import ThreadPoolExecutor
-    def execute(jobs):
-        for job in jobs:
-            print('Compiling '+' '.join(job),flush=True)
-            subprocess.run(['bash',*job],check=True,env=dict(os.environ,TORCH_DEVICE_BACKEND_AUTOLOAD='0'))
-    jobs=build_jobs(suite,grid)
-    if not parallel or suite not in ('ep','tp'):
-        execute(jobs)
-        return
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        shared=pool.submit(execute,jobs[:1])
-        if suite=='tp':
-            # nz5build regenerates the T6 sources. Finish nz8build before that.
-            # The core20 generator and both binding files have disjoint outputs.
-            pool.submit(execute,jobs[1:2]).result()
-            main=pool.submit(execute,jobs[2:4])
-            draft=pool.submit(execute,jobs[4:])
-            main.result()
-            draft.result()
-        else:
-            pool.submit(execute,jobs[1:]).result()
-        shared.result()
+def compile_ops(suite,grid,jobs):
+    build910.execute(build910.graph(micro=suite,grid=grid),jobs)
 
 
 def capture(args):
@@ -266,7 +235,7 @@ def run(a):
     require(device==a.soc,'Device does not match selected base image')
     res=device_topology(0)
     grid=res['grid'] if a.grid=='auto' else int(a.grid)
-    c=dict(soc=device,suite=a.suite,revision=a.revision,request=a.grid,**res)
+    c=dict(soc=device,suite=a.suite,revision=a.revision,request=a.grid,build_jobs=a.jobs,**res)
     c['grid']=grid
     if a.suite in ('ep','tp'):
         c.update(layers=a.layers,length=a.length,owner=a.owner if a.suite=='ep' else 'all',
@@ -274,7 +243,7 @@ def run(a):
                  route_source='bench8' if a.routes else 'builtin')
     print('MICRO_CONFIG',json.dumps(c),flush=True)
     begin=monotonic()
-    compile_ops(a.suite,grid,a.jobs==2)
+    compile_ops(a.suite,grid,a.jobs)
     built=monotonic()
     for k in list(os.environ):
         if k.startswith('LX_'):
@@ -329,7 +298,7 @@ if __name__=='__main__':
     p.add_argument('--samples',type=int,choices=SAMPLES,default=32)
     p.add_argument('--routes',action='store_true')
     p.add_argument('--promote',choices=PROMOTION)
-    p.add_argument('--jobs',type=int,choices=[1,2],default=2)
+    p.add_argument('--jobs',type=int,choices=build910.JOBS,default=build910.DEFAULT_JOBS)
     p.add_argument('--soc',choices=['a2','a3'],required=True)
     p.add_argument('--revision',required=True)
     p.add_argument('--output',type=Path,default=Path('/results/micro.json'))

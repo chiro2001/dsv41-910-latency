@@ -12,6 +12,12 @@
 
 先按[当前任务](agent-next.md)选择 P0 到 P3。算子变化优先运行[单卡微基准](micro-910.md)。只启动基础镜像和选定脚本，使用独立的 dummy 权重，不需要配置 `MODEL_DIR`。运行 `./bench8.sh micro --offline --version 0.35 --devices 0 --micro-suite tail` 可单独检查 T5/T6 位置查表和 mHC 末端。把 0 替换为已分配的设备号。
 
+## 并行编译
+
+`./bench8.sh micro`、`build` 与 `all` 支持 `--build-jobs 1` 到 `--build-jobs 16`，默认上限为 6。CPU、内存充足时，完整构建可用 `--build-jobs 8`。微基准编译 TP8 时最多可同时跑六项，EP8 最多三项。此参数限制同时执行的构建任务，编译器内部可能使用多个线程。NPU 测量按原顺序进行。
+
+`BUILD_SUMMARY` 中 `elapsed_s` 是编译墙钟时间，各项 `task_s` 包含重叠，不要相加当作总耗时。若失败，查第一条 `BUILD_FAILED` 的任务名和原编译错误。资源受限时可设为 1 或 2。构建过程保留 bisheng 整库设备链接，不需要手动给 bisheng 传 `-j`。
+
 ## 单设备快速排查 Wo 投影
 
 若曾出现 `LX_WO8 Wo_A preflight mismatch`，先在一张空闲设备上运行。以下命令直接使用本地 0.35 openEuler 基础镜像，只编译两个输出投影。容器不挂载模型，不启动 HCCL。A3 可改用 `--soc a3`，也可省略 `--soc` 自动识别。指定单个设备编号，或从已有八设备列表取第一个。

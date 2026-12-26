@@ -4,10 +4,13 @@ import io
 import json
 from pathlib import Path
 import sys
+import subprocess
+from threading import Barrier, Lock
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+import build910
 import feedback
 import host
 import micro910
@@ -47,6 +50,7 @@ class MicroTests(unittest.TestCase):
                 self.assertNotIn('/weights',' '.join(cmd))
                 self.assertNotIn('not-mounted',' '.join(cmd))
                 self.assertIn('inside.sh micro --suite ep',cmd[-1])
+                self.assertIn('--jobs 6',cmd[-1])
                 self.assertIn('--layers 4 --length 128 --samples 16',cmd[-1])
                 context=Path(next(x.split(':')[0] for x in cmd if x.endswith(':/source:ro')))
                 self.assertTrue((context/'probes/w4a8/micro_experts.py').is_file())
@@ -152,19 +156,92 @@ class MicroTests(unittest.TestCase):
 
     def test_build_order(self):
         for layout in ('tp','ep'):
-            calls=[]
-            def fake(cmd,**kw):
-                self.assertEqual(cmd[0],'bash')
-                calls.append(cmd[1:])
-            with patch.object(micro910.subprocess,'run',side_effect=fake):
-                micro910.compile_ops(layout,20,True)
-            self.assertCountEqual(calls,micro910.build_jobs(layout,20))
-            if layout=='tp':
-                self.assertLess(calls.index(['probes/w4a8/nz8build.sh']),calls.index(['probes/w4a8/nz5build.sh']))
-                self.assertLess(calls.index(['probes/w4a8/core20build.sh']),calls.index(['probes/w4a8/nz8worker.sh','core20']))
+            for grid in (20,24):
+                for workers in (1,2,6):
+                    tasks=build910.graph(micro=layout,grid=grid)
+                    names={j.command:k for k,j in tasks.items()}
+                    counts=[]
+                    finished=set()
+                    def fake(cmd,**kw):
+                        self.assertEqual(cmd[0],'bash')
+                        self.assertTrue(kw['check'])
+                        env=kw['env']
+                        self.assertEqual(env['TORCH_DEVICE_BACKEND_AUTOLOAD'],'0')
+                        self.assertTrue(Path(env['DSV41_HOST_OBJECTS']).is_dir())
+                        tag=names[tuple(cmd[1:])]
+                        self.assertTrue(finished.issuperset(tasks[tag].needs))
+                        finished.add(tag)
+                        counts.append(tag)
+                    with patch.object(build910.subprocess,'run',side_effect=fake),redirect_stdout(io.StringIO()):
+                        micro910.compile_ops(layout,grid,workers)
+                    self.assertCountEqual(counts,tasks.keys())
+                    if layout=='tp':
+                        self.assertEqual(tasks['nz8'].needs,('generate',))
+                        self.assertEqual(tasks['nz5'].needs,('generate',))
+                        side='core20' if grid==20 else 'side6'
+                        self.assertEqual(set(tasks['link-'+side].needs),{'nz8','core20','host-'+side})
+                        self.assertEqual(set(tasks['link-draft'].needs),{'nz5','host-draft'})
+                    else:
+                        side='ep20' if grid==20 else 'ep8'
+                        self.assertEqual(set(tasks['link-'+side].needs),{'ep'+str(grid),'host-'+side})
+
+    def test_build_options(self):
+        for opt in ['--build-jobs','--micro-jobs']:
+            with patch.object(sys,'argv',['host','micro','--soc','a2',opt,'4']), \
+                 patch.object(host,'standalone') as fn:
+                host.main()
+                self.assertEqual(fn.call_args.args[0].micro_jobs,4)
+        raw=experts()
+        raw['config']['build_jobs']=6
+        self.assertEqual(micro910.summarize(raw)['config']['build_jobs'],6)
+        for value in (0,False,17,'six'):
+            raw['config']['build_jobs']=value
+            with self.assertRaisesRegex(ValueError,'concurrency'):
+                micro910.summarize(raw)
+
+    def test_parallel_cap_and_failure(self):
+        lock=Lock()
+        barrier=Barrier(2,timeout=5)
+        active=peak=0
+        def fake(cmd,**kw):
+            nonlocal active,peak
+            with lock:
+                active+=1
+                peak=max(peak,active)
+            barrier.wait()
+            with lock:
+                active-=1
+        with patch.object(build910.subprocess,'run',side_effect=fake),redirect_stdout(io.StringIO()):
+            build910.execute({k:build910.Job((k,)) for k in 'abcd'},2)
+        self.assertEqual(peak,2)
+        jobs={'bad':build910.Job(('fail',)),'later':build910.Job(('skip',),('bad',))}
+        with patch.object(build910.subprocess,'run',side_effect=subprocess.CalledProcessError(2,'fail')) as r, \
+                redirect_stdout(io.StringIO()),self.assertRaises(subprocess.CalledProcessError):
+            build910.execute(jobs,6)
+        self.assertEqual(r.call_count,1)
+        with self.assertRaisesRegex(ValueError,'Unresolved'):
+            build910.execute({'later':jobs['later']},6)
+
+    def test_image_graph(self):
+        with TemporaryDirectory() as tmp:
+            args=dict(nz8=True,stream_ep=True,share8=True,boundary=True,paged=True,dual=True,reuse=True,core=True)
+            files=host.context(Path(tmp),**args)
+            self.assertIn('deploy/ascend/build910.py',files)
+            tasks=build910.graph(kernels=True,nz5=True,**args)
+            self.assertEqual(tasks['boundary'].needs,('exact',))
+            self.assertEqual(tasks['boundary'].command[1:],('1','1'))
+            self.assertEqual({k[5:] for k in tasks if k.startswith('link-')},
+                             {'main','draft','side6','resident','core20','ep8','ep20'})
+            for task in tasks.values():
+                self.assertIn(task.command[0],files)
+                self.assertTrue(set(task.needs)<=set(tasks))
+        self.assertEqual(build910.graph(),{})
+        self.assertEqual(build910.graph(micro='tail'),{})
 
     def test_reject_options(self):
-        for opts in [('micro','--profiles','native'),('micro','--diagnose'),('micro','--micro-layers','40'),
+        for opts in [('micro','--build-jobs','0'),('build','--build-jobs','17'),
+                     ('micro','--micro-jobs','1','--build-jobs','1'),('run','--build-jobs','3'),
+                     ('all','--micro-jobs','3'),('micro','--profiles','native'),('micro','--diagnose'),('micro','--micro-layers','40'),
                      ('all','--micro-suite','ep'),('micro','--micro-suite','tp','--micro-layers','40','--micro-promote','overlap'),('micro','--micro-suite','tp','--micro-owner','0')]:
             with patch.object(sys,'argv',['host',*opts]),redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
                 host.main()
@@ -228,8 +305,8 @@ class MicroTests(unittest.TestCase):
                 self.assertIn('deploy/ascend/micro910.py',files)
                 self.assertFalse(any(f.endswith(('.safetensors','.so','.log')) for f in files))
                 for grid in (20,24):
-                    for f,*_ in micro910.build_jobs(suite,grid):
-                        self.assertIn(f,files)
+                    for job in build910.graph(micro=suite,grid=grid).values():
+                        self.assertIn(job.command[0],files)
                 if suite=='tp':
                     self.assertIn('probes/w4a8/nz_resident.asc',files)
                 if suite not in ('tp','ep'):

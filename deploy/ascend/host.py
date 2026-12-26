@@ -12,6 +12,7 @@ import sys
 import tempfile
 import uuid
 
+import build910
 import micro910
 from weights import validate
 from report import (PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES, ADD_TP, ADD_DQ, ADD_EP,
@@ -88,7 +89,7 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
     files=['LICENSE','env/base.sh','moe/vendor.sh','runner/trace910.py','runner/slot910.py',
            'runner/kv910.py','runner/qkv910.py','runner/wo910.py','runner/w2pad910.py','runner/cores910.py',
            'runner/meta910.py','runner/engram910.py','runner/scan910.py','runner/dynamic910.py','runner/short910.py',
-           'probes/w4a8/wogen.py','attention/woa910.asc','deploy/ascend/Dockerfile','deploy/ascend/inside.sh',
+           'probes/w4a8/wogen.py','attention/woa910.asc','deploy/ascend/Dockerfile','deploy/ascend/inside.sh','deploy/ascend/build910.py',
            'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py','deploy/ascend/diagnostics.py',
            'deploy/ascend/operators.py','deploy/ascend/rank_trace.py','deploy/ascend/route_data.py','runner/routes910.py','deploy/ascend/stages910.py','deploy/ascend/comm910.py']
     for directory,names in (
@@ -172,6 +173,7 @@ def build(a,base,rev):
         context(Path(d), a.nz8, a.stream_ep, a.share8, a.boundary, a.paged, a.dual, a.reuse, a.core)
         cmd=[a.docker,'build','-f',d+'/deploy/ascend/Dockerfile','-t',a.image,
              '--build-arg','BASE_IMAGE='+base,'--build-arg','SOC='+a.soc,'--build-arg','REVISION='+rev,
+             '--build-arg','BUILD_JOBS='+str(a.build_jobs),
              '--build-arg','KERNELS='+str(int(a.build_fast)),'--build-arg','NZ8='+str(int(a.nz8)),
              '--build-arg','NZ5='+str(int(a.nz5)),'--build-arg','STREAM_EP='+str(int(a.stream_ep)),
              '--build-arg','SHARE8='+str(int(a.share8)),'--build-arg','BOUNDARY='+str(int(a.boundary)),
@@ -266,6 +268,8 @@ def standalone(a, base):
     if micro:
         summary=micro910.read(dest/'micro.json')
         c=summary['config']
+        if c.get('build_jobs',a.micro_jobs)!=a.micro_jobs:
+            raise ValueError('Microbenchmark build concurrency differs from request')
         if (c['soc'],c['suite'],c['revision'],c['request'])!=(a.soc,micro,rev,a.kernel_cores):
             raise ValueError('Microbenchmark differs from the requested plan')
         if micro in ('ep','tp') and c.get('route_source','builtin')!=('bench8' if labels else 'builtin'):
@@ -351,7 +355,9 @@ def main():
     p.add_argument('--micro-length',type=int,choices=(128,2048),help='source prompt for W4 routes, default 128')
     p.add_argument('--micro-routes',type=Path,help='optional local exported eight-rank route JSON for the fixed benchmark')
     p.add_argument('--micro-promote',choices=micro910.PROMOTION,help='if this T6 comparison passes, also run 40 layers in the same container')
-    p.add_argument('--micro-jobs',type=int,choices=[1,2],help='maximum concurrent compilation jobs, default 2')
+    p.add_argument('--build-jobs',type=int,choices=build910.JOBS,
+                   help='maximum concurrent CPU build tasks for micro, build and all (default 6)')
+    p.add_argument('--micro-jobs',type=int,choices=build910.JOBS,help='micro alias of --build-jobs')
     p.add_argument('--micro-owner',choices=micro910.OWNERS,help='EP8 local owner, default busiest at each layer')
     p.add_argument('--native-only',action='store_true',help='omit local extensions and test only the native engine')
     p.add_argument('--hccl-mode',choices=('inherit','default','aiv','deterministic'),default='inherit',
@@ -385,6 +391,9 @@ def main():
             p.error('--rank-trace is for a real model run')
         a.operators=True
     expert_options=(a.micro_layers,a.micro_samples,a.micro_length,a.micro_owner,a.micro_promote,a.micro_routes)
+    if a.build_jobs is not None and (a.action not in ('micro','build','all') or a.micro_jobs is not None):
+        p.error('Use --build-jobs with micro, build or all, without --micro-jobs')
+    a.build_jobs=a.build_jobs or build910.DEFAULT_JOBS
     if a.action!='micro' and any(x is not None for x in (a.micro_suite,a.micro_jobs,*expert_options)):
         p.error('Use --micro-* only with the micro action')
     if a.action=='micro':
@@ -400,7 +409,7 @@ def main():
         a.micro_length=a.micro_length or 128
         if a.micro_promote and a.micro_layers!=4:
             p.error('--micro-promote requires a four-layer first stage')
-        a.micro_jobs=a.micro_jobs or 2
+        a.micro_jobs=a.micro_jobs or a.build_jobs
         a.micro_samples=a.micro_samples or (64 if a.micro_promote else 32)
     if a.action in ('wo-check','paged-check','comm-check','micro'):
         valid_modes=('inherit','deterministic') if a.action=='comm-check' else ('inherit',)

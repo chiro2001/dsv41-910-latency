@@ -548,6 +548,7 @@ class FlowTests(unittest.TestCase):
         selected = plan.get('build_profiles',plan['profiles'])
         nz = any(p in report.NZ_PROFILES for p in selected)
         need_fast = any(p.startswith('fast') for p in selected)
+        self.assertIn('BUILD_JOBS='+(flags[flags.index('--build-jobs')+1] if '--build-jobs' in flags else '6'),build)
         self.assertIn('NZ8='+str(int(nz)), build)
         self.assertIn('NZ5='+str(int(any(p in report.NZ_DRAFT for p in selected))), build)
         self.assertIn('SHARE8='+str(int(any(p in report.W8_PROFILES for p in selected))),build)
@@ -967,6 +968,9 @@ class FlowTests(unittest.TestCase):
                          'probes/w4a8/sharegen.py','probes/w4a8/sharebuild.sh','qkv/qb8.asc',
                          'runner/wkv_layout.py','runner/engram_tp8.py'):
                 self.assertIn(name,files)
+
+    def test_image_build_concurrency(self):
+        self.launch('--profiles','native-ep,fast-qb-ep','--build-jobs','8')
 
     def test_wkv(self):
         self.launch('--profiles',','.join(['native',report.W8_TP,report.WKV_TP,

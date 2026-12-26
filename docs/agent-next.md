@@ -2,9 +2,9 @@
 
 内网执行者每次更新仓库后先读此页。通用环境、模型和回滚步骤见 [Agent 指南](agent-bench8.md)。此页给出本轮增量。相同任务和相同构建已有结果时，复用已完成的组，不重复加载模型。
 
-## 当前任务 02C · 补一个通信对照，复用单卡筛选
+## 当前任务 02D · 并行编译，按已有结果补缺
 
-**本轮完整模型新增加载次数为 0。** 已经在跑 02B 的机器先完成现有工作，保留旧结果。只补尚未完成的测试。**不要运行 `all`、`run`、`--suite both` 或精度回归。** 每次拉取后按本页的任务编号、变更路径和已有结果选择最小测试集。不要因提交号变化就全量重建、重跑六组。文档或导出程序变动只需离线处理。
+**本轮完整模型新增加载次数为 0。** 正在跑 02B 或 02C 的机器保持现有进程，保留其结果。只补尚未完成的测试。**不要运行 `all`、`run`、`--suite both` 或精度回归。** 每次拉取后按本页的任务编号、变更路径和已有结果选择最小测试集。不要因提交号变化就全量重建、重跑六组。文档或导出程序变动只需离线处理。
 
 | 优先级 | 设备与工作 | 何时执行 |
 |---|---|---|
@@ -13,6 +13,12 @@
 | P1 | 一路，算子逐值检查和图回放 | 只测变更涉及的算子。已通过的 Wo、paged 检查不重复 |
 | P2 | 一路，独立 dummy 专家权重，多层回放 | 单算子正确且稳定获益后，用同一批路由和相同核数复核 |
 | P3 | 八路，真实权重，仅同布局对照与入围候选 | 只在本页点名时执行。精度和吞吐须由这一层确认 |
+
+### 本次构建变更
+
+- 算子逻辑保持不变，无需仅为本次更新重跑已完成的组合。优先完成下面的 P0 通信对照。已测过四层且 T6 入围、尚无 40 层数据时，跳过 P1，直接运行 P2 的对应命令。
+- `micro`、`build`、`all` 共用 CPU 并行编译，默认 `--build-jobs 6`，范围 1–16。TP8 micro 最多六路独立任务，EP8 最多三路。CPU 和内存充足时，后续完整镜像构建建议 `--build-jobs 8`。保留 `--micro-jobs` 作为 micro 同义选项，两个参数只选一个。共享设备上按实际配额降低并行度。出现编译进程被系统终止时先查看本机资源，改用 2 或 1 重试。
+- 编译日志有 `BUILD_START`、`BUILD_DONE` 和 `BUILD_SUMMARY`。micro 反馈文件自动附带 `config.build_jobs`、`elapsed_s.build`、`elapsed_s.test`，用同一机器相同组别比较。多路只用于编译，每次仅运行一个设备基准，不并发测 TP8、EP8 或八路通信。
 
 ### P0 · 优先补齐八路确定性归约对照
 
@@ -51,7 +57,7 @@ run_micro() {
   local out="runs/micro-${suite}-$(git rev-parse --short HEAD)-$(date +%Y%m%d-%H%M%S)"
   local status=0 file
   env -u MODEL_DIR ./bench8.sh micro --micro-suite "$suite" --version 0.35 \
-    --offline --devices "$DEVICE" --kernel-cores auto --output "$out" "$@" || status=$?
+    --offline --devices "$DEVICE" --kernel-cores auto --build-jobs "${BUILD_JOBS:-6}" --output "$out" "$@" || status=$?
   for file in "$out/micro.json" "$out/micro40.json"; do
     if [[ -f "$file" ]]; then
       python3 deploy/ascend/feedback.py --micro "$file" --round "$ROUND" || return 1

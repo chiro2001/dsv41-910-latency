@@ -24,9 +24,18 @@ target=${lib}_op
 if [[ ${1:-main} == side6 ]]; then target=nz8_side6_op; fi
 if [[ ${1:-main} == resident ]]; then target=nz8_resident_op; fi
 if [[ ${1:-main} == core20 ]]; then target=nz8_core20_op; fi
-g++ "${flags[@]}" -fPIC -O2 -std=c++20 -shared "$binding" -o "${target}.tmp" \
+options=("${flags[@]}" -fPIC -O2 -std=c++20
   -I"$TORCH/include" -I"$TORCH/include/torch/csrc/api/include" \
-  -I"$ASCEND_HOME_PATH/include" -I"$NPU/include" -I"$PYINC" \
+  -I"$ASCEND_HOME_PATH/include" -I"$NPU/include" -I"$PYINC")
+case ${2:-full} in
+    full) input=$binding ;;
+    compile)
+        g++ "${options[@]}" -c "$binding" -o "${DSV41_HOST_OBJECTS:?}/$target.o"
+        exit 0 ;;
+    link) input="${DSV41_HOST_OBJECTS:?}/$target.o" ;;
+    *) echo "Invalid worker build mode" >&2; exit 2 ;;
+esac
+g++ "${options[@]}" -shared "$input" -o "${target}.tmp" \
   -L. "${extra[@]}" -l"$lib" -L"$NPU/lib" -L"$TORCH/lib" -L"$ASCEND_HOME_PATH/lib64" \
   -ltorch_npu -ltorch -ltorch_cpu -lc10 -lascendcl -Wl,-rpath,'$ORIGIN'
 mv "${target}.tmp" "${target}.so"

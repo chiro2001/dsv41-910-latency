@@ -13,6 +13,7 @@ ARG PAGED=0
 ARG DUAL=0
 ARG REUSE=0
 ARG CORE=0
+ARG BUILD_JOBS=6
 LABEL io.dsv41.tail=${CORE}
 LABEL io.dsv41.core=${CORE}
 LABEL io.dsv41.ep-grid=${CORE}
