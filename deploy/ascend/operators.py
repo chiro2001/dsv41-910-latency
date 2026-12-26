@@ -77,6 +77,20 @@ def windows(rows):
     return out
 
 
+def main_intervals(cycles):
+    """Keep asynchronous AI CPU tasks in raw totals, outside stream order.
+
+    Only omit a scheduler task from the ordered list when its HCCL interval
+    exists in every cycle. Keep the same boundaries and timestamps.
+    """
+    schedulers={'allreduceAicpuKernel':'hcom_allReduce','allgatherAicpuKernel':'hcom_allGather'}
+    names=[{key for _,key,_ in rec} for _,rec in cycles]
+    skip={op for op,collective in schedulers.items()
+          if any(op in n for n in names) and all(collective in n for n in names)}
+    if not skip:return cycles
+    return [(dt,[row for row in rec if row[1] not in skip]) for dt,rec in cycles]
+
+
 def summarize(path):
     rows, duplicates = read_csv(path)
     cs = windows(rows)
@@ -91,6 +105,9 @@ def summarize(path):
     data = dict(cycles=n, duplicate_tasks_removed=duplicates,
                 device_cycle_ms=mean(dt for dt,_ in cs)/1000,
                 records_per_cycle=mean(len(rec) for _,rec in cs), by_name=by_name)
+    cs=main_intervals(cs)
+    data['main_records_per_cycle']=mean(len(rec) for _,rec in cs)
+    data['async_records_per_cycle']=data['records_per_cycle']-data['main_records_per_cycle']
     seq = tuple(k for _,k,_ in cs[0][1])
     constant = all(tuple(k for _,k,_ in rec)==seq for _,rec in cs)
     data['fixed_order']=constant
@@ -177,6 +194,8 @@ def feedback(root, plan, profiles):
             require(item['cycles']>=6,'Insufficient profiler samples')
             cols={'cycles':item['cycles'], 'records':item['records_per_cycle'],
                   'profiled_cycle_ms':item['device_cycle_ms']}
+            if item.get('async_records_per_cycle'):
+                cols['async_hccl_records']=item['async_records_per_cycle']
             if item['fixed_order']:
                 cols['position_medians_ms']=item['sum_position_medians_ms']
             if item['stage_map'] in ('T6K5-QB-v1','T6K5-native-v1','T6K5-boundary-v1'):
@@ -205,6 +224,8 @@ def feedback(root, plan, profiles):
                         ('shared_up','lx_share_up'),
                         ('shared_down','lx_share_down'),
                         ('reduce','hcom_allReduce'),
+                        ('gather','hcom_allGather'),
+                        ('async_hccl_cpu',r'^(allreduce|allgather)AicpuKernel$'),
                         ('mhc_fast','lxr_mhc910_fast'),
                         ('mhc_qakv',r'^lx_roll(_piece)?$'),
                         ('mhc_gate',r'^lxr_ffn_gate$|lx_dual_gate'),

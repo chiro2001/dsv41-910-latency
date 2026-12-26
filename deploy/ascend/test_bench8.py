@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 from types import SimpleNamespace as NS
 
+import comm910
 import engine
 import host
 import report
@@ -20,6 +21,43 @@ import weights
 
 
 class HostTests(unittest.TestCase):
+    def test_comm_async_order(self):
+        from operators import main_intervals
+        async_task=(10,'allreduceAicpuKernel',60)
+        call=(30,'hcom_allReduce',15)
+        orphan=(11,'allgatherAicpuKernel',61)
+        self.assertEqual(main_intervals([(90,[async_task,orphan,call])]),[(90,[orphan,call])])
+        mixed=[(90,[async_task,call]),(100,[async_task])]
+        self.assertEqual(main_intervals(mixed),mixed)
+
+    def test_comm_check(self):
+        with TemporaryDirectory() as tmp:
+            dest=Path(tmp)/'probe'
+            args=['host.py','comm-check','--soc','a3','--runtime','ascend','--offline','--output',str(dest)]
+            def fake(cmd, **kw):
+                self.assertIn('ASCEND_VISIBLE_DEVICES=0,1,2,3,4,5,6,7',cmd)
+                self.assertNotIn('/weights',' '.join(cmd))
+                self.assertTrue(cmd[-1].endswith('inside.sh comm-check'))
+                records=[]
+                for mode in ('inherit','aiv','aiv','inherit'):
+                    rows=[dict(rank=i,env=comm910.settings(comm910.configured(mode)),
+                               ms=[1+i*.1]*64,compute_ms=[8.]*64,combined_ms=[10.]*64,fp_hashes=['fp']*6,fp_max_abs=.01,
+                               exact_elements=comm910.ELEMENTS*15) for i in range(8)]
+                    summary=comm910.summarize(rows,8,64,mode)
+                    self.assertAlmostEqual(summary['mean_ms'],1.7)
+                    self.assertTrue(summary['fp_replay_stable'] and summary['fp_ranks_equal'])
+                    records.append(summary)
+                (dest/'comm.json').write_text(json.dumps(records))
+            with patch.object(sys,'argv',args),patch.object(host.subprocess,'run',side_effect=fake):
+                host.main()
+            rows=json.loads((dest/'comm.json').read_text())[0]['ranks']
+            rows[5]['fp_hashes'][1]='drift'
+            s=comm910.summarize(rows,8,64,'inherit')
+            self.assertFalse(s['fp_replay_stable'] or s['fp_ranks_equal'])
+            rows[4]['ms'][1]=0
+            with self.assertRaises(ValueError):
+                comm910.summarize(rows,8,64,'inherit')
+
     def test_wo_fallback(self):
         layers = dict(layouts={'2/29':43}, a6=0, a5=3, b6=39, b5=3,
                       paths=dict(a6={'native':40},a5={'e':3},b6={'native':1,'f':39},b5={'f':3}),
@@ -316,6 +354,7 @@ class FakeLLM:
                     'w13_weight': ['w13', [e, 5120, width // 4], 'torch.int32'],
                     'w2_weight': ['w2', [e, 320 if padded else width, 640], 'torch.int32']})
             return [dict(rank=i, target=model(384), draft=model(128), chip='Ascend910B3',
+                         hccl_env=comm910.settings(os.environ),
                          stream_ep=stream_stats(i,True),
                          nz8=dict(validated=40, captured=40, t6=40, widths=[320 if padded else 288])
                          if os.getenv('LX_NZ8') == '1' else {},
@@ -355,6 +394,7 @@ class FlowTests(unittest.TestCase):
             labels = {'io.dsv41.reuse':reuse_label,'io.dsv41.shared-add':add_label,'io.dsv41.inverse':inverse_label,'io.dsv41.sparse':sparse_label,'io.dsv41.paged':paged_label,'io.dsv41.dual':dual_label,'io.dsv41.boundary':boundary_label,'io.dsv41.wkv': wkv_label, 'io.dsv41.share8': share_label, 'io.dsv41.aux': aux_label, 'io.dsv41.operators': operators_label, 'io.dsv41.diagnose': diagnose_label, 'io.dsv41.stream-ep': stream_label, 'io.dsv41.nz5': draft_label, 'io.dsv41.nz8': nz_label, 'io.dsv41.kernels': '1', 'io.dsv41.base': 'mirror/site:custom', 'io.dsv41.soc': 'a2',
                       'org.opencontainers.image.revision': 'test'}
             labels['io.dsv41.core'] = '1'
+            labels['io.dsv41.hccl-mode'] = '1'
             return json.dumps([dict(Id='sha256:test', Config=dict(Labels=labels))])
 
         def docker_start(cmd, **kw):
@@ -852,6 +892,23 @@ class FlowTests(unittest.TestCase):
             self.launch('--profiles',report.INVERSE_EP,inverse_label='0')
         with self.assertRaisesRegex(ValueError,'dual quantization'):
             self.launch('--profiles',report.INVERSE_DQ,dual_label='0')
+    def test_comm_aiv(self):
+        self.launch('--profiles','native-ep,fast-qb-ep','--hccl-mode','aiv')
+        result=json.loads((self.root/'summary.json').read_text())
+        self.assertEqual(result['hccl_env']['HCCL_OP_EXPANSION_MODE'],'AIV')
+        file=self.root/'native-ep'/'inspection.json'
+        rows=json.loads(file.read_text())
+        rows[2]['hccl_env']['HCCL_OP_EXPANSION_MODE']=None
+        file.write_text(json.dumps(rows))
+        with self.assertRaisesRegex(ValueError,'worker HCCL'):
+            report.report(self.root)
+
+    def test_comm_default(self):
+        with patch.dict(os.environ,{'HCCL_OP_EXPANSION_MODE':'AIV'}):
+            self.launch('--profiles','native','--hccl-mode','default')
+        result=json.loads((self.root/'summary.json').read_text())
+        self.assertIsNone(result['hccl_env']['HCCL_OP_EXPANSION_MODE'])
+
     def test_core_grid(self):
         self.launch('--suite','core',w2_k=320)
         name=report.CORE_DQ

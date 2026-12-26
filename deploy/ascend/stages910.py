@@ -191,9 +191,9 @@ def dump_table(name,rows):
 
 
 def analyze(path, verbose=True):
-    from operators import read_csv, windows
+    from operators import read_csv, windows, main_intervals
     records,_=read_csv(path)
-    data=[stages(*cycle) for cycle in windows(records)]
+    data=[stages(*cycle) for cycle in main_intervals(windows(records))]
     assert len(data)>=6
     def avg(field):
         return {k:mean(d[field][k] for d in data)/1000 for k in data[0][field]}

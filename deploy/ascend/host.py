@@ -71,7 +71,7 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
            'runner/meta910.py','runner/engram910.py','runner/scan910.py','runner/dynamic910.py','runner/short910.py',
            'probes/w4a8/wogen.py','attention/woa910.asc','deploy/ascend/Dockerfile','deploy/ascend/inside.sh',
            'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py','deploy/ascend/diagnostics.py',
-           'deploy/ascend/operators.py','deploy/ascend/stages910.py']
+           'deploy/ascend/operators.py','deploy/ascend/stages910.py','deploy/ascend/comm910.py']
     for directory,names in (
         ('mhc','__init__.py adapter.py mhc910.py build.sh csrc/binding.cpp csrc/mhc910.asc'),
         ('mhc/exact','__init__.py prepare.py binding.cpp build.sh experiment.asc cube.h vector.h'),
@@ -165,25 +165,43 @@ def runtime_flags(a,ids):
     return flags
 
 
-def wo_check(a, base):
-    """Compile and test just the paired projections on the first selected device."""
-    dev = a.devices.split(',')[0] if ',' not in a.devices else devices(a.devices)[0]
-    if not re.fullmatch(r'0|[1-9][0-9]*', dev):
-        raise ValueError('Choose one nonnegative device ID for wo-check')
-    name = 'dsv41-wo-' + uuid.uuid4().hex[:12]
-    with tempfile.TemporaryDirectory(prefix='dsv41-wo-') as tmp:
+def standalone(a, base):
+    """Mount only the source allowlist and, for comm-check, a fresh output directory."""
+    name = 'dsv41-' + a.action + '-' + uuid.uuid4().hex[:12]
+    if a.action=='wo-check':
+        ids=[a.devices] if ',' not in a.devices else devices(a.devices)[:1]
+        if not re.fullmatch(r'0|[1-9][0-9]*', ids[0]):
+            raise ValueError('Choose one nonnegative device ID for wo-check')
+        extra=['--network=none','--shm-size=1g']
+    else:
+        ids=devices(a.devices)
+        dest=(a.output or ROOT/'runs'/name).resolve()
+        if ':' in str(dest) or (a.model and (dest==a.model.resolve() or a.model.resolve() in dest.parents)):
+            raise ValueError('Choose a new output path outside the checkpoint')
+        dest.mkdir(mode=0o700,parents=True,exist_ok=False)
+        print('Output',dest,flush=True)
+        extra=['--network=host','--ipc=host','-v',str(dest)+':/results:rw']
+    with tempfile.TemporaryDirectory(prefix='dsv41-probe-') as tmp:
         context(Path(tmp))
-        cmd = [a.docker, 'run', '--rm', '--name', name, '--network=none', '--init',
-               '--pull=never' if a.offline else '--pull=missing', '--shm-size=1g',
-               '--ulimit', 'memlock=-1:-1', *runtime_flags(a, [dev]), '-v', tmp + ':/source:ro',
+        cmd = [a.docker, 'run', '--rm', '--name', name, *extra, '--init',
+               '--pull=never' if a.offline else '--pull=missing',
+               '--ulimit', 'memlock=-1:-1', *runtime_flags(a,ids), '-v', tmp + ':/source:ro',
                '--entrypoint', 'bash', base, '-ec',
-               'd=$(mktemp -d) && cp -R /source/. "$d" && exec bash "$d"/deploy/ascend/inside.sh wo-check']
-        print('Checking Wo_A/B on', a.soc, 'device', dev, 'using', base, flush=True)
+               'd=$(mktemp -d) && cp -R /source/. "$d" && exec bash "$d"/deploy/ascend/inside.sh '+a.action]
+        print('Running',a.action,'on',a.soc,ids,'using',base,flush=True)
         try:
             subprocess.run(cmd, check=True, timeout=a.timeout)
         except (KeyboardInterrupt, subprocess.TimeoutExpired):
             subprocess.run([a.docker, 'stop', '--time', '20', name], check=False, timeout=60)
             raise
+    if a.action=='comm-check':
+        from comm910 import summarize
+        rows=json.loads((dest/'comm.json').read_text())
+        if len(rows)!=4 or [r['mode'] for r in rows] not in (['inherit',k,k,'inherit'] for k in ('aiv','default')):
+            raise ValueError('Incomplete HCCL comparison')
+        for row in rows:
+            if summarize(row['ranks'],8,64,row['mode'])!=row:
+                raise ValueError('Communication summary differs from rank data')
 
 
 def run_one(a,flags,path,profile):
@@ -197,6 +215,7 @@ def run_one(a,flags,path,profile):
          '--temperature',str(a.temperature),'--seed',str(a.seed)]
     width=2304 if profile.endswith('-ep') else a.tp8_w2_k
     if width is not None:cmd+=['--w2-k',str(width)]
+    if a.hccl_mode!='inherit':cmd+=['--hccl-mode',a.hccl_mode]
     if profile==CORE_DQ:cmd+=['--kernel-cores',a.kernel_cores]
     if a.trust_remote_code:cmd+=['--trust-remote-code']
     if a.diagnose:cmd+=['--diagnose']
@@ -216,7 +235,7 @@ def run_one(a,flags,path,profile):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action',choices=['plan','build','wo-check','check','run','all','report','audit'],nargs='?',default='all')
+    p.add_argument('action',choices=['plan','build','wo-check','comm-check','check','run','all','report','audit'],nargs='?',default='all')
     p.add_argument('--soc',type=str.lower,choices=['auto','a2','a3'],default=os.getenv('SOC','auto'))
     p.add_argument('--base-image',default=os.getenv('BASE_IMAGE'))
     p.add_argument('--version',default=VERSION,help='vLLM-Ascend openEuler version (default 0.35)')
@@ -227,6 +246,8 @@ def main():
     p.add_argument('--docker',default='docker')
     p.add_argument('--offline',action='store_true')
     p.add_argument('--native-only',action='store_true',help='omit local extensions and test only the native engine')
+    p.add_argument('--hccl-mode',choices=('inherit','default','aiv'),default='inherit',
+                   help='keep the image setting, unset HCCL_OP_EXPANSION_MODE, or explicitly request AIV')
     select=p.add_mutually_exclusive_group()
     select.add_argument('--profiles',default=None,help='comma-separated '+','.join(PROFILES))
     select.add_argument('--suite',choices=['ep8','tp8','both','core'],
@@ -247,11 +268,11 @@ def main():
     p.add_argument('--diagnose',action='store_true',help='after timing, repeat greedy requests and measure graph stages')
     p.add_argument('--operators',action='store_true',help='after timing, capture and summarize separate rank-zero Level0 NPU traces')
     a=p.parse_args()
-    if a.action=='wo-check':
-        if a.suite or a.profiles or a.native_only or a.timeout < 1:
-            p.error('wo-check runs a standalone Wo probe with a positive timeout')
+    if a.action in ('wo-check','comm-check'):
+        if a.suite or a.profiles or a.native_only or a.timeout < 1 or a.hccl_mode!='inherit':
+            p.error('Standalone probes choose their own profiles and HCCL modes and require a positive timeout')
         if a.soc=='auto':a.soc=detect()
-        return wo_check(a,choose_base(a.soc,a.base_image,a.version))
+        return standalone(a,choose_base(a.soc,a.base_image,a.version))
     if a.suite and (a.native_only or a.action in ('report','audit')):
         p.error('Use --suite only for plan, build, check, run or all with extensions enabled. Audit uses plan.json.')
     if a.action in ('report','audit'):
@@ -308,6 +329,7 @@ def main():
     plan=dict(soc=a.soc,base_image=base,image=a.image,revision=rev,devices=ids,profiles=profiles,
               lengths=lens,tokens=a.tokens,repeat=a.repeat,context=a.context,seed=a.seed,
               temperature=a.temperature,draft=a.draft,memory=a.memory,trust_remote_code=a.trust_remote_code,diagnose=a.diagnose,operators=a.operators)
+    plan['hccl_mode']=a.hccl_mode
     if a.core:plan['kernel_cores']=a.kernel_cores
     if a.suite:
         plan.update(suite=a.suite,build_profiles=profiles.copy())
@@ -327,6 +349,8 @@ def main():
     image=json.loads(capture([a.docker,'image','inspect',a.image]))[0]
     labels=image['Config']['Labels'] or {}
     if labels.get('io.dsv41.soc')!=a.soc:raise ValueError('image SoC mismatch, rebuild for this node')
+    if a.hccl_mode!='inherit' and labels.get('io.dsv41.hccl-mode')!='1':
+        raise ValueError('Rebuild the image before using --hccl-mode')
     if a.action!='check' and a.aux and labels.get('io.dsv41.aux')!='1':
         raise ValueError('rebuild the image to include auxiliary patches')
     if a.action!='check' and a.share8 and labels.get('io.dsv41.share8')!='1':

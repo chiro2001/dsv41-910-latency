@@ -80,12 +80,14 @@ def check_stream(item, rank, profile, *, run=False, draft='graph'):
                     'The stream worker requires AllGather with contiguous EP8 ownership.')
 
 
-def check_inspection(inspection, profile, soc, w2_k=None):
+def check_inspection(inspection, profile, soc, w2_k=None, hccl_env=None):
     if w2_k is None:
         w2_k = 2304 if profile.endswith('-ep') else 288
     require(w2_k in ((2304,) if profile.endswith('-ep') else (288, 320)), 'Unexpected W2 physical K')
     for item in ranks(inspection):
         rank = item['rank']
+        if hccl_env is not None:
+            require(item.get('hccl_env')==hccl_env,f'Unexpected worker HCCL environment on rank {rank}')
         check_stream(item, rank, profile)
         require(classify(item['chip']) == soc, f'Unexpected chip on rank {rank}')
         require('dspark' in item['speculator'].lower(), f'DSpark missing on rank {rank}')
@@ -397,6 +399,15 @@ def report(root, requested=None, *, audit=False):
         out = dict(soc=plan['soc'], draft=plan['draft'], tokens=plan['tokens'],
                    temperature=plan['temperature'], tp8_w2_k=check.get('tp8_w2_k'),
                    profiles={}, comparisons={})
+    mode=plan.get('hccl_mode','inherit')
+    env=check.get('hccl_env')
+    require(check.get('hccl_mode','inherit')==mode and mode in ('inherit','aiv','default'),
+            'Missing HCCL mode in preflight')
+    if mode!='inherit':
+        require(isinstance(env,dict) and env.get('HCCL_OP_EXPANSION_MODE')==('AIV' if mode=='aiv' else None),
+                'HCCL mode mismatch in preflight')
+    if env is not None:
+        out.update(hccl_mode=mode,hccl_env=env)
     diagnosed = plan.get('diagnose', False)
     repeated = {}
     if diagnosed:
@@ -416,6 +427,8 @@ def report(root, requested=None, *, audit=False):
     for profile in profiles:
         p = root / profile
         done = json.loads((p / 'done.json').read_text())
+        require(done.get('hccl_mode','inherit')==mode and done.get('hccl_env')==env,
+                f'{profile} HCCL settings differ from preflight')
         require(done['profile'] == profile and done['soc'] == plan['soc'] and
                 done['versions'] == check['versions'] and done['checkpoint'] == plan['checkpoint'],
                 f'{profile} does not match preflight')
@@ -446,7 +459,7 @@ def report(root, requested=None, *, audit=False):
         w2_k = 2304 if profile.endswith('-ep') else check.get('tp8_w2_k', 288)
         if 'tp8_w2_k' in check:
             require(w2_k is not None and done.get('w2_k') == w2_k, f'{profile} W2 differs from preflight')
-        check_inspection(json.loads((p / 'inspection.json').read_text()), profile, plan['soc'], w2_k)
+        check_inspection(json.loads((p / 'inspection.json').read_text()), profile, plan['soc'], w2_k, env)
         warm = json.loads((p / 'canary.json').read_text())
         require(warm['temperature'] == 0 and warm['tokens'] == 64 and warm['seed'] == plan['seed'],
                 f'{profile} missing greedy warmup')

@@ -14,6 +14,33 @@
 
 若没有设置 `DEVICES`，请将最后一个参数换成已分配的空闲设备号。回传 6 行 JSON 中的 `cores`、`coverage` 和 `median_us`，覆盖 ND/ND、NZ/NZ、ND/NZ 的 T6 和 T5。计时按原生、仅 Wo_A、仅 Wo_B、同时替换排列，单位为每层微秒。单设备测试使用合成权重。真实引擎仍需重新组装镜像并核对 8 个 rank。
 
+## 无权重八路通信对照
+
+有 8 个空闲且已分配的逻辑设备时，先核对单机对称组网。参见 [CANN 的 HCCL_OP_EXPANSION_MODE 说明](https://www.hiascend.com/doc_center/source/zh/canncommercial/900/API/hcclug/hcclenvref_07_0009.html)。AIV 对适用拓扑、数据类型和并行通信域有条件限制。不要在多个通信域并行的配置上强开。以下测试只用一个本地通信组，使用同一台机器已经预载的 0.35 openEuler 基础镜像。A3 将 `--soc a2` 改成 `--soc a3`，也可自动识别。无需加载检查点、组装镜像或设置 `MODEL_DIR`。
+
+```bash
+OUT="runs/comm-$(date +%Y%m%d-%H%M%S)"
+./bench8.sh comm-check --soc a2 --version 0.35 --offline --output "$OUT"
+```
+
+1. 保留输出的四行 `HCCL_GRAPH` 和本地 `$OUT/comm.json`。采用 ABBA 顺序，每次用独立的 torchrun 启动。A 保留镜像环境，B 显式请求 AIV。如果镜像本身设置了 AIV，B 会清除展开模式以测默认行为。不会清除确定性设置。检查每个结果中的 `env`。
+2. 每次图回放连续执行 81 次 6×5120 和 7 次 5×5120 的 BF16 SUM，对应单步的两种主要消息尺寸。64 个计时样本分别取 8 个 rank 的最大时长，汇报均值、中位数、P95 和单次均值。验证精确整数输入，再用同一组随机 BF16 图回放 6 次，报告各 rank 是否相等、各次是否相等及相对 FP32 和的最大绝对误差。
+3. 同一进程还回放 176 个 BF16 单位矩阵投影组成的计算对照，以及每两次投影插入一次归约的组合图。查看 `compute_ms`、`combined_ms` 以及两者的差 `added_ms`。三张图都验证整数结果。只在同机两次对照方向一致时优先复测更快模式。数值不稳也要保留结果并继续排查。不能将连续归约或组合图的差值直接从完整模型 step 中扣除。参见[双 DIE 实例](comm-graph.md)。
+4. 真实引擎默认使用 `--hccl-mode inherit`。可用相同镜像、相同并行布局与采样参数，分别传入 `--hccl-mode aiv` 和 `--hccl-mode default`。前者设置 `HCCL_OP_EXPANSION_MODE=AIV`，后者只移除这个变量。一次 run 内的所有组使用相同配置。旧镜像需重建。检查 `summary.json` 的 `hccl_env`、`summary.operators.md` 的 reduce、整步与贪心重放。环境值只能证明请求了该配置，算子实际走哪条路径仍需结合 trace 判断。
+
+```bash
+# 保持两次运行使用同一镜像。以下用 EP8 的原生、QB 两组来隔离通信影响。
+image="dsv41-8rank:comm-$(git rev-parse --short HEAD)"
+common=(--version 0.35 --offline --image "$image" --profiles native-ep,fast-qb-ep)
+./bench8.sh build "${common[@]}"
+for mode in inherit aiv; do
+  ./bench8.sh run "${common[@]}" --hccl-mode "$mode" --diagnose --operators \
+    --output "runs/ep8-$mode-$(date +%Y%m%d-%H%M%S)"
+done
+```
+
+若 `inherit` 已经是 AIV，把上述循环的 `aiv` 换成 `default`。变更通信模式后需重新验证贪心输出、拒绝采样与精度。
+
 ## 逐算子计时和反馈
 
 完成下方设备、模型与镜像检查后，可直接运行以下两组命令。需要已设置 `MODEL_DIR` 和 `DEVICES`。A3 使用 `--soc a3`，A2 使用 `--soc a2`。每次选择新的输出目录。离线使用本地已预载的 0.35 openEuler 基础镜像。

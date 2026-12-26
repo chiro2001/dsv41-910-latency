@@ -213,7 +213,8 @@ def run(a):
     loaded = perf_counter() - start
     inspection = llm.collective_rpc('lx_install', args=(False,))
     save(ROOT / 'inspection.json', inspection)
-    check_inspection(inspection, a.profile, a.soc, a.w2_k)
+    from comm910 import settings
+    check_inspection(inspection, a.profile, a.soc, a.w2_k, settings(os.environ))
     tokenizer = llm.get_tokenizer()
     canary = generate(llm, SamplingParams, prompt(tokenizer, 128), 64, 0., a.seed)
     save(ROOT / 'canary.json', canary)
@@ -253,6 +254,7 @@ def main():
     p.add_argument('profile', choices=['check', *PROFILES])
     p.add_argument('--w2-k', type=int, choices=(288, 320, 2304))
     p.add_argument('--kernel-cores', choices=('auto','20','24'), default='auto')
+    p.add_argument('--hccl-mode', choices=('inherit','default','aiv'), default='inherit')
     p.add_argument('--soc', choices=['a2', 'a3'], required=True)
     p.add_argument('--lengths', required=True)
     for name in ('tokens', 'repeat', 'context', 'seed'):
@@ -264,8 +266,11 @@ def main():
     p.add_argument('--diagnose', action='store_true')
     p.add_argument('--operators', action='store_true')
     a = p.parse_args()
+    from comm910 import apply_mode
+    env=apply_mode(a.hccl_mode)
     checkpoint = validate(MODEL)
-    info = dict(profile=a.profile, soc=a.soc, versions=versions(), checkpoint=checkpoint)
+    info = dict(profile=a.profile, soc=a.soc, versions=versions(), checkpoint=checkpoint,
+                hccl_mode=a.hccl_mode,hccl_env=env)
     print('Starting', info, flush=True)
     info.update(check(a.soc, checkpoint, a.w2_k != 2304) if a.profile == 'check' else run(a))
     save(ROOT / 'done.json', info)

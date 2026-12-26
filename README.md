@@ -46,6 +46,8 @@ MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1214-w4a8-Ascend ./bench8.sh
 
 ### 给八卡验证 Agent 的增量测试清单
 
+检查真实权重前可以先做[无权重八路通信对照](docs/agent-bench8.md#无权重八路通信对照)。`./bench8.sh comm-check --offline --version 0.35` 在相同八路上比较镜像默认配置和显式的通信展开模式，报告 88 次 BF16 归约的图回放时间与数值一致性。完整引擎默认沿用镜像设置。
+
 910B 和 910C 可先用 [Wo 单设备探针](docs/agent-bench8.md#单设备快速排查-wo-投影)核对 BF16 累加顺序。要比较 TP8 的 20 核和 24 核专家排布，在设置好模型和设备后运行 `./bench8.sh --version 0.35 --offline --suite core --diagnose --operators`。该套件按每个 rank 可用的 Cube、Vector 数量选核。参见[验证方法](docs/agent-bench8.md#tp8-按核数选专家排布)和[裁剪实测](docs/core-grid.md)。
 
 已确认 TP8 的 W2 物理 K=320 时，优先按[最新增量测试](docs/agent-bench8.md#tp8-复用测试)跑 `native,fast-qb,fast-qb-wo-add-dq,fast-qb-wo-reuse-dq`。最后一组增加 W1、草稿采样、C2、mHC 和跨层 KV 复用。[单分片与双分片实验](docs/tp8-reuse.md)仅用于选候选，真实权重和八路通信仍需实测。

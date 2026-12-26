@@ -14,6 +14,7 @@ ARG DUAL=0
 ARG REUSE=0
 ARG CORE=0
 LABEL io.dsv41.core=${CORE}
+LABEL io.dsv41.hccl-mode=1
 LABEL io.dsv41.reuse=${REUSE}
 LABEL io.dsv41.shared-add=${SHARE8} io.dsv41.inverse=${PAGED} io.dsv41.sparse=${PAGED} io.dsv41.paged=${PAGED} io.dsv41.dual=${DUAL}
 LABEL io.dsv41.boundary=${BOUNDARY}

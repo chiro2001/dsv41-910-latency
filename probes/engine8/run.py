@@ -22,6 +22,8 @@ def steps(item):
 
 
 def launch(a):
+    from comm910 import apply_mode
+    hccl_env=apply_mode(a.hccl_mode)
     import engine
     from diagnostics import _spans
     from report import (AUX_PROFILES, W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES,
@@ -105,9 +107,12 @@ def launch(a):
     inspection=sorted(llm.collective_rpc('lx_install',args=(False,)),key=lambda x:x['rank'])
     shards=sorted(llm.collective_rpc('lx_shard'),key=lambda x:x['rank'])
     assert [s['rank'] for s in inspection]==[s['rank'] for s in shards]==list(range(n))
+    if any(s.get('hccl_env')!=hccl_env for s in inspection):
+        raise RuntimeError('Worker HCCL settings do not match the launch configuration')
     if (a.draft_bias or a.profile in REUSE_PROFILES) and any(s.get('bias_steps') != list(range(5)) for s in shards):
         raise RuntimeError('Missing one or more captured draft-bias steps')
     emit(kind='config',logical=8,physical=n,profile=a.profile,engram_cpu=not a.device_engram,
+         hccl_env=hccl_env,hccl_mode=a.hccl_mode,
          load='dummy',extras=a.extras,validate_aux=a.validate_aux,engram_vocab_size=cfg['engram_vocab_size'],
          share=a.share,wkv=a.wkv,boundary=a.boundary,dual=a.dual,paged=a.paged,prefix=a.prefix,
          synthetic=None if a.reject else 4.661,shared_stream=a.shared_stream,
@@ -182,6 +187,7 @@ if __name__=='__main__':
     p.add_argument('--profdir-long',type=Path,help='independent Level0 capture for L=2048, rank 0 only')
     p.add_argument('--w2-k',type=int,choices=(288,320),default=320)
     p.add_argument('--kernel-cores',choices=('auto','20','24'),default='auto')
+    p.add_argument('--hccl-mode',choices=('inherit','default','aiv'),default='inherit')
     p.add_argument('--profile',choices=['native-ep','fast-qb-ep','fast-qb-stream-ep','fast-qb-wo-stream-ep',
                                         'native','nz','nz-draft','fast-qb','fast-qb-wo','fast-qb-wo-nz-draft',
                                         'fast-qb-wo-stream-aux-ep','fast-qb-wo-nz-draft-aux',
