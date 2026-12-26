@@ -32,10 +32,12 @@ class S4(Narrow):
         self.fn=self.dll.lx_s4_gemm_launch
         self.fn.argtypes=self.wide.fn.argtypes
         self.fn.restype=None
+        self.w2=None
         self.staged_width=staged_width
         self.width=SHAPES[variant//2][0] if variant>=2 else 0
 
     def __call__(self,q,tags,w,sc,tile,sched):
+        if q.shape==(36,320) and self.w2 is not None:return self.w2(q,tags,w,sc,tile,sched)
         if q.shape!=(36,5120):
             return self.wide(q,tags,w,sc,tile,sched)
         # During rank replay the converted bytes occupy the front 90% of

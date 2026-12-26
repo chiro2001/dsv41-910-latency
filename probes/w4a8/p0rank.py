@@ -133,28 +133,45 @@ class LocalLayers(mod.Layers):
                 else:
                     fn,policy=self.roll or (launch,7)
                     fn(s,t,1,policy,cur)
+                if self.overlap_kv and a.src==a.layer_id:
+                    self.side.wait_stream(self.stream)
+                    with torch.npu.stream(self.side):
+                        a.publish(buf[1][j],step)
                 _,qi,qs=qkv.run(ab[j],a.q_gamma,a.kv_gamma,*rope[:2],a.swa.view(-1,PAGE,1,512),self.xy,4)
             r,y,post,comb,pre=[v[j] for v in buf]
             query=p.rotary(p.qmm((qi,qs),a.qb).view(t,p.heads,512),rope)
-            if a.src==a.layer_id:a.publish(y,step)
+            if a.src==a.layer_id:
+                if self.overlap_kv:self.stream.wait_stream(self.side)
+                else:a.publish(y,step)
             hidden=a.attend(query,step)
             rotated=p.rotary(hidden,rope,inverse=True)
             att=self.wo[j](rotated) @ a.ob
             gate=self.gate[j]
-            r2,x,post2,comb2,pre2,logits=self.gs[j](att,r,pre,post,comb)
+            if self.flat:
+                ff,bits,xs=self.flat.gate(self.gs[j],att,r,pre,post,comb)
+                r2,x,post2,comb2,pre2,logits=ff
+            else:r2,x,post2,comb2,pre2,logits=self.gs[j](att,r,pre,post,comb)
+            if self.early_shared:
+                self.side.wait_stream(self.stream)
+                with torch.npu.stream(self.side):
+                    sq,ss=n.npu_dynamic_quant(x)
+                    shared=FastMoE.shared(self.shared[j],sq,ss)
             scores,_,_=n.npu_moe_gating_top_k(logits,k=gate.k,bias=gate.bias,group_select_mode=1,
                         renorm=0,norm_type=2,out_flag=False,routed_scaling_factor=1.5)
             # Keep the live scores but fix the expert workload across variants.
             labels=self.selection[j]
-            self.side.wait_stream(self.stream)
-            with torch.npu.stream(self.side):
-                sq,ss=n.npu_dynamic_quant(x)
-                sh=self.shared[j]
-                if split:
-                    su=n.npu_quant_matmul(sq,*sh.s13,output_dtype=torch.int32)
-                else:shared=FastMoE.shared(sh,sq,ss)
+            if not self.early_shared:
+                self.side.wait_stream(self.stream)
+                with torch.npu.stream(self.side):
+                    sq,ss=n.npu_dynamic_quant(x)
+                    sh=self.shared[j]
+                    if split:
+                        su=n.npu_quant_matmul(sq,*sh.s13,output_dtype=torch.int32)
+                    else:shared=FastMoE.shared(sh,sq,ss)
             ops=torch.ops.lx_ep_rank if self.cfg.ep>1 else torch.ops.lx_a3_moe
-            bits,idx,tags,xs=ops.dispatch(x,labels,0,gate.e//self.cfg.ep,True)
+            if self.flat:
+                idx,tags=self.flat.idx,labels.view(-1)
+            else:bits,idx,tags,xs=ops.dispatch(x,labels,0,gate.e//self.cfg.ep,True)
             wa,wb=self.routed[j]
             mm=self.mm
             op=self.merge

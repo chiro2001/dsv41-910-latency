@@ -107,6 +107,24 @@ case "${1:-confirm}" in
         python3 extract_timeline.py "$out/slimtrace" | tr -d '\r' > "$out/slimkernels.csv"
         python3 verify_projection.py "$out" converted
         ;;
+    flat)
+        bash slotbuild.sh
+        bash narrow_build.sh
+        bash s4build.sh
+        bash w2build.sh
+        bash flatbuild.sh
+        python3 w2screen.py > "$out/w2quick.log" 2>&1
+        grep '^{' "$out/w2quick.log" > "$out/w2screen.jsonl"
+        grep -E '^(w2 checked|screen checked)' "$out/w2quick.log" > "$out/flatchecks.txt"
+        python3 flat.py > "$out/flatcheck.log" 2>&1
+        grep '^flat checked' "$out/flatcheck.log" >> "$out/flatchecks.txt"
+        measure flat flatrank831 --seed 831 --s4-width 144 --modes direct narrow192x2 s4_13x2 s4_13x2+w21x8 s4_13x2+flat1x0 s4_13x2+flat0x0 s4_13x2+flat0x0+early s4_13x2+early s4_13x2+early+b s4_13x2+flat0x0+early+b s4_13x2+flat0x0+b s4_13x2+flat1x0+b s4_13x2+w21x8+b s4_13x2+b --check-outputs s4_13x2 s4_13x2+w21x8 s4_13x2+flat1x0 s4_13x2+flat0x0 s4_13x2+flat0x0+early s4_13x2+early
+        measure flat flatrank2479 --seed 2479 --s4-width 144 --modes direct narrow192x2 s4_13x2+early+b s4_13x2+flat0x0+early+b s4_13x2+flat0x0+b s4_13x2+flat1x0+b s4_13x2+w21x8+b s4_13x2+b s4_13x2 s4_13x2+w21x8 s4_13x2+flat1x0 s4_13x2+flat0x0 s4_13x2+flat0x0+early s4_13x2+early --check-outputs s4_13x2 s4_13x2+w21x8 s4_13x2+flat1x0 s4_13x2+flat0x0 s4_13x2+flat0x0+early s4_13x2+early --profile "$out/flattrace"
+        python3 extract_timeline.py "$out/flattrace" | tr -d '\r' > "$out/flatkernels.csv"
+        measure flat flatrank3955 --seed 3955 --s4-width 144 --modes direct narrow192x2 s4_13x2+flat0x0+early s4_13x2 s4_13x2+early s4_13x2+flat0x2+early s4_13x2+flat2x0+early s4_13x2+flat1x0+early s4_13x2+flat0x0+early+kv s4_13x2+flat0x0+early+kv+b s4_13x2+flat1x0+early+b s4_13x2+flat2x0+early+b s4_13x2+flat0x2+early+b s4_13x2+early+b s4_13x2+b s4_13x2+flat0x0+early+b --check-outputs s4_13x2 s4_13x2+early s4_13x2+flat0x0+early s4_13x2+flat0x0+early+kv s4_13x2+flat0x2+early s4_13x2+flat2x0+early s4_13x2+flat1x0+early --profile "$out/flatbesttrace"
+        python3 extract_timeline.py "$out/flatbesttrace" | tr -d '\r' > "$out/flatbestkernels.csv"
+        python3 verify_flat.py "$out"
+        ;;
     s4)
         (
             cd "$out"
@@ -162,5 +180,5 @@ case "${1:-confirm}" in
         done
         python3 verify_ep.py "$out"
         ;;
-    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4 or slots' >&2; exit 2 ;;
+    *) echo 'Use confirm, full, ep, hybrid, narrow, convert, balanced, down, s4, flat or slots' >&2; exit 2 ;;
 esac

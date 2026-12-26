@@ -15,6 +15,7 @@ def measure(args,stages,stream,inputs,banks,packed):
     fronts={}
     rolls={}
     downs={}
+    flat={}
     tail={}
     for name in args.modes:
         if name.startswith('s4_'):
@@ -23,6 +24,21 @@ def measure(args,stages,stream,inputs,banks,packed):
             methods[name]=('tail',320,1024,2,4)
             slots[name]=S4(stream,variant,policy,args.s4_width)
             if slots[name].width:assert slots[name].width==args.s4_width
+            for flag in name.split('+')[1:]:
+                if flag.startswith(('flat','w2')):
+                    assert (variant,policy)==(13,2)
+                    if flag.startswith('flat'):
+                        from flat import Flat
+                        tile,order=map(int,flag[4:].split('x'))
+                        flat[name]=slots[name]=Flat(stream,tile,order)
+                        assert not flat[name].down.width
+                    else:
+                        from w2tile import Tile
+                        tile,order=map(int,flag[2:].split('x'))
+                        op=Tile(stream,tile,order)
+                        assert not op.width
+                        slots[name].w2=op
+                else:assert flag in ('b','c','d','early','kv')
             vec[name]=slots[name].merge
             tail[name]=Restore(stream,2)
         if name.startswith('narrow'):
@@ -81,6 +97,10 @@ def measure(args,stages,stream,inputs,banks,packed):
             return torch.ops.lx_a3_stream.gemm(q,tags,w,sc,tile,a if k==5120 else b)
         out=[]
         for stage in stages:
+            stage.flat=flat.get(name) if stage.main else None
+            stage.early_shared=stage.main and 'early' in name.split('+')
+            stage.overlap_kv=stage.main and 'kv' in name.split('+')
+            if stage.overlap_kv:assert stage.flat
             stage.down=downs.get(name) if stage.main else None
             stage.wait_down=stage.main and ('wait' in name.split('+') or stage.down is not None)
             stage.front=fronts.get(name)
@@ -108,6 +128,8 @@ def measure(args,stages,stream,inputs,banks,packed):
     graphs={}
     times={}
     refs={}
+    kv_refs={}
+    check_kv=any("kv" in name.split("+") for name in args.modes)
     checks=[0,count//2,count-1]
     def validate(layout,name):
         g,out=graphs[layout,name]
@@ -117,8 +139,16 @@ def measure(args,stages,stream,inputs,banks,packed):
                 for stage in stages:
                     for layer in stage.layers:
                         layer.swa[126:126+stage.t].fill_(-77.)
+            if check_kv:
+                sources=[layer for layer in stages[0].layers if layer.src==layer.layer_id]
+                assert len(sources)==4
+                targets=[a.long[126//a.ratio:132//a.ratio] for a in sources]
+                for cache in targets:cache.fill_(float('nan'))
             g.replay()
             stream.synchronize()
+            if check_kv:
+                kv=torch.cat(targets).cpu()
+                assert torch.isfinite(kv).all() and torch.equal(kv_refs.setdefault(i,kv),kv),(name,i,'compressed KV')
             rows=[[a.cpu() for a in row] for row in out]
             if fronts:
                 for row in rows:
@@ -142,6 +172,11 @@ def measure(args,stages,stream,inputs,banks,packed):
                         local_sum+=selected*scores[:,k:k+1].bfloat16().float()
                     assert torch.equal(result,local_sum.bfloat16()+shared),(name,i,j,'combine')
                 for col,(x,y) in enumerate(zip(r,row)):
+                    if j<40 and name in flat and col in (12,13):
+                        # Sorted reference has an inverse permutation and packed expert+count.
+                        assert torch.equal(row[12],torch.arange(36,dtype=torch.int32))
+                        assert torch.equal(row[13],(r[13][r[12].long()]>>8))
+                        continue
                     if col==10 and ep>1:x,y=x[:live],y[:live]
                     if col==10 and name in tail and tail[name].mode:continue
                     if col==11 and methods[name][0]=='jpace' and j not in (39,42):continue
