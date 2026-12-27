@@ -39,7 +39,7 @@ table{width:100%;font-size:.92rem;border-collapse:collapse;margin:.6em 0;font-va
 <section><h2>QA4 到 QA6 的两层图</h2><small>K64 分块与 L2 · 首轮构建 · μs</small>
 <div id="pair" class="metric"></div><div id="table2"></div><p class="hint">配对节省取每批的时差中位数，因此不一定等于两列 P50 相减。局部图与两层图有重叠，节省量不可相加。</p>
 <p class="fine">复测换用另一构建后，24C m37 慢了 3.64 / 0.49 μs，20C m27 的第二个种子 P95 回退。</p><p class="fine" id="fail"></p></section></div>
-<section><h2>验证边界</h2><p>48 个逻辑调度通过，12 个错误样例全部拦截。6 处混合全核同步尚待硬件验证。24C 常驻版须让未做前段计算的核也抵达全核同步。</p><p>另一个三槽绕过 L2 的 m79 裁剪引擎实验中，输入 2048 时均值 11.737 → 11.570 ms，输入 128 时 10.564 → 10.607 ms。m37 已通过裁剪图 37 处逐次对照。保留两份 W2 会额外占用 10.84 GiB/DIE，整步和真八卡仍需复测。</p></section>
+<section><h2>验证边界</h2><p>48 个逻辑调度通过，12 个错误样例全部拦截。6 处混合全核同步尚待硬件验证。24C 常驻版须让未做前段计算的核也抵达全核同步。</p><p>另一个三槽绕过 L2 的 m79 裁剪引擎实验中，输入 2048 时均值 11.737 → 11.570 ms，输入 128 时 10.564 → 10.607 ms。m37 在独立裁剪整步对照中，输入 128 时均值 10.434 → 10.250 ms，输入 2048 时 11.714 → 11.896 ms。长输入的两个种子 P95 都有回退。保留两份 W2 还会额外占用 10.84 GiB/DIE。真实八卡仍需验证。</p></section>
 <footer><a href="superkernel-schedule.md">完整设计与验收条件</a></footer>
 <script>
 const data={
