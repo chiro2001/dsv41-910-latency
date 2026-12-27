@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>910 多层 SuperKernel · 等待落在哪里</title>
+<style>
+:root{font:16px/1.58 system-ui,sans-serif;color:#192f45;background:#f3f6f7;--sea:#086457;--rust:#a54121;--line:#d6e0e4}
+*{box-sizing:border-box}body{max-width:1100px;padding:clamp(12px,3vw,34px);margin:auto}h1,h2,p{margin:.32em 0}h1{font-size:clamp(1.55rem,3.6vw,2.45rem);line-height:1.2}h2{font-size:1.15rem}
+header,nav,.twins,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{margin-bottom:16px}
+.kicker,small,footer,.hint{font-size:.87rem;color:#455e72}a{color:var(--sea)}nav{gap:6px}button{cursor:pointer;font:inherit;font-weight:600;border:1px solid var(--line);border-radius:8px;background:white;padding:7px 12px;color:inherit}
+[aria-pressed="true"]{background:#16364d;color:white}button:focus-visible{outline:3px solid #e69247}
+section{border:1px solid var(--line);border-radius:14px;background:white;margin:12px 0;padding:clamp(12px,2.4vw,24px)}
+.twins{align-items:stretch}.twins section{flex:1 1 375px;margin:0}b{color:var(--sea)}
+.flow{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:1em 0}
+.flow div{border-radius:7px;padding:9px 13px}.flow .f{grid-column:1/-1;background:#edf2f7}.main{background:#dbeaf7}.side{background:#e1f5ee;color:#0b544d}.flow .join{border-left:5px solid var(--sea);background:#eff9f4}
+.flow .arrow{text-align:center;padding:0;grid-column:1/-1;color:var(--sea);font-size:.9rem}
+.flow small{display:block}.metric{font-size:1.38rem;font-weight:700;line-height:1.2;color:var(--sea);margin:.6em 0}
+.track{display:flex;align-items:center;gap:1ch;font-size:.92rem;font-variant-numeric:tabular-nums}.track span{width:6em}.rail{flex:1;background:#ecf1f5;border-radius:3px}.bar{height:11px;background:var(--sea);border-radius:3px}.slow{background:var(--rust)}
+.right{font-weight:600;min-width:6ch;text-align:right}.fine{border-top:1px solid var(--line);margin-top:.8em;padding-top:.55em}
+table{width:100%;font-size:.92rem;border-collapse:collapse;margin:.6em 0;font-variant-numeric:tabular-nums}td,th{padding:6px 4px;border-bottom:1px solid var(--line);text-align:right}td:first-child,th:first-child{text-align:left}th{color:#475e71;font-weight:500}
+.lanes{display:flex;height:11px;margin:.85em 0 .4em;gap:2px}.lanes i{flex:1;background:#305e87;border-radius:2px}.lanes i:nth-child(n+19){background:#19937b}.lanes i:nth-child(n+24){background:#dde5eb}footer{padding:0 4px 14px}
+@media(max-width:540px){.flow div{padding:8px;font-size:.91rem}table{font-size:.84rem}.twins{gap:12px}.row{gap:4px}}@media print{section{break-inside:avoid}body{padding:0}}
+</style></head><body>
+<header><div><div class="kicker">DeepSeek V4.1 Flash · W4A8 · T6 / K5 · 2026-12-27</div><h1>把等待放在 W2 合并处</h1></div>
+<nav aria-label="选择计算网格"><button id="g20" type="button" aria-pressed="false">20C / 40V</button><button id="g24" type="button" aria-pressed="true">24C / 48V</button></nav></header>
+<p>910C 双 DIE，合成 TP8 分片。20C 为限制部分核的网格。以下比较均在同一实验内进行。</p>
+<section aria-live="polite">
+<div class="row"><h2>一层的调度顺序</h2><span class="hint" id="which"></span></div>
+<div class="flow"><div class="f">QA → QB / RoPE 与 SWA → C2 → Wo_A <small>B1 等 QB 与 SWA，B2 等 C2 完成。并行准备下一段所需静态权重。</small></div>
+<div class="f">20C Wo_B 分列发送 → SIO 归约 → mHC → Gate <small>B3、B4 围绕 mHC 投影。V0–17 收尾，V18–23 共享量化，V24–35 路由量化。</small></div>
+<div class="main">主流 · 在线 Top6 → 18C W1 → 36V 激活 <small id="w2"></small></div>
+<div class="side">侧流 · W8 共享专家 <small id="shared"></small></div>
+<div class="arrow">↓ 两条分支独立执行，W2 无需等待共享下投影 ↓</div>
+<div class="f join"><b>合并 W2 和共享输出</b> → 按列推送 → FFN 归约 → mHC → 下一层 QA <small>B5、B6 围绕 mHC 投影。W2 尾部拟预读 QA 首片。</small></div></div>
+<div class="lanes" id="lanes" aria-hidden="true"></div><div class="hint" id="caption"></div>
+<p class="fine" id="slack"></p><small>原双流设备时钟。图示按依赖排列，块宽不表示耗时。B1–B6 为常驻版设计，分段版保留原生算子和流等待。</small>
+</section>
+<div class="twins"><section><h2>Wo_B 到本地专家合并</h2><small>局部基准 · 每个种子分别取均值 · 每种子 32 批 · μs</small>
+<div id="benefit" class="metric"></div><div id="bars"></div><p class="hint">条长为相对同轮基线的耗时变化绝对值。正值为节省，负值为回退。条形图对两个种子等权平均。</p>
+<div class="fine" id="table1"></div></section>
+<section><h2>QA4 到 QA6 的两层图</h2><small>K64 分块与 L2 · 首轮构建 · μs</small>
+<div id="pair" class="metric"></div><div id="table2"></div><p class="hint">配对节省取每批的时差中位数，因此不一定等于两列 P50 相减。局部图与两层图有重叠，节省量不可相加。</p>
+<p class="fine">复测换用另一构建后，24C m37 慢了 3.64 / 0.49 μs，20C m27 的第二个种子 P95 回退。</p><p class="fine" id="fail"></p></section></div>
+<section><h2>验证边界</h2><p>48 个逻辑调度通过，12 个错误样例全部拦截。6 处混合全核同步尚待硬件验证。24C 常驻版须让未做前段计算的核也抵达全核同步。</p><p>另一个三槽绕过 L2 的 m79 裁剪引擎实验中，输入 2048 时均值 11.737 → 11.570 ms，输入 128 时 10.564 → 10.607 ms。m37 已通过裁剪图 37 处逐次对照。保留两份 W2 会额外占用 10.84 GiB/DIE，整步和真八卡仍需复测。</p></section>
+<footer><a href="superkernel-schedule.md">完整设计与验收条件</a></footer>
+<script>
+const data={
+  "localSegment": {
+    "g20_3171": {
+      "0": {
+        "mean": 109.00224628858268,
+        "wins": 0,
+        "saved": {
+          "mean": 0
+        }
+      },
+      "20": {
+        "mean": 105.2982029505074,
+        "wins": 32,
+        "saved": {
+          "mean": 3.70404333807528
+        }
+      },
+      "22": {
+        "mean": 106.3258983194828,
+        "wins": 32,
+        "saved": {
+          "mean": 2.6763479690998793
+        }
+      }
+    },
+    "g20_673": {
+      "0": {
+        "mean": 109.75763737224042,
+        "wins": 0,
+        "saved": {
+          "mean": 0
+        }
+      },
+      "20": {
+        "mean": 105.38574261590838,
+        "wins": 32,
+        "saved": {
+          "mean": 4.37189475633204
+        }
+      },
+      "22": {
+        "mean": 106.4451364800334,
+        "wins": 32,
+        "saved": {
+          "mean": 3.3125008922070265
+        }
+      }
+    },
+    "g24_3171": {
+      "0": {
+        "mean": 105.02076195552945,
+        "wins": 0,
+        "saved": {
+          "mean": 0
+        }
+      },
+      "20": {
+        "mean": 106.53388709761202,
+        "wins": 0,
+        "saved": {
+          "mean": -1.513125142082572
+        }
+      },
+      "22": {
+        "mean": 106.76960879936814,
+        "wins": 0,
+        "saved": {
+          "mean": -1.7488468438386917
+        }
+      },
+      "24": {
+        "mean": 102.71822242066264,
+        "wins": 32,
+        "saved": {
+          "mean": 2.30253953486681
+        }
+      },
+      "25": {
+        "mean": 104.1476558893919,
+        "wins": 31,
+        "saved": {
+          "mean": 0.8731060661375523
+        }
+      }
+    },
+    "g24_673": {
+      "0": {
+        "mean": 105.37890624254942,
+        "wins": 0,
+        "saved": {
+          "mean": 0
+        }
+      },
+      "20": {
+        "mean": 106.91794869489968,
+        "wins": 0,
+        "saved": {
+          "mean": -1.5390424523502588
+        }
+      },
+      "22": {
+        "mean": 106.67398455552757,
+        "wins": 0,
+        "saved": {
+          "mean": -1.2950783129781485
+        }
+      },
+      "24": {
+        "mean": 102.46685589663684,
+        "wins": 32,
+        "saved": {
+          "mean": 2.9120503459125757
+        }
+      },
+      "25": {
+        "mean": 104.19771494343877,
+        "wins": 32,
+        "saved": {
+          "mean": 1.181191299110651
+        }
+      }
+    }
+  },
+  "c2": {
+    "31427": {
+      "27": {
+        "saving": 10.279998183250427,
+        "ref": 390.5487507581711,
+        "p50": 380.973756313324,
+        "wins": 30,
+        "n": 32
+      },
+      "37": {
+        "saving": 11.390000581741333,
+        "ref": 384.81125235557556,
+        "p50": 372.7174997329712,
+        "wins": 31,
+        "n": 32
+      }
+    },
+    "91231": {
+      "27": {
+        "saving": 11.112511157989502,
+        "ref": 386.62250339984894,
+        "p50": 375.57749450206757,
+        "wins": 30,
+        "n": 32
+      },
+      "37": {
+        "saving": 13.63624632358551,
+        "ref": 385.1337432861328,
+        "p50": 370.07999420166016,
+        "wins": 31,
+        "n": 32
+      }
+    }
+  },
+  "clocks": {
+    "(20, 0)": {
+      "w2_minus_lastrow": {
+        "late": 391,
+        "n": 512
+      },
+      "first_tile_minus_sd": {
+        "min": 2.94,
+        "p05": 4.931
+      }
+    },
+    "(24, 0)": {
+      "w2_minus_lastrow": {
+        "late": 0,
+        "n": 512
+      },
+      "first_tile_minus_sd": {
+        "min": 30.24,
+        "p05": 33.650999999999996
+      }
+    }
+  }
+};
+const el=id=>document.getElementById(id),fmt=(n,d=2)=>n.toFixed(d);
+function table(head,rows){return '<table><thead><tr>'+head.map(x=>'<th scope="col">'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.map(xs=>'<tr>'+xs.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table>'}
+function show(c) {
+const sm=c===20, w=sm?20:24, key=sm?27:37;
+for(const g of [20,24])el('g'+g).setAttribute('aria-pressed',String(c===g));
+el('which').textContent=sm?'20C 前段 → 20C W2':'20C 前段 → 24C W2';
+el('w2').textContent=sm?'等 3 个 token 的 18 个专家槽写完，20C W2 分三批计算。':'每个 token 等 6 个专家槽写完，24C W2 分两批计算。';
+el('shared').textContent=sm?'2C 上投影 → 激活 → 2C 下投影':'6C 上投影 → 激活 → 5C 下投影';
+el('lanes').innerHTML='<i></i>'.repeat(c);
+el('caption').textContent='W1 与共享下投影的计划配额 · 蓝色 18C 路由，绿色 '+(sm?'2C 共享':'5C 共享，灰色 1C 预留')+'。双流不保证固定核编号。';
+const clock=data.clocks['('+c+', 0)'], t=clock.first_tile_minus_sd, v=clock.w2_minus_lastrow;
+el('slack').textContent='共享末行有 '+v.late+' / '+v.n+' 次晚于 W2 启动。整份共享结果比首块 W2 最少早 '+fmt(t.min)+' μs，P05 余量为 '+fmt(t.p05)+' μs。';
+const u=[673,3171].map(seed=>data.localSegment['g'+c+'_'+seed]), a=Object.values(data.c2).map(x=>x[key]);
+el('benefit').textContent='首选省 '+u.map(z=>fmt(z[w].saved.mean)).join(' / ')+' μs';
+const labels=sm?[[20,'保留双流'],[22,'上投影前移']]:[[24,'前段 20C'],[25,'上投影前移'],[20,'前段 24C']];
+el('bars').innerHTML=labels.map(([m,n])=>{const delta=(u[0][m].saved.mean+u[1][m].saved.mean)/2;return '<div class="track"><span>'+n+'</span><div class="rail"><div class="bar '+(delta<0?'slow':'')+'" style="width:'+Math.min(100,Math.abs(delta)*20)+'%"></div></div><div class="right">'+(delta>=0?'+':'')+fmt(delta)+'</div></div>'}).join('');
+el('table1').innerHTML=table(['种子','基线均值','首选均值','胜出'],u.map((z,j)=>[[673,3171][j],fmt(z[0].mean),fmt(z[w].mean),z[w].wins+'/32']));
+el('pair').textContent='配对省 '+a.map(x=>fmt(x.saving)).join(' / ')+' μs';
+el('table2').innerHTML=table(['种子','基线 P50','m'+key+' P50','胜出'],a.map((z,j)=>[[31427,91231][j],fmt(z.ref),fmt(z.p50),z.wins+'/'+z.n]));
+el('fail').textContent='过早串接 W2 至下一层 Gate 的大核在另一轮两层对照中慢了 '+(sm?'9.57 / 8.30 μs，只有 2/64 批获益。':'0.29 / 0.48 μs，仅 31/64 批获益。');
+}
+el('g20').onclick=()=>show(20);el('g24').onclick=()=>show(24);
+show(location.hash==='#20'?20:24);
+</script></body></html>
