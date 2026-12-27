@@ -10,7 +10,7 @@ mkdir -p build
 for layout in tp ep; do
     bisheng -x asc --npu-arch=dav-2201 -O3 -fPIC -std=c++17 -shared \
       -I"$layout" -I"$m/build" -I"$m" -I"$m/.." -I"$HC" \
-      -I../../w4a8 -I../../pypto910 -I"$ASCEND_HOME_PATH/include" \
+      -I../../../moe -I../../w4a8 -I../../pypto910 -I"$ASCEND_HOME_PATH/include" \
       "$layout/step.asc" -o "build/lib${layout}_step.so.tmp" \
       -L"$ASCEND_HOME_PATH/lib64" -lascendcl -lruntime
     mv "build/lib${layout}_step.so.tmp" "build/lib${layout}_step.so"

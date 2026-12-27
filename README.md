@@ -14,7 +14,7 @@
 
 **[两层 W2 流水与分块归约](docs/two-layer-flow.md)**　对比两种网格的 Top6、W2 分块通知与共享专家等待，附独立的路由和双 DIE 通信探针。
 
-**[W2 跨层设备测试](probes/engine8/w2_pipeline/README.md)**　无需模型权重即可核对 W2、双端发送和下层投影。附[两台 910C 的独立对照与裁剪引擎结果](docs/two-layer-flow.md#裁剪引擎中的-37-处跨层流水)。
+**[W1 到下层投影的跨层设备测试](probes/engine8/w2_pipeline/README.md)**　无需模型权重即可核对激活、W2、双端发送和下层投影，单独测量[共享专家的等待位置](docs/two-layer-flow.md#共享专家应该等在哪里)。附[两台 910C 的独立对照与裁剪引擎结果](docs/two-layer-flow.md#裁剪引擎中的-37-处跨层流水)。
 
 | 实验范围 | 度量结果 | 如何解读 |
 |---|---:|---|
