@@ -39,7 +39,10 @@ def paired(window, layout, modes, width, seed, base, stack=False, shared=False, 
     launch = lib.run_stack if stack else (lib.run_group if tp else lib.run_ep_wave)
     launch.argtypes = [ct.c_void_p, ct.c_int, ct.c_int, ct.c_int, ct.POINTER(ct.c_void_p)]
     launch.restype = None
-    if shared:
+    if shared in ('joint', 'gate'):
+        from joint import Joint
+        branch = Joint(lib, 24 if width == 48 else 20, ROUNDS, modes, seed + rank, shared == 'gate')
+    elif shared:
         from shared import Shared
         assert tp and stack
         branch = Shared(lib, 24 if width == 48 else 20, ROUNDS, modes, seed + rank, serial)
@@ -169,6 +172,9 @@ def worker(rank, path, suite):
     elif suite == 'shared':
         paired(win, 'tp', [50, 55, 54, 58, 33, 34], 48, 1227, 0, stack=True, shared=True)
         paired(win, 'tp', [40, 45, 44, 48, 23, 24], 60, 1228, 48, stack=True, shared=True)
+    elif suite in ('joint','gate'):
+        paired(win, 'tp', [34, 50, 16 if suite == 'gate' else 15, 18 if suite == 'gate' else 17], 48, 1227, 0, stack=True, shared=suite)
+        paired(win, 'tp', [24, 40, 12 if suite == 'gate' else 11, 14 if suite == 'gate' else 13], 60, 1228, 48, stack=True, shared=suite)
     elif suite == 'join':
         # Duplicate each mode. Only move the same parent-stream wait.
         paired(win, 'tp', [34, 34, 33, 33], 48, 1227, 0, stack=True, shared=True, serial=(0, 2))
@@ -182,7 +188,7 @@ if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Python checks required')
     parser = argparse.ArgumentParser()
-    parser.add_argument('--suite', choices=('tail', 'sync', 'stack', 'resume', 'shared', 'join'), default='tail')
+    parser.add_argument('--suite', choices=('tail', 'sync', 'stack', 'resume', 'shared', 'join', 'joint', 'gate'), default='tail')
     opts = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         torch.multiprocessing.spawn(worker, args=(tmp+'/store', opts.suite), nprocs=2)

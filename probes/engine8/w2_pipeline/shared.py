@@ -44,6 +44,7 @@ class Shared:
 
     def change(self):
         self.nodes[-1][0].random_(-127, 128)
+        self.nodes[-1][1].uniform_(.001, .09)
 
     def compute(self, j):
         q, sx, up, spec, down, scale = self.nodes[j]
@@ -58,7 +59,7 @@ class Shared:
         for mode, actual in zip(self.modes, self.last, strict=True):
             assert torch.equal(expected, actual.cpu()), ('shared', mode)
 
-    def issue(self, m, j, p):
+    def issue(self, m, j, p, select=None):
         code = self.modes[m]
         parent = torch.npu.current_stream()
         stream = parent.npu_stream
@@ -66,6 +67,9 @@ class Shared:
         with torch.npu.stream(self.side):
             value = self.compute(j)
         p[28] = value.data_ptr()
+        if select is not None:
+            # The engine can select Top6 while the shared expert is already running.
+            select()
         if m in self.serial:
             parent.wait_stream(self.side)
         # Nothing before the join is allowed to read the shared result.

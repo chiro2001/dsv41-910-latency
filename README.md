@@ -14,6 +14,8 @@
 
 **[两层 W2 流水与分块归约](docs/two-layer-flow.md)**　对比两种网格的 Top6、W2 分块通知与共享专家等待，附独立的路由和双 DIE 通信探针。
 
+**[SuperKernel 内部的双分支调度](docs/two-layer-flow.md#核内调度与双流对照)**　T6 在一个跨层边界内并行执行 Gate 和共享上投影、Top6 和共享激活、路由 W1 和共享下投影，再进入 W2、双端交换和下层投影。[复测入口](probes/engine8/w2_pipeline/README.md#在混合核内部调度两条专家分支)提供 20C 和 24C 两套调度。
+
 **[W1 到下层投影的跨层设备测试](probes/engine8/w2_pipeline/README.md)**　无需模型权重即可核对激活、W2、双端发送和下层投影，单独测量[共享专家的等待位置](docs/two-layer-flow.md#共享专家应该等在哪里)。附[两台 910C 的独立对照与裁剪引擎结果](docs/two-layer-flow.md#裁剪引擎中的-37-处跨层流水)。
 
 | 实验范围 | 度量结果 | 如何解读 |
