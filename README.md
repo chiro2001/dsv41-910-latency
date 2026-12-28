@@ -1,12 +1,12 @@
 # DeepSeek V4.1 Flash on Ascend 910B / 910C
 
-**八卡测试入口**　请先读[任务 04](docs/quick-ep8.md)。`quick-check` 免编译、无模型。八卡筛选用 `--weights dummy`，真实权重验收可用 `--eval-prompts` 复用同一引擎。另见[单卡微基准](docs/micro-910.md)和[完整指南](docs/agent-bench8.md)。
+**八卡测试入口**　先读[当前队列](docs/agent-next.md)。A2 见[任务 04](docs/quick-ep8.md)，有 16 个逻辑设备的 A3 见[两组八路交叉验证](docs/paired-a3.md)。`quick-check` 免编译、无模型。八卡筛选用 `--weights dummy`，真实权重验收可用 `--eval-prompts` 复用同一引擎。另见[单卡微基准](docs/micro-910.md)和[完整指南](docs/agent-bench8.md)。
 
 **W4A8 低时延推理实验** · [MITNC-1.1](LICENSE) · [算子清单与 SuperKernel](docs/kernels-910.md) · [八卡验证计划](docs/tp8-plan.md) · [计时方法](docs/measurement.md)
 
 本项目研究如何降低昇腾 A2 和 A3 上 DeepSeek V4.1 Flash 的单请求解码时延。目标配置为八路 TP8、BS=1、DSpark K=5，路由专家分别验证 EP8 与纯 TP8。仓库包含 Ascend C 算子、vLLM-Ascend worker 插件、路由回放和可离线复核的测量数据。
 
-**[A3 单 DIE 最新实测](docs/a3-single-die.md)**　单请求、DSpark K=5、真实拒绝采样。模拟 EP8 的一个分片，在两台 910C 上各独立启动两次，L128 / L2048 稳态均值 **6.598 / 7.080 ms**。使用裁剪模型和 dummy 权重，不含八卡通信。可[离线复算](bench/a3_single_die.py)、[单测 W1](probes/engine8/w1_stagger/README.md)或[单测 Engram WKV](probes/engine8/engram_wkv/README.md)。
+**[A3 单 DIE 最新实测](docs/a3-single-die.md)**　单请求、DSpark K=5、真实拒绝采样。模拟 EP8 的一个分片，在两台 910C 上各独立启动两次，L128 / L2048 稳态均值 **6.573 / 6.950 ms**。使用裁剪模型和 dummy 权重，不含八卡通信。可[离线复算](bench/a3_single_die.py)、[单测 6V 注意力](probes/engine8/attention6/README.md)、[单测 W1](probes/engine8/w1_stagger/README.md)或[单测 Engram WKV](probes/engine8/engram_wkv/README.md)。
 
 **[多层 SuperKernel 调度设计与两层验证](docs/superkernel-schedule.md)**　对比 20C/40V 与 24C/48V 的资源分配，说明 W2 在何时等待共享专家，并列出两层实测、跨构建回退和 64 GiB 显存限制。
 
@@ -20,7 +20,7 @@
 
 | 实验范围 | 度量结果 | 如何解读 |
 |---|---:|---|
-| [A3 单 DIE，T6 与 T5 图优化](docs/a3-single-die.md)，128 / 2048 输入 | **6.598 / 7.080 ms** | 2,004 个稳态间隔，未开启 profiler。与下列不同配置分开看 |
+| [A3 单 DIE，T6 与 T5 图优化](docs/a3-single-die.md)，128 / 2048 输入 | **6.573 / 6.950 ms** | 2,004 个稳态间隔，未开启 profiler。与下列不同配置分开看 |
 | [A3 单 DIE，EP8 位置查表和输出合并](docs/tail-910.md)，128 / 2048 输入 | **9.897 / 10.968 ms** | 专家网格 20，无跨卡通信，dummy 权重 |
 | [A3 双 DIE，纯 TP8 位置查表和输出合并](docs/tail-910.md)，128 / 2048 输入 | **11.068 / 12.109 ms** | 专家网格 24，两路归约，dummy 权重 |
 | [A3 双 DIE，纯 TP8 分核并行](docs/core-grid.md#纯-tp8-分核并行)，128 / 2048 输入，512 输出 | **11.367 / 12.473 ms** | 自动选 24 块，串行组 12.122 / 13.204 ms。两分片、dummy 权重、原生拒绝采样 |
