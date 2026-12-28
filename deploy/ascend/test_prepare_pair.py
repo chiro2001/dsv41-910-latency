@@ -48,6 +48,24 @@ class TestPrepare(unittest.TestCase):
         with self.assertRaises(ValueError):
             pair.check_coverage(dict(details=sample('check')['details'][:-1]),'check')
 
+    def test_front_audit(self):
+        for mode in ('front','check-front','graph','check-graph'):
+            req = sample(mode)
+            for d in req['details']:
+                d['rows'].append(dict(t=6,k=5,new=0))
+                d['prepare_t6'].update(eligible=2, joined=2, slots=26, warmed=1,
+                     front=1, history=1, plans=10, audited=int(mode.startswith('check')), checked=2*int(mode.startswith('check')))
+            self.assertEqual(len(pair.check_coverage(req,mode)),8)
+            fields = ['slots','warmed','history','front']
+            if 'graph' in mode:
+                fields.append('plans')
+            for key in fields:
+                stats = req['details'][-1]['prepare_t6']
+                stats[key] -= 1
+                with self.assertRaises(ValueError):
+                    pair.check_coverage(req,mode)
+                stats[key] += 1
+
     def run_pair(self, folder, engine, generate):
         args = SimpleNamespace(prepare_t6='slots', profile='fast-qb-wo-overlap-ep', weights='dummy',
                                draft='graph', seed=77, tokens=256, temperature=1., repeat=2, lengths='128,2048')
@@ -76,8 +94,75 @@ class TestPrepare(unittest.TestCase):
             self.assertEqual(llm.mode,'off')
             self.assertFalse((Path(name)/'prepare.json').exists())
 
+    def test_host_details(self):
+        rec=sample('off')
+        for d in rec['details']:
+            d['rows'] = [dict(t=6,k=5,new=0,prepare_cpu={
+                k:(2000,1500,3,1,2,0) for k in ('inputs','tables','metadata','engram')})
+                for _ in range(10)]
+        entry = pair.host_details(rec)[3]
+        self.assertEqual(entry['rank'],3)
+        self.assertEqual(entry['stats']['inputs'],dict(wall_us=2.,cpu_us=1.5,minor=12,
+                                                       major=4,switches=[8,0]))
+        rec['details'][6]['rows'][5]['prepare_cpu'].pop('engram')
+        with self.assertRaises(ValueError):
+            pair.host_details(rec)
+
+    def test_graph_long_audit(self):
+        llm = Engine()
+        a = SimpleNamespace(prepare_t6='graph', profile='fast-qb-wo-overlap-ep',
+                            draft='graph',seed=77,tokens=256,temperature=1.,repeat=2,lengths='128,2048',
+                            weights='dummy')
+        def generate(engine, sampling, n, *args):
+            rec = sample(engine.mode)
+            if engine.mode != 'off':
+                for d in rec['details']:
+                    d['rows'].append(dict(t=6,k=5,new=0))
+                    audit = int(engine.mode == 'check-graph')
+                    d['prepare_t6'].update(eligible=2,joined=2,slots=26,plans=10,warmed=1,front=1,
+                                           history=1,audited=audit,checked=2*audit)
+            if n==2048 and engine.mode=='check-graph':
+                rec['output_sha256']='different'
+            return rec
+        with tempfile.TemporaryDirectory() as name, patch.object(pair,'measure',return_value=[[20]]*8):
+            pair.run(llm,None,None,a,Path(name),generate,lambda _,n:n,sample('off'))
+            data = json.loads((Path(name)/'prepare.json').read_text())
+            self.assertTrue(data['greedy_match'])
+            self.assertFalse(data['long_greedy_match'])
+            self.assertEqual(data['long_checked_steps'],[2]*8)
+            self.assertEqual(llm.calls[:3],['check-graph','off','check-graph'])
+
     def test_overlay(self):
         flags = host.prepare_overlay()
         self.assertEqual(flags[::2],['-v']*len(host.PREPARE_FILES))
         for mount, file in zip(flags[1::2],host.PREPARE_FILES):
             self.assertEqual(mount, str(host.ROOT/file)+':/opt/dsv41/'+file+':ro')
+
+    def test_crossover_cpu_runs_last(self):
+        class ProbeEngine(Engine):
+            def collective_rpc(self, method, args):
+                if args[0].startswith('cpu-'):
+                    self.calls.append(args[0])
+                    return [args[0]] * 8
+                return super().collective_rpc(method, args)
+        llm = ProbeEngine()
+        a = SimpleNamespace(prepare_t6='front', prepare_cpu=True, profile='fast-qb-wo-overlap-ep',
+                            draft='graph', seed=77, tokens=256, temperature=1., repeat=2, lengths='128',
+                            weights='dummy')
+        def generate(engine, *args):
+            rec = sample(engine.mode)
+            for d in rec['details']:
+                d['rows'] = [dict(t=6,k=5,new=0,prepare_cpu={
+                    k:(2000,1500,3,1,2,0) for k in ('inputs','tables','metadata','engram')})
+                    for _ in range(8)]
+                audit = engine.mode=='check-front'
+                if engine.mode != 'off':
+                    d['prepare_t6'].update(eligible=8, joined=8, slots=104, warmed=1,
+                       front=7, history=7, audited=7*int(audit), checked=8*int(audit))
+            return rec
+        with tempfile.TemporaryDirectory() as name, patch.object(pair,'measure',return_value=[[20]]*8):
+            pair.run(llm,None,None,a,Path(name),generate,lambda _,n:n,sample('off'))
+            self.assertEqual(llm.calls,['check-front','off','front','front','off',
+                             'off','cpu-on','cpu-off','front','cpu-on','cpu-off','off'])
+            data = [json.loads(x) for x in (Path(name)/'prepare-cpu.jsonl').read_text().splitlines()]
+            self.assertEqual([d['mode'] for d in data],['off','off','front','front'])

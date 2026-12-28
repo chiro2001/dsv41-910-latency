@@ -159,18 +159,82 @@ def attach(r, check=False):
 
 
 def switch(worker, mode):
-    if mode not in ('off', 'slots', 'check'):
+    if mode in ("cpu-on", "cpu-off"):
+        return host_timing(worker, mode == "cpu-on")
+    if mode not in ('off', 'slots', 'check', 'front','check-front','graph','check-graph'):
         raise ValueError('Unknown T6 preparation mode')
+    check = mode.startswith('check')
+    graph = mode in ('graph','check-graph')
+    front = graph or mode in ('front','check-front')
     r = worker.model_runner
     state = r.model_state
     session = getattr(r, '_lx_t6_session', None)
     if session is None and mode != 'off':
-        batch, native = attach(r, mode == 'check')
+        if not check:
+            raise RuntimeError('T6 preparation requires an audit before timing')
+        if graph:
+            from prepare_graph910 import Graph
+            batch = Graph(r, check)
+            native = batch.native
+            state.prepare_attn = batch.prepare
+        else:
+            batch, native = attach(r, check)
+        if front:
+            from prepare_input910 import Front
+            batch.front = Front(r, batch)
+        batch.variant = (front, graph)
         session = r._lx_t6_session = (batch, native, state.prepare_attn)
     if session is not None:
         batch, native, prepare = session
+        if mode != 'off' and batch.variant != (front, graph):
+            raise RuntimeError('T6 variant changed within one session')
         state.prepare_attn = native if mode == 'off' else prepare
-        batch.check = mode == 'check'
+        if hasattr(batch, 'front'):
+            batch.front.reset(front)
+        batch.check = check
         batch.report()
         r._lx_t6_batch = batch if mode != 'off' else None
     return mode
+
+
+def host_timing(worker, enabled):
+    """Post-run only. Never synchronize a device to measure a host call."""
+    from resource import getrusage, RUSAGE_THREAD
+    from time import perf_counter_ns, thread_time_ns
+    r = worker.model_runner
+    state = r.model_state
+    hooks = getattr(r, '_lx_prepare_cpu', ())
+    if not enabled:
+        for obj, attr, original in reversed(hooks):
+            setattr(obj, attr, original)
+        r._lx_prepare_cpu = []
+        return 'cpu-off'
+    if hooks:
+        raise RuntimeError('Nested T6 timing')
+    r._lx_prepare_cpu = []
+
+    def timed(fn, name):
+        def run(*args, **kw):
+            row = r._lx_rows[-1]
+            if (row['t'], row['k'], row['new']) != (6, 5, 0):
+                return fn(*args, **kw)
+            before = getrusage(RUSAGE_THREAD)
+            cpu = thread_time_ns()
+            start = perf_counter_ns()
+            result = fn(*args, **kw)
+            wall, elapsed = perf_counter_ns()-start, thread_time_ns()-cpu
+            after = getrusage(RUSAGE_THREAD)
+            entry = row.setdefault('prepare_cpu', {})
+            if name in entry:
+                raise RuntimeError('Repeated preparation phase '+name)
+            entry[name] = (wall, elapsed, after.ru_minflt-before.ru_minflt,
+                           after.ru_majflt-before.ru_majflt, after.ru_nvcsw-before.ru_nvcsw,
+                           after.ru_nivcsw-before.ru_nivcsw)
+            return result
+        return run
+    for obj, attr, name in ((r,'prepare_inputs','inputs'), (r,'prepare_attn','tables'),
+                            (state,'prepare_attn','metadata'), (state,'prepare_engram_inputs','engram')):
+        fn = getattr(obj, attr)
+        r._lx_prepare_cpu.append((obj, attr, fn))
+        setattr(obj, attr, timed(fn, name))
+    return 'cpu-on'

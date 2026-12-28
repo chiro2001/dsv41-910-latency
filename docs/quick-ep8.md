@@ -517,7 +517,7 @@ done
 
 这轮检验准备 T6 时，合并多次槽位计算能否缩短整步。仍走原版注意力元数据构建，保留各缓存的输入、输出、页大小和 C2 条件。当前 1214 配置每个目标步有 13 次槽位计算，候选在原流上一次发射完成。T5、预填充和捕图保持原逻辑。开关默认关闭。
 
-复用 04H 的 v0.35 openEuler 组装镜像和 placed 参数。先确认八个设备均空闲。使用完整模型目录的结构和元数据，dummy 模式不加载真实权重。运行脚本把四个 Python 文件以只读方式挂入这次容器，记录源码摘要到 plan.json。未启用开关时没有这些挂载。
+复用 04H 的 v0.35 openEuler 组装镜像和 placed 参数。先确认八个设备均空闲。使用完整模型目录的结构和元数据，dummy 模式不加载真实权重。运行脚本把准备测试所需的 Python 文件以只读方式挂入这次容器，记录源码摘要到 plan.json。未启用开关时没有这些挂载。
 
 ```bash
 set -euo pipefail
@@ -539,3 +539,47 @@ cat "$OUT/fast-qb-wo-overlap-ep/prepare.json"
 一次启动保留常规对照。随后使用 128 输入和 64 输出的贪心请求，对每个满足条件的 T6 步先存原算子输出，覆盖缓冲区，再比较合并后的每个二维和一维槽位。八个 rank 均须覆盖，计时中拒绝回退或地址表重建。之后每种长度按同种子先关再开，换种子先开再关。全程不启用 profiler。计时结束恢复原实现。
 
 读取该组的 `prepare.json` 和 `prepare.jsonl`。常规 `summary.json` 只含原配置。记录 checked_steps、greedy_match、两个长度各自的 off / slots 均值与 P95、norm4661、accept、decode_tps、same_output、same_counters 和 paired_ms_saved。正的差值表示候选更快。任一输出或计数不一致时单独标明，不能据此宣称等价。dummy 数据只筛性能。失败时保留该组 engine.log 首个异常与最后一条 PREPARE 记录。
+
+## 04P 输入准备与分段计时
+
+目标是减少两次模型图重放之间的主机工作，保留原有调度、拒绝采样、RoPE、Engram 权重位置和跨卡通信。仅对 0.35 V2、单请求单行、固定 T6K5、无预填充的完整图解码启用。每条请求第一个合格步仍由原版建立输入模板。后续步骤从设备读取拒绝采样后的实际计数。一个 Triton 核写本轮输入 ID、位置、序列长度、填充掩码、查询起点和最近三个历史 token。沿用原版 Engram 发布流程，只跳过已完成的历史读取。
+
+`--prepare-t6 front` 在 04O 槽位合并基础上加入输入融合。输入校验把原版输出留作参考，再用候选重新写，比较动态字段、固定映射、图长度上界及原版 Engram 历史。计时期间每个请求每个 rank 须满足 warmed=1、front=history=eligible−1、audited=0。候选按请求清空模板，计时结束恢复原函数。
+
+`--prepare-cpu` 在正式对照完成后额外执行两次连续的相同短输入贪心请求，再切到另一种模式重复。不重载权重，不启用 profiler。按每个 rank 的 T6 序号去掉开头和结尾各三步，查看 `prepare-cpu.jsonl`。四段依次为模型输入 inputs、块表和槽位源 tables、注意力元数据 metadata、Engram 输入发布 engram。每个 samples 项依次给出主机墙钟纳秒、线程 CPU 纳秒、轻微和重大缺页次数、主动和被动上下文切换次数。stats 给出时间均值（微秒）及其余计数总和。诊断覆盖所在线程的这些函数调用，无法涵盖其他线程和异步执行的设备任务。观察同一 rank 是否持续最慢、变慢是否伴随缺页或线程切换，不能从相关性直接推断原因。
+
+`--prepare-t6 graph` 同样使用融合输入。它捕获原版目标模型的 `model_state.prepare_attn`，从同一个流重放独立的元数据图，涵盖 13 组槽位、5 份注意力计划和 C2 元数据。上游块表收集、采样和跨卡通信保持原逻辑。捕获仅在校验阶段进行，检查张量地址、布局和输出值。校验时覆盖全部可写槽位及计划再重放，压缩器保留的 PAD 向量只读。两种长度都用 64 输出逐步比对。短输入的贪心摘要与原 canary 比较，长输入用独立的原版请求比较。异步元数据构建、上下文并行或地址变化会停止测试。
+
+### 04P 运行命令
+
+使用原 04H 的四个环境变量和一个新轮号。本轮先测 graph 一组，原版对照包含在同一进程内。
+
+```bash
+set -euo pipefail
+: "${IMG_H:?04H 已建镜像}" "${DEVICES:?原八个设备}" "${NODES:?原放置参数}"
+: "${MODEL_DIR:?1214 目录}" "${ROUND:?新轮号}"
+[[ "$ROUND" =~ ^[1-9][0-9]{0,4}$ ]]
+OUT="runs/ep8-04p-r$ROUND"
+[[ ! -e "$OUT" ]]
+docker image inspect --format '{{.Id}}' "$IMG_H"
+./bench8.sh run --soc a2 --version 0.35 --offline --image "$IMG_H" \
+  --devices "$DEVICES" --model "$MODEL_DIR" --weights dummy \
+  --profiles fast-qb-wo-overlap-ep --kernel-cores 20 --engram-nodes "$NODES" \
+  --hccl-mode inherit --sum-method native --draft graph --seed 77 \
+  --temperature 1 --memory 0.90 --context 8192 --lengths 128,2048 \
+  --tokens 256 --repeat 2 --prepare-t6 graph --prepare-cpu --output "$OUT"
+D="$OUT/fast-qb-wo-overlap-ep"
+cat "$D/prepare.json"
+python3 - "$D/prepare-cpu.jsonl" <<'PY'
+import json, sys
+for line in open(sys.argv[1]):
+    rec = json.loads(line)
+    print(rec['mode'], rec['repeat'], 'greedy', rec['greedy_match'])
+    for phase in ('inputs','tables','metadata','engram'):
+        rows = [(x['rank'], x['stats'][phase]) for x in rec['ranks']]
+        rank, slow = max(rows, key=lambda x:x[1]['wall_us'])
+        print(phase, 'wall_us', [round(s['wall_us']) for _,s in rows], 'slowest', rank, slow)
+PY
+```
+
+读 `prepare.json` 和 `prepare.jsonl` 的 off / graph 配对，检查两个长度的 checked_steps、long_checked_steps、greedy_match、long_greedy_match 以及每个种子的 same_output 和 same_counters。逐步校验失败、未完整覆盖或计时中重建图会终止。贪心摘要和随机输出差异会保留，不能当作精度通过。主机调用可与前一张图的计算重叠，不能把主机缩短的时间直接算成整步收益。最终以无插桩的配对均值与 P95 为准。

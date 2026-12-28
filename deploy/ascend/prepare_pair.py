@@ -22,9 +22,15 @@ def check_coverage(req, mode):
             continue
         n = sum((r['t'], r['k'], r['new']) == (6, 5, 0) for r in item['rows'])
         require(stats is not None and stats['eligible'] == stats['joined'] == n and n > 0
-                and stats['fallback'] == 0 and stats['slots'] > 0,
+                and stats['fallback'] == 0 and stats['slots'] == 13*n,
                 f'Incomplete prepare coverage on rank {item["rank"]}: expected {n}, got {stats}')
-        if mode == 'check':
+        if mode in ('graph', 'check-graph'):
+            require(stats['plans'] == n*5, 'Incomplete T6 plan coverage')
+        if mode in ('front', 'check-front','graph','check-graph'):
+            require(stats['front'] == stats['history'] == n-1 > 0 and stats['warmed'] == 1
+                    and stats['audited'] == (n-1 if mode.startswith('check') else 0),
+                    f'Incomplete T6 inputs, rank {item["rank"]} got {stats}')
+        if mode.startswith('check'):
             require(stats['checked'] == n, 'Audit skipped a T6 step')
         else:
             require(stats['checked'] == stats['rebuilt'] == 0,
@@ -44,7 +50,7 @@ def run(llm, sampling, tokenizer, args, folder, generate, prompt, canary):
         coverage = check_coverage(rec, mode)
         row = dict(mode=mode, prompt=n, seed=seed, tokens=count, temperature=temp,
                    sha256=rec['output_sha256'], counters=rec['counters'], coverage=coverage)
-        if mode != 'check':
+        if not mode.startswith('check'):
             spans = measure(rec, args.profile, args.draft)
             row.update(step_ms=spans[0], decode_tps=(count-1)/rec['decode_s'],
                        rank_means=[mean(x) for x in spans])
@@ -58,11 +64,20 @@ def run(llm, sampling, tokenizer, args, folder, generate, prompt, canary):
                observed_only=True, lengths={})
     try:
         with (folder/'prepare.jsonl').open('x') as f:
-            audit = request('check', 128, 64, 0., args.seed)
+            audit = request('check' if args.prepare_t6 == 'slots' else 'check-'+args.prepare_t6, 128, 64, 0., args.seed)
             out['greedy_match'] = audit['sha256']==canary['output_sha256']
             out['checked_steps'] = [x['checked'] for x in audit['coverage']]
             append(f, audit)
             print('PREPARE_CHECK', out['checked_steps'], out['greedy_match'], flush=True)
+            if args.prepare_t6 != 'slots' and '2048' in args.lengths.split(','):
+                switch('off')
+                long_ref = generate(llm, sampling, prompt(tokenizer, 2048), 64, 0., args.seed)
+                check_coverage(long_ref, 'off')
+                long_audit = request('check-'+args.prepare_t6, 2048, 64, 0., args.seed)
+                append(f, long_audit)
+                out['long_greedy_match'] = long_audit['sha256'] == long_ref['output_sha256']
+                out['long_checked_steps'] = [x['checked'] for x in long_audit['coverage']]
+                print('PREPARE_CHECK_LONG', out['long_checked_steps'], out['long_greedy_match'], flush=True)
             for n in map(int, args.lengths.split(',')):
                 modes = ('off', args.prepare_t6)
                 rows = {m: [] for m in modes}
@@ -83,6 +98,40 @@ def run(llm, sampling, tokenizer, args, folder, generate, prompt, canary):
                 result['same_counters'] = [x['counters']==y['counters'] for x,y in pairs]
                 result['paired_ms_saved'] = [mean(x['step_ms'])-mean(y['step_ms']) for x,y in pairs]
                 print('PREPARE_RESULT', n, json.dumps(result, allow_nan=False), flush=True)
+        if getattr(args, 'prepare_cpu', False):
+            with (folder/'prepare-cpu.jsonl').open('x') as file:
+                for mode in ('off', args.prepare_t6):
+                    switch(mode)
+                    try:
+                        switch('cpu-on')
+                        for i in range(2):
+                            rec = generate(llm, sampling, prompt(tokenizer, 128), 64, 0., args.seed)
+                            check_coverage(rec, mode)
+                            data = host_details(rec)
+                            append(file, dict(mode=mode, repeat=i, ranks=data,
+                                              greedy_match=rec['output_sha256']==canary['output_sha256']))
+                            print('PREPARE_CPU', mode, i, 'metadata_us',
+                                  [round(d['stats']['metadata']['wall_us'],1) for d in data], flush=True)
+                    finally:
+                        switch('cpu-off')
     finally:
         switch('off')
     (folder/'prepare.json').write_text(json.dumps(out, allow_nan=False, indent=2)+'\n')
+
+
+def host_details(rec):
+    phases = ('inputs','tables','metadata','engram')
+    result = []
+    for d in ranks(rec['details']):
+        steps = [r for r in d['rows'] if (r['t'],r['k'],r['new']) == (6,5,0)]
+        samples = [r.get('prepare_cpu',{}) for r in steps[3:-3]]
+        require(samples and all(set(x)==set(phases) for x in samples),
+                f'Incomplete T6 host stages on rank {d["rank"]}')
+        stats = {}
+        for name in phases:
+            wall, cpu, minor, major, voluntary, involuntary = zip(*(x[name] for x in samples))
+            stats[name] = dict(wall_us=mean(wall)/1e3, cpu_us=mean(cpu)/1e3,
+                               minor=sum(minor), major=sum(major),
+                               switches=[sum(voluntary),sum(involuntary)])
+        result.append(dict(rank=d['rank'], stats=stats, samples=samples))
+    return result
