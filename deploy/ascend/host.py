@@ -98,6 +98,7 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
            'probes/w4a8/wogen.py','attention/woa910.asc','deploy/ascend/Dockerfile','deploy/ascend/inside.sh','deploy/ascend/build910.py',
            'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py','deploy/ascend/diagnostics.py',
            'deploy/ascend/operators.py','deploy/ascend/rank_trace.py','deploy/ascend/route_data.py','runner/routes910.py','deploy/ascend/stages910.py','deploy/ascend/comm910.py','deploy/ascend/quick910.py','runner/ranksum910.py','runner/reduce910.py']
+    files.append('deploy/ascend/hostpath910.py')
     for directory,names in (
         ('mhc','__init__.py adapter.py mhc910.py build.sh csrc/binding.cpp csrc/mhc910.asc'),
         ('mhc/exact','__init__.py prepare.py binding.cpp build.sh experiment.asc cube.h vector.h'),
@@ -238,6 +239,7 @@ def standalone(a, base):
         ids=devices(a.devices,a.comm_world)
         if a.action=='quick-check':
             parameters+=[str(a.comm_world),a.soc]
+            if a.host_path:parameters.append('--host-path')
         elif a.comm_world!=8:
             parameters.append(str(a.comm_world))
         extra=['--network=host','--ipc=host']
@@ -304,7 +306,7 @@ def standalone(a, base):
             print('Verified',deeper)
     if a.action=='quick-check':
         from quick910 import collect
-        out=collect(dest,a.comm_world,a.soc)
+        out=collect(dest,a.comm_world,a.soc,a.host_path)
         out['revision']=revision()
         with (dest/'quick.json').open('x') as f:
             json.dump(out,f,indent=2,allow_nan=False)
@@ -400,6 +402,8 @@ def main():
     p.add_argument('--native-only',action='store_true',help='omit local extensions and test only the native engine')
     p.add_argument('--sum-method',choices=('native','gather','fp32'),default='native',
                    help='optional T5/T6 TP sum replacement in a model run')
+    p.add_argument('--host-path',action='store_true',
+                   help='quick-check only: compare pinned copies and the two T6 Engram lookups on UVA and HBM')
     p.add_argument('--comm-world',type=int,choices=WORLDS,
                    help='comm-check and quick-check: match the number of assigned devices (default 8)')
     p.add_argument('--comm-precision',action='store_true',
@@ -449,6 +453,8 @@ def main():
     if a.sum_method!='native' and (a.action not in ('plan','check','build','all','run')
             or a.draft!='graph' or a.native_only):
         p.error('--sum-method requires a graph model benchmark with extensions enabled')
+    if a.host_path and a.action!='quick-check':
+        p.error('--host-path requires quick-check')
     if a.comm_world is not None and a.action not in ('comm-check','quick-check'):
         p.error('--comm-world is only valid for comm-check or quick-check')
     a.comm_world=a.comm_world or 8

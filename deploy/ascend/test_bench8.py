@@ -55,6 +55,31 @@ class HostTests(unittest.TestCase):
             with self.assertRaises(ValueError):quick910.collect(dest,8,'a2')
             with self.assertRaises(ValueError):feedback.quick([dest])
 
+    def test_quick_host_path(self):
+        import feedback
+        import quick910
+        with TemporaryDirectory() as tmp:
+            dest=Path(tmp)/'probe'
+            args=['host.py','quick-check','--host-path','--comm-world','2','--devices','0,1',
+                  '--soc','a3','--runtime','ascend','--offline','--output',str(dest)]
+            def fake(cmd, **kw):
+                self.assertTrue(cmd[-1].endswith('inside.sh quick-check 2 a3 --host-path'))
+                self.assertNotIn('/weights',' '.join(cmd))
+                src=next(Path(x.split(':')[0]) for x in cmd if x.endswith(':/source:ro'))
+                self.assertTrue((src/'deploy/ascend/hostpath910.py').exists())
+                for i in range(2):
+                    row=dict(rank=i,soc='a3',world=2,checked=True,
+                             times={k:[float(i+1)]*quick910.REPEATS for k in quick910.HOST_CASES})
+                    (dest/f'probe-{i}.json').write_text(json.dumps(row))
+            with patch.object(sys,'argv',args),patch.object(host.subprocess,'run',side_effect=fake), \
+                 patch.object(host,'revision',return_value='a'*40),redirect_stdout(io.StringIO()):
+                host.main()
+            data=feedback.quick([dest])
+            self.assertTrue(data['host_path'])
+            self.assertEqual(data['passes'][0]['uva_pair']['p50_us'],[1.,2.])
+            with self.assertRaisesRegex(ValueError,'Rank evidence mismatch'):
+                quick910.collect(dest,2,'a3')
+
     def test_comm_async_order(self):
         from operators import main_intervals
         async_task=(10,'allreduceAicpuKernel',60)

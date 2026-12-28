@@ -43,7 +43,8 @@ export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 export HCCL_BUFFSIZE=256 HCCL_CONNECT_TIMEOUT=1200 VLLM_ENGINE_READY_TIMEOUT_S=36000
 if [[ $1 == quick-check ]]; then
     export OMP_NUM_THREADS=1
-    exec python3 -B -m torch.distributed.run --standalone --nproc-per-node="$2" deploy/ascend/quick910.py --world "$2" --soc "$3"
+    export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+    exec python3 -B -m torch.distributed.run --standalone --nproc-per-node="$2" deploy/ascend/quick910.py --world "$2" --soc "$3" "${@:4}"
 fi
 if [[ $1 == comm-check ]]; then
     exec python3 -u deploy/ascend/comm910.py --world "${2:-8}" --compare "${DSV41_COMM_COMPARE:-expansion}" --output /results/comm.json

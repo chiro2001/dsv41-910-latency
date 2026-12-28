@@ -68,7 +68,35 @@ python3 -B deploy/ascend/feedback.py --run "$ROOT_OUT/dummy" --brief --round "$R
 
 查看简报中每组的 `diagnostics.event_mean_ms`，分别比主干图前、主干图、两图之间、草稿图和草稿图后，五项之和为诊断 cycle。计时结果以正式请求为准。只有设备图偏慢时先查设备、归约和算子。图外等待大时先查主机负载和调度。所有 rank 整步均值相同仍可能是其中一个 rank 慢，其他 rank 在同步点等它。
 
-## 04C · 按结果选择下一项
+## 04C 主机路径对照
+
+若 04A 锁页拷贝异常，在卡空闲后先做本项。已有 04B 继续完成，不要打断或从头开始。用已验证的同一组逻辑设备，沿用 04A 的 `common`、`DEVICES` 和 `ROOT_OUT`，设置后续可用的整数轮号 `HOST_ROUND`。若切换了工作树，确认 `ROOT_OUT` 指向原来有 quick-1 和 quick-2 的目录。
+
+```bash
+: "${HOST_ROUND:?后续可用轮号}"
+for i in 1 2; do
+  env -u MODEL_DIR ./bench8.sh quick-check --host-path "${common[@]}" --devices "$DEVICES" \
+    --output "$ROOT_OUT/host-$i" --timeout 600
+done
+python3 -B deploy/ascend/feedback.py --quick "$ROOT_OUT/host-1" "$ROOT_OUT/host-2" --round "$HOST_ROUND"
+```
+
+不需要模型、权重或组装镜像，会有一次 Triton 编译。记录各项 P50、P95、异常逻辑 rank，单位 µs。可用同一导出命令单独处理已有的 quick-1 和 quick-2。两类结果分开保留。
+
+| 项目 | 对照含义 |
+|---|---|
+| h2d2m / submit2m | 同一次 2 MiB 锁页异步拷贝的设备事件跨度和 CPU 调用时间，二者会重叠 |
+| graph2m | 静态地址连续拷贝 8 次，图重放时间除以 8，减少 Python 提交影响 |
+| hbm_pair / uva_pair | 同一批变动索引，每步两层 Engram 读卡上表或注册主存表。均用 0.35 对应的实际查表解量化入口 |
+| uva_hot_pair | 重复同一组索引的注册主存查表，对照地址局部性 |
+
+保留 TP8 每卡 3 个头，6 个 token，24 列全局索引，宽度 256，INT8 码与每 32 个通道一份 FP32 缩放。一次重放包含 16 对查表，逐对计时取均值，图外切换索引。捕获前和重放后与 CPU 逐值对照。每卡主机表和卡上表各 216 MiB。真实两层每步每卡有效读量约 10 KiB，另有地址、对齐及事务开销。实际大表的跨页访问和内存压力可能更大。
+
+- 只有普通拷贝或提交时间偏大时，检查 CPU 调度、负载和进程亲和性。连续拷贝的毫秒数不能直接当成 Engram 耗时。
+- 仅主机查表稳定慢于卡上表，优先看主存、NUMA 和设备链路。若每对差距只有几十微秒，缩表上的查表差异无法解释几十毫秒的整步退化。若静态和变动索引差异大，后续再验证大表或真实路由。
+- 卡上表也慢时，按设备和时间段检查限频、功耗、其他负载。若 04B 同样异常，先结合设备事件确认退化发生在 T6、T5 或图外。未取得阶段数据时，只补较慢一组的 dummy 诊断。
+
+## 后续按结果选择下一项
 
 - 两组一起慢，先检查 04A 与通信。若没有解释，给较慢的组单独跑一次 dummy，使用 `--profiles 组名` 替换 `--suite first-ep`，追加 `--diagnose --rank-trace --record-routes`，新输出目录。核对 T6、T5、图间时间、通信等待、各 rank 最晚到达次数与最忙专家数。若仅候选慢，将 `--suite first-ep` 替换为 `--profiles fast-qb-wo-core-ep,fast-qb-wo-overlap-ep`，只改变共享专家的并行方式。
 - dummy 正常而真实权重慢，先比同机的 CPU、I/O、主机内存、换页、锁页、NUMA 和 Engram 路径。加载慢不能直接解释稳态慢。利用已有真实轨迹核对路由。只有真实路径可复现时，再做一次带诊断的真实候选。

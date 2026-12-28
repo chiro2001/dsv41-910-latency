@@ -1,0 +1,90 @@
+"""Isolate pinned DMA, host enqueue and the two 0.35 Engram lookups on T6."""
+from contextlib import ExitStack
+
+from weights import require
+
+PAIRS=16
+HEAD_ROWS=131072
+
+
+def measure(bench, rank):
+    import torch
+    from vllm_ascend.models.deepseek_v41.engram.npu import (
+        HostUvaBuffer, gather_dequantize_engram_int8, gather_dequantize_host_uva)
+
+    # Use a static pinned source, separate destinations and an untimed clear.
+    size=2*2**20
+    pinned=torch.empty((8,size),dtype=torch.uint8,pin_memory=True)
+    for i,src in enumerate(pinned):
+        src.fill_(rank+1+i)
+    dst=torch.empty_like(pinned,device='npu')
+    targets=list(zip(dst.unbind(),pinned.unbind()))
+    def copy_all():
+        for destination,source in targets:
+            destination.copy_(source,non_blocking=True)
+    def check_copy(n):
+        require(torch.equal(dst[:n].cpu(),pinned[:n]),'Pinned DMA mismatch')
+    d,s=targets[0]
+    bench('h2d2m',lambda:d.copy_(s,non_blocking=True),lambda:check_copy(1),capture=False,
+          reset=d.zero_,submit='submit2m')
+    bench('graph2m',copy_all,lambda:check_copy(8),calls=8,reset=dst.zero_)
+
+    # One logical TP8 shard per participating rank, even for a two-device check.
+    # The physical table is smaller, but the two INT8/FP32 launches use the
+    # same token count, ID stride, heads, width and scale groups as 1214.
+    device=dst.device
+    owner=torch.nn.Module()
+    rng=torch.Generator().manual_seed(157+rank)
+    rows=3*HEAD_ROWS
+    start=3*rank
+    first=rank*rows
+    ids_cpu=torch.randint(HEAD_ROWS,(48,PAIRS,6,2,24),generator=rng,dtype=torch.int32)
+    ids_cpu.add_(torch.arange(24,dtype=torch.int32)*HEAD_ROWS)
+    pool=ids_cpu.to(device)
+    ids=torch.empty_like(pool[0])
+    out=torch.empty((PAIRS,2,18,256),device=device,dtype=torch.bfloat16)
+    with ExitStack() as cleanup:
+        def table(width, dtype, name):
+            block=HostUvaBuffer((rows,width),dtype,device,name,owner)
+            cleanup.callback(block.close)
+            return block
+        host=[]
+        local=[]
+        for layer in range(2):
+            codes=table(256,torch.int8,f'codes{layer}')
+            scales=table(8,torch.float32,f'scales{layer}')
+            codes.tensor.random_(-32,32,generator=rng)
+            scales.tensor.random_(1,5,generator=rng).mul_(.25)
+            host.append((codes,scales))
+            local.append((codes.tensor.to(device),scales.tensor.to(device)))
+
+        def call(use_host):
+            for i in range(PAIRS):
+                for layer in range(2):
+                    spec=dict(head_start=start,local_heads=3,pad_heads=3,
+                              vocab_start=first,vocab_end=first+rows,output=out[i,layer])
+                    hashes=ids[i,:,layer,:]
+                    if use_host:
+                        gather_dequantize_host_uva(*host[layer],hashes,**spec)
+                    else:
+                        gather_dequantize_engram_int8(*local[layer],hashes,256,**spec)
+
+        def check():
+            actual=out.cpu()
+            for layer,(c,s) in enumerate(host):
+                index=(ids_cpu[cursor,:,:,layer,start:start+3]-first).long().flatten()
+                vals=c.tensor.index_select(0,index).view(-1,8,32).float()
+                scale=s.tensor.index_select(0,index).unsqueeze(-1)
+                ref=(vals*scale).bfloat16().view(PAIRS,18,256)
+                require(torch.equal(actual[:,layer],ref),'Engram lookup mismatch')
+
+        def reset():
+            nonlocal cursor
+            cursor=0 if hot else (cursor+1)%len(pool)
+            ids.copy_(pool[cursor])
+            out.zero_()
+
+        for key,via_host,hot in (('hbm_pair',False,False),('uva_pair',True,False),
+                                 ('uva_hot_pair',True,True)):
+            cursor=-1
+            bench(key,lambda:call(via_host),check,calls=PAIRS,reset=reset)

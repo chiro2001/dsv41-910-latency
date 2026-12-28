@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 from statistics import mean, median
+from time import perf_counter_ns
 
 from board import classify
 from weights import require
@@ -13,15 +14,19 @@ from weights import require
 # Latencies are per call, except for the entire 81 T6 + 7 T5 reduction sequence.
 REPEATS = 32
 CASES = ('copy128m', 'h2d2m', 'wo_b', 'w1_6', 'w2_6', 'reduce88')
+HOST_CASES = ('h2d2m', 'submit2m', 'graph2m', 'hbm_pair', 'uva_pair', 'uva_hot_pair')
 
 
-def summary(rows, world, soc):
+def summary(rows, world, soc, host_path=False):
     require(world in (2,4,8) and len(rows)==world and soc in ('a2','a3'), 'Incomplete group')
     out=dict(soc=soc,world=world,replays=REPEATS,unit='us',cases={})
+    keys=HOST_CASES if host_path else CASES
+    if host_path:
+        out['host_path']=True
     for i,row in enumerate(rows):
         require(row['soc']==soc and row['rank']==i and row['world']==world and
-                row['checked'] is True and set(row['times'])==set(CASES), 'Rank evidence mismatch')
-    for key in CASES:
+                row['checked'] is True and set(row['times'])==set(keys), 'Rank evidence mismatch')
+    for key in keys:
         times=[r['times'][key] for r in rows]
         require(all(len(t)==REPEATS and all(type(v) in (float,int) and math.isfinite(v)
                     and v>0 for v in t) for t in times), 'Invalid event samples')
@@ -32,12 +37,12 @@ def summary(rows, world, soc):
     return out
 
 
-def collect(path, world, soc):
+def collect(path, world, soc, host_path=False):
     ranks=[json.loads((path/f'probe-{i}.json').read_text()) for i in range(world)]
-    return summary(ranks,world,soc)
+    return summary(ranks,world,soc,host_path)
 
 
-def worker(path, world, soc):
+def worker(path, world, soc, host_path=False):
     import torch
     import torch_npu
     import torch.distributed as dist
@@ -54,7 +59,7 @@ def worker(path, world, soc):
         require(dist.get_rank()==r and dist.get_world_size()==world, 'Unexpected rank')
         torch.npu.set_stream(stream)
 
-        def bench(key, fn, check, calls=1, reset=None, capture=True):
+        def bench(key, fn, check, calls=1, reset=None, capture=True, submit=None):
             for _ in range(3):
                 if reset:reset()
                 fn()
@@ -70,16 +75,20 @@ def worker(path, world, soc):
             dist.barrier()
             stream.synchronize()
             events=[]
+            host_times=[]
             for j in range(REPEATS+4):
                 a,b=(torch.npu.Event(enable_timing=True) for _ in range(2))
                 if reset:reset()
                 a.record()
+                if submit:start=perf_counter_ns()
                 fn()
+                if submit:host_times.append((perf_counter_ns()-start)/1000)
                 b.record()
                 if j>=4:events.append((a,b))
             stream.synchronize()
             check()
             data[key]=[round(a.elapsed_time(b)*1000/calls,5) for a,b in events]
+            if submit:data[submit]=host_times[4:]
 
         def copies():
             src=torch.full((128*2**20,),r+1,dtype=torch.uint8,device='npu')
@@ -139,11 +148,15 @@ def worker(path, world, soc):
                 require((buf.cpu()==world*(world+1)//2).all().item(),'Incorrect TP8 reduction')
             bench('reduce88',run,check,reset=lambda:buf.fill_(r+1))
 
-        copies()
-        projection()
-        grouped('w1_6',5120,4608)
-        grouped('w2_6',2304,5120)
-        reductions()
+        if host_path:
+            from hostpath910 import measure
+            measure(bench,r)
+        else:
+            copies()
+            projection()
+            grouped('w1_6',5120,4608)
+            grouped('w2_6',2304,5120)
+            reductions()
         row=dict(soc=soc,rank=r,world=world,checked=True,times=data)
         with (path/f'probe-{r}.json').open('x') as out:
             json.dump(row,out,allow_nan=False)
@@ -156,5 +169,6 @@ if __name__=='__main__':
     p.add_argument('--soc',choices=['a2','a3'],required=True)
     p.add_argument('--world',choices=[2,4,8],type=int,required=True)
     p.add_argument('--dir',type=Path,default=Path('/results'))
+    p.add_argument('--host-path',action='store_true')
     a=p.parse_args()
-    worker(a.dir,a.world,a.soc)
+    worker(a.dir,a.world,a.soc,a.host_path)
