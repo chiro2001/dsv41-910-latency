@@ -17,6 +17,18 @@ class ArchiveTest(unittest.TestCase):
             steps, mean, _, tail, tps, _ = got['guard', 'pool', length]
             self.assertEqual((steps, round(mean, 4), round(tail, 4), round(tps, 1)), (count, avg, p95, norm))
 
+    def test_w1_pairs(self):
+        got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
+        for length, count, control, stagger, tail, norm in [
+                (128, 1012, 6.6424, 6.5978, 7.7570, 706.5),
+                (2048, 992, 7.1123, 7.0802, 8.1858, 658.3)]:
+            a = got['w1_control', 'pool', length]
+            b = got['w1_stagger', 'pool', length]
+            self.assertEqual((a[0], b[0]), (count, count))
+            self.assertEqual((round(a[1], 4), round(b[1], 4)), (control, stagger))
+            self.assertEqual((round(b[3], 4), round(b[4], 1)), (tail, norm))
+            self.assertEqual(a[-1], b[-1])
+
     def test_missing_and_duplicate(self):
         for rows in (self.rows[1:], self.rows + self.rows[:1]):
             with self.assertRaises(ValueError):

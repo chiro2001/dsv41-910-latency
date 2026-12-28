@@ -14,6 +14,8 @@ RUNS = {
     'previous': {'A': 1},
     's5': {'A': 2, 'B': 1},
     'guard': {'A': 2, 'B': 2},
+    'w1_control': {'A': 2, 'B': 2},
+    'w1_stagger': {'A': 2, 'B': 2},
     'paired_attention': {'A': 1},
     'wkv3': {'A': 1},
     'wkv4': {'A': 1, 'B': 1},
