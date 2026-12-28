@@ -6,6 +6,7 @@ python3 -c 'import sys,numpy; assert __debug__, "enable Python assertions"'
 python3 bench/verify_suite.py matched0/matched1 p1bank0/p1bank3 tpbase1/tpar2 tppace1/finalA finalA/finalB
 python3 bench/a3_single_die.py
 python3 bench/test_a3_single_die.py
+python3 bench/test_a3_route_load.py
 python3 probes/engine8/verify.py
 python3 probes/engine8/verify_t6probe.py
 python3 probes/engine8/verify_reuse.py
