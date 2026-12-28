@@ -452,3 +452,17 @@ python3 -B deploy/ascend/rank_edges.py --run "${LAYOUT_RUN:?02F 已有运行目�
 - `cycle` 等于 04K 整步的 gap 加 reduce，按独立诊断窗口算。两个 `saved_gap` 之和等于 04K 的 other 行 gap，不含两次 embedding 归约本身。80 从主干最后一次 FFN 归约结束到草稿 embedding 归约开始，87 从草稿最后一次 FFN 归约结束到下次主干 embedding 归约开始。两段都可能跨越图内和图外。
 - `full` 与 04K 同一批区间。各 rank 各段均值需要和保存的结果对上。另列 `interior`，只保留落在去掉首尾各三个 prepare 间隔后完整覆盖的窗口。每路次数列为 count_per_rank，window 为均值，p50 和 peak 在所有 rank 与所有入选窗口上计算。两段的 interior 可能有不同样本数。
 - 单位为 ms。uncovered 是 CSV 全部流的任务并集未覆盖的时间。gather 仅统计标明 hcom_allGather 的区间，aiv 单列 AivKernel，uva 仅指 Engram 主存查表，mm 为算子名称包含 matmul 的任务，sample 为采样与拒绝相关任务。各列按截断后的并集计算，可能重叠，也未穷举所有算子。不要将这些列相加或将 uncovered 全部归因为主机空闲。缺 CSV 的配置注明 unavailable 即可。
+
+## 04M 分次收集
+
+只读 04L 使用的 02F 历史数据。若缺 CSV 或次序校验失败，记下配置、长度和原因即可，无需补采。若只有少量篇幅，优先保留 EP 短输入的 full 和 interior 全部行。保留数字即可，不需要路径或轨迹。
+
+```bash
+python3 -B deploy/ascend/gather_steps.py --run "${LAYOUT_RUN:?02F 已有运行目录}"
+```
+
+按本地时间顺序拆解从草稿最后一次 FFN 归约结束到下次主干 embedding 归约开始的区间。单位毫秒。先核对每个 rank 的总时长与 04K 记录一致，再对齐调用序号和之前可见的查表次数。不同设备的时间戳不直接相减。
+
+- `uva` 代表该调用前已经出现的 Engram 主存查表次数。先看首次查表之前的调用，再比较两次查表之后的调用。AivKernel 单列，其名称无法证明通信类型。
+- `gap` 为从前一调用结束到本次开始的平均时间，第一行从区间起点算起。hole 为这段中所有流均未覆盖的部分。call 为此次调用平均持续时间，p50 和 peak 是所有入选样本的中位数和峰值。end 是最后一段。各行 gap 与 call 的总和应与 04L 同口径的 window 一致。
+- `min_call` 先按步取各 rank 的最短调用时长，再求均值。slow_gap、slow_hole 和 slow_call 每步都取本次调用前本地间隔最长的那个 rank，再分别求均值。若 slow_gap 大、slow_call 小，优先排查其调用前的额外工作和等待。若所有 rank 的调用都长，复查相同消息尺寸和调用顺序的通信。上一调用结束时刻也会影响结果。仅凭这些数字不能证明数据传输或 NUMA 是原因。
