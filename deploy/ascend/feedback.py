@@ -193,7 +193,8 @@ def brief(packet):
             dst['diagnostics']=fields(diag,('unstable_lengths','first_unstable_token'))
             dst['diagnostics']['event_mean_ms']={
                 n:{key:mean(r[key] for r in row['ranks']) for key in
-                   ('cycle_ms','target_graph_ms','draft_graph_ms','draft_propose_ms') if key in row['ranks'][0]}
+                   ('cycle_ms','before_target_ms','target_graph_ms','between_ms',
+                    'draft_graph_ms','draft_propose_ms','after_draft_ms') if key in row['ranks'][0]}
                 for n,row in diag['event_times'].items()}
         dst['metrics']={}
         for n,row in src['metrics'].items():

@@ -55,15 +55,18 @@ layout=(--suite first-ep --kernel-cores "$GRID" --draft graph --sum-method nativ
         --hccl-mode inherit --context 8192 --memory 0.90 --lengths 128,2048
         --seed 77 --temperature 1.0)
 args=("${common[@]}" --devices "$DEVICES" --model "$MODEL_DIR" --image "$IMG" "${layout[@]}")
-./bench8.sh plan "${args[@]}" --weights dummy --tokens 256 --repeat 2
+screen=(--weights dummy --tokens 256 --repeat 2 --diagnose)
+./bench8.sh plan "${args[@]}" "${screen[@]}"
 if ! docker image inspect "$IMG" >/dev/null 2>&1; then
   ./bench8.sh build "${args[@]}" --build-jobs 8
 fi
-./bench8.sh run "${args[@]}" --weights dummy --tokens 256 --repeat 2 --output "$ROOT_OUT/dummy"
+./bench8.sh run "${args[@]}" "${screen[@]}" --output "$ROOT_OUT/dummy"
 python3 -B deploy/ascend/feedback.py --run "$ROOT_OUT/dummy" --brief --round "$ROUND"
 ```
 
-候选 `fast-qb-wo-overlap-ep` 先跑，原生 `native-ep` 后跑。若时间紧，先在首组完成后单独导出 `--profiles fast-qb-wo-overlap-ep`。保留加载秒数、mean、P50、P95、4661/mean_ms、接受长度、网格、回退、显存。若比较因 canary 失败，保留失败状态，独立执行导出并标记为观测值。其他错误先看对应的 engine.log。dummy 的路由、接受长度、缓存命中和实际 tok/s 与真实模型有差异。禁止用 dummy 报精度、推算真实吞吐或当作真实路由样本。
+候选 `fast-qb-wo-overlap-ep` 先跑，原生 `native-ep` 后跑。每组一次初始化，先计时，后用独立的短请求和设备事件做阶段诊断，无需 profiler。若已开始旧版 04B，直接完成并复用。若时间紧，先在首组完成后单独导出 `--profiles fast-qb-wo-overlap-ep`。保留 mean、P50、P95、4661/mean_ms、接受长度、网格、回退、显存。`loaded_s` 是整个 LLM 构造过程，包含权重准备、编译和图捕获。日志里单独的权重加载秒数应另记。若比较因 canary 失败，保留失败状态，独立执行导出并标记为观测值。其他错误先看对应的 engine.log。dummy 的路由、接受长度、缓存命中和实际 tok/s 与真实模型有差异。禁止用 dummy 报精度、推算真实吞吐或当作真实路由样本。
+
+查看简报中每组的 `diagnostics.event_mean_ms`，分别比主干图前、主干图、两图之间、草稿图和草稿图后，五项之和为诊断 cycle。计时结果以正式请求为准。只有设备图偏慢时先查设备、归约和算子。图外等待大时先查主机负载和调度。所有 rank 整步均值相同仍可能是其中一个 rank 慢，其他 rank 在同步点等它。
 
 ## 04C · 按结果选择下一项
 

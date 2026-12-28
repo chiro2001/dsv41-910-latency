@@ -379,6 +379,31 @@ class HostTests(unittest.TestCase):
         self.assertNotIn('runner/bank910.py', names)
         self.assertFalse(any('runs/' in name or 'results/' in name for name in names))
 
+    def test_image_compile_cache_inputs(self):
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            names=set(host.context(root,nz8=True,stream_ep=True,share8=True,boundary=True,
+                                   paged=True,dual=True,reuse=True,core=True))
+            recipe=(root/'deploy/ascend/Dockerfile').read_text()
+            before,after=recipe.split('RUN bash deploy/ascend/inside.sh build ')
+            self.assertNotIn('REVISION',before)
+            self.assertIn('ARG REVISION',after)
+            def copied(section):
+                src=set()
+                for line in section.splitlines():
+                    if not line.startswith('COPY '):continue
+                    for path in line.split()[1:-1]:
+                        self.assertTrue((root/path).exists(),path)
+                        if path.endswith('/'):
+                            src.update(f for f in names if f.startswith(path))
+                        else:
+                            src.add(path)
+                return src
+            compiler=copied(before)
+            self.assertEqual(compiler|copied(after),names)
+            self.assertEqual(compiler,{f for f in names if not f.startswith(('runner/','deploy/'))}
+                             -{'LICENSE'}|{'deploy/ascend/build910.py','deploy/ascend/inside.sh'})
+
     def test_header(self):
         with TemporaryDirectory() as tmp:
             file = Path(tmp) / 'file.safetensors'
@@ -726,6 +751,24 @@ class FlowTests(unittest.TestCase):
         plan.write_text(json.dumps(body))
         with self.assertRaisesRegex(ValueError,'weights differ'):
             report.report(self.root)
+
+    def test_dummy_diagnostics_in_one_engine(self):
+        import feedback
+        self.dummy_metadata()
+        self.launch('--weights','dummy','--suite','first-ep','--kernel-cores','20',
+                    '--tokens','256','--repeat','2','--diagnose')
+        plan=self.root/'plan.json'
+        body=json.loads(plan.read_text())
+        body['image_revision']='c'*40
+        plan.write_text(json.dumps(body))
+        packet=feedback.brief(feedback.benchmark(self.root))
+        self.assertTrue(packet['performance_only'])
+        for item in packet['profiles'].values():
+            for phase in item['diagnostics']['event_mean_ms'].values():
+                self.assertEqual(set(phase),{'cycle_ms','before_target_ms','target_graph_ms',
+                                              'between_ms','draft_graph_ms','after_draft_ms'})
+                self.assertAlmostEqual(phase['cycle_ms'],sum(v for k,v in phase.items() if k!='cycle_ms'))
+        self.assertNotIn('step_reduction_pct',str(packet))
 
     def test_dummy_metadata_validation(self):
         self.dummy_metadata()

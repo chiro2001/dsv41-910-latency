@@ -16,6 +16,8 @@
 
 ## 并行编译
 
+首次构建会准备编译层。保留本地 Docker 缓存，沿用同一基础镜像、组件组合和 `--build-jobs`，只改 Git 版本号、`runner/` 或评测脚本时可以复用该层。编译入口 `inside.sh`、`build910.py`、算子源码或编译参数更改时仍需重编。用构建日志中编译步骤的 `CACHED` 或 `Using cache` 确认命中。单独运行的 `micro` 不使用这个编译层。
+
 `./bench8.sh micro`、`build` 与 `all` 支持 `--build-jobs 1` 到 `--build-jobs 16`，默认上限为 6。CPU、内存充足时，完整构建可用 `--build-jobs 8`。微基准编译 TP8 时最多可同时跑六项，EP8 最多三项。此参数限制同时执行的构建任务，编译器内部可能使用多个线程。NPU 测量按原顺序进行。
 
 `BUILD_SUMMARY` 中 `elapsed_s` 是编译墙钟时间，各项 `task_s` 包含重叠，不要相加当作总耗时。若失败，查第一条 `BUILD_FAILED` 的任务名和原编译错误。资源受限时可设为 1 或 2。构建过程保留 bisheng 整库设备链接，不需要手动给 bisheng 传 `-j`。
