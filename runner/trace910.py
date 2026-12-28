@@ -3,7 +3,8 @@ import collections
 import json
 import math
 import statistics
-from time import perf_counter_ns
+from threading import get_ident
+from time import perf_counter_ns, thread_time_ns
 
 
 def inspect_weights(model):
@@ -38,6 +39,7 @@ def install(worker, diagnostics=True):
     r._lx_diag = diagnostics
     r._lx_checks = {}
     r._lx_events = []
+    r._lx_cpu = []
     meta = dict(runner=type(r).__name__, target=inspect_weights(r.model), draft=inspect_weights(getattr(s,'model',None)),
                 speculator=type(s).__name__, sampler=type(getattr(r,'rejection_sampler',None)).__name__,
                 memory=int(torch.npu.memory_allocated()),rank=int(getattr(worker,'rank',0)))
@@ -64,6 +66,15 @@ def install(worker, diagnostics=True):
         e = torch.npu.Event(enable_timing=True)
         e.record()
         r._lx_events.append((len(r._lx_rows)-1,tag,e,perf_counter_ns()))
+        if r._lx_diag == 'events':
+            r._lx_cpu.append((get_ident(), thread_time_ns()))
+            if tag == 'target_graph_in':
+                state = getattr(r, 'model_state', None)
+                pending = getattr(state, 'has_pending_engram', None)
+                if isinstance(pending, bool):
+                    row = r._lx_rows[-1]
+                    row['engram_pending'] = pending
+                    row['engram_graph_inputs'] = getattr(state, '_engram_graph_inputs', None) is not None
     def check(tag,x):
         if r._lx_diag is True and isinstance(x,torch.Tensor) and tag not in r._lx_checks and len(r._lx_rows)>3:
             r._lx_checks[tag] = x.detach().clone()
@@ -142,6 +153,10 @@ def fetch(worker, next_diag=False):
                       mean=float(nz.mean()) if nz.numel() else None,
                       sample=t.flatten()[:6].tolist())
     out = dict(rows=r._lx_rows,events=events,checks=checks,peak=int(torch.npu.max_memory_allocated()))
+    cpu = getattr(r, '_lx_cpu', ())
+    if cpu and len(cpu) == len(events) and len({tid for tid,_ in cpu}) == 1:
+        # A worker changing threads invalidates thread CPU deltas.
+        out['event_cpu_ns'] = [t - cpu[0][1] for _,t in cpu]
     import sys
     import os
     if os.environ.get('DSV41_REAL_BENCH'):
@@ -194,6 +209,7 @@ def fetch(worker, next_diag=False):
         out['routing']=sys.modules['routeprobe'].report(r)
     r._lx_rows=[]
     r._lx_events=[]
+    r._lx_cpu=[]
     r._lx_checks={}
     return out
 

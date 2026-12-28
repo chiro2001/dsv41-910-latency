@@ -68,6 +68,14 @@ python3 -B deploy/ascend/feedback.py --run "$ROOT_OUT/dummy" --brief --round "$R
 
 查看简报中每组的 `diagnostics.event_mean_ms`，分别比主干图前、主干图、两图之间、草稿图和草稿图后，五项之和为诊断 cycle。计时结果以正式请求为准。只有设备图偏慢时先查设备、归约和算子。图外等待大时先查主机负载和调度。所有 rank 整步均值相同仍可能是其中一个 rank 慢，其他 rank 在同步点等它。
 
+### 主机与设备分别计时
+
+沿用已有 04B，勿为补字段重跑。下次自然重建后，`--diagnose` 在独立的 96 token 请求里记录以下数据。旧文件保留原有设备分段。正式计时请求不采工作线程时钟。
+
+- `diagnostics.worker.<长度>.wall_ms` 和 `thread_ms` 给出 worker 主调线程的墙钟时间和线程实际消耗的 CPU 时间。五段依次为进入执行至 T6 调用、T6 调用、两次调用之间、T5 调用、T5 返回至下次执行。各自给出全 rank 的均值和最慢 rank 的周期均值。主机与设备可并行，不能相加。线程切换会使 CPU 差分失效，此时仅保留可用 rank 的数量和墙钟数据。
+- `execute_skew_ms`、`target_skew_ms`、`draft_skew_ms` 统计同一台主机每步八个 worker 到达相应入口的最晚与最早之差。只比较同一步的主机时间。若差距大，先查落后 rank 的调度、抢占、CPU 亲和性及 NUMA。CPU 时间包含忙等，墙钟与 CPU 时间之差也可能包含等待设备，两者均不能单独判定 CPU 瓶颈。
+- `engram_pending_fraction` 统计进入 T6 管理器时仍需准备 Engram 的比例。`engram_graph_inputs_fraction` 统计已有内置图输入缓冲的比例。二者均为 0 时可能已经在外部流提前查表。T6 管理器调用还可能包含图重放前的准备，不能将其全部算作图内计算。
+
 ## 复算已有记录
 
 如果实际吞吐明显低于接受长度除以稳态 step，优先复算原始请求。设置 `EXISTING_RUN` 为已有 03A 双组结果目录（含 plan.json），`EXISTING_ROUND` 使用该轮原编号。相同方法适用于已完成的 04B。只运行 CPU 端导出，保留原始计时，不启动模型或 Docker。若当前只有首组完成，可加 `--profiles fast-qb-wo-overlap-ep`。
@@ -97,6 +105,8 @@ python3 -B deploy/ascend/feedback.py --quick "$ROOT_OUT/host-1" "$ROOT_OUT/host-
 ```
 
 不需要模型、权重或组装镜像，会有一次 Triton 编译。记录各项 P50、P95、异常逻辑 rank，单位 µs。可用同一导出命令单独处理已有的 quick-1 和 quick-2。两类结果分开保留。
+
+同时从已有引擎日志核对 Engram 存储类型、每 rank 的行数和容量、是否有注册失败或回退。可在原容器内只读核对 memlock 软硬限制和对应设备的 `/proc/svm/devN/feature/host_mem_pool`（能确认物理编号时）。只记录数值和逻辑 rank。缺文件标未知。不要修改驱动设置或重新申请整表。旧版曾让每个 rank 注册整个共享映射，当前 0.35 使用 TP8 分片。锁页拷贝成功、映射小表成功、全量注册成功和稳态查询速度是四个独立问题。
 
 | 项目 | 对照含义 |
 |---|---|

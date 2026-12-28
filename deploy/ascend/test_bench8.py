@@ -681,10 +681,16 @@ class FakeLLM:
             draft = 'draft_graph' if graph else 'draft'
             for item in details:
                 item['events'] = []
+                item['event_cpu_ns'] = []
+                for row in item['rows']:
+                    row.update(engram_pending=True,engram_graph_inputs=False)
                 for i in range(self.count + 1):
                     for key, offset in [('execute',0), ('target_graph_in',1), ('target_graph_out',7),
                                         (draft+'_in',8), (draft+'_out',9)]:
-                        item['events'].append([i, key, i*10+offset, 999999999])
+                        ms = i*10+offset
+                        wall = 999999999 + item['rank']*100000 + ms*1000000
+                        item['events'].append([i, key, ms, wall])
+                        item['event_cpu_ns'].append(ms*100000)
         self.diagnose = args == ('events',)
         return details
 
@@ -861,6 +867,15 @@ class FlowTests(unittest.TestCase):
                 self.assertEqual(set(phase),{'cycle_ms','before_target_ms','target_graph_ms',
                                               'between_ms','draft_graph_ms','after_draft_ms'})
                 self.assertAlmostEqual(phase['cycle_ms'],sum(v for k,v in phase.items() if k!='cycle_ms'))
+            for worker in item['diagnostics']['worker'].values():
+                self.assertEqual(worker['thread_ms']['cycle'],1.)
+                self.assertEqual(worker['wall_ms']['cycle'],10.)
+                self.assertEqual(worker['thread_ms']['target_call'],.6)
+                self.assertEqual(worker['target_skew_ms'],dict(mean=.7,p95=.7))
+                self.assertEqual(worker['engram_pending_fraction'],1.)
+                self.assertEqual(worker['engram_graph_inputs_fraction'],0.)
+        self.assertNotIn('event_wall_ns',str(packet))
+        self.assertNotIn('event_cpu_ns',str(packet))
         self.assertNotIn('step_reduction_pct',str(packet))
 
     def test_dummy_metadata_validation(self):
@@ -1068,6 +1083,25 @@ class FlowTests(unittest.TestCase):
             bad=raw.copy()
             bad[idx]=value
             self.assertEqual(main_intervals([(430,raw),(430,bad)]),[(430,raw),(430,bad)])
+
+    def test_optional_worker_clocks(self):
+        from diagnostics import stages
+        self.launch('--profiles','native-ep','--diagnose')
+        path = self.root/'native-ep/diagnostics.json'
+        items = json.loads(path.read_text())['timed'][0]['details']
+        del items[0]['event_cpu_ns']
+        summary = stages(items,'graph')['worker']
+        self.assertEqual(summary['thread_ranks'],7)
+        self.assertNotIn('thread_ms',summary)
+        self.assertEqual(summary['draft_skew_ms']['mean'],.7)
+        ticks = items[0]['event_wall_ns']
+        ticks[-1] = 0
+        with self.assertRaisesRegex(ValueError,'Invalid event_wall_ns'):
+            stages(items,'graph')
+        for item in items:
+            item.pop('event_wall_ns')
+            item.pop('event_cpu_ns',None)
+        self.assertNotIn('worker',stages(items,'graph'))
 
     def test_diagnose(self):
         self.launch('--profiles','native-ep,fast-qb-ep','--diagnose')

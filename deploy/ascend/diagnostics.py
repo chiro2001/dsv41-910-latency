@@ -22,7 +22,7 @@ def first_difference(left, right):
     return next((i for i,(x,y) in enumerate(zip(a,b),1) if x!=y),None)
 
 
-def _spans(item, draft):
+def _boundaries(item, draft):
     rows = item['rows']
     events = defaultdict(dict)
     tag = 'draft_graph' if draft == 'graph' else 'draft'
@@ -37,25 +37,79 @@ def _spans(item, draft):
     # graph calls. Only the interval starts and their next execute matter.
     starts = set(idx)
     stops = {i+1 for i in idx}
-    for i, name, ms in item['events']:
+    for pos, (i, name, ms) in enumerate(item['events']):
         if name not in wanted:
             continue
         if i not in starts and not (name == 'execute' and i in stops):
             continue
         require(0 <= i < len(rows) and name not in events[i] and math.isfinite(ms),
                 f'Invalid or repeated {name} event on rank {item["rank"]}')
-        events[i][name] = ms
+        events[i][name] = pos
 
-    intervals = []
+    windows = []
     for i in idx:
         require(all(key in events[i] for key in wanted) and 'execute' in events[i+1],
                 f'Incomplete diagnostic events on rank {item["rank"]} step {i}')
-        boundaries = [events[i][key] for key in wanted] + [events[i+1]['execute']]
+        windows.append([events[i][key] for key in wanted] + [events[i+1]['execute']])
+    return windows
+
+
+def _spans(item, draft):
+    intervals = []
+    for window in _boundaries(item, draft):
+        i = item['events'][window[0]][0]
+        boundaries = [item['events'][pos][2] for pos in window]
         parts = [b-a for a,b in zip(boundaries, boundaries[1:])]
         require(min(parts) >= 0 and parts[1] > 0 and parts[3] > 0,
                 f'Unordered diagnostic events on rank {item["rank"]} step {i}')
         intervals.append(parts)
     return intervals
+
+
+def worker_clocks(details, draft):
+    """Submission and calling-thread clocks on one host, separate from NPU time."""
+    if not any('event_wall_ns' in item for item in details):
+        return {}  # Older captures kept only device timestamps.
+    phases = ('before', 'target_call', 'between', 'draft_call', 'after')
+    rows, wall, cpu = [], [], []
+    for item in sorted(details, key=lambda d:d['rank']):
+        windows = _boundaries(item, draft)
+        rows.extend(item['rows'][item['events'][w[0]][0]] for w in windows)
+        for key, samples in (('event_wall_ns',wall), ('event_cpu_ns',cpu)):
+            if key == 'event_cpu_ns' and key not in item:
+                continue  # No comparable thread clock across a thread switch.
+            ticks = item.get(key, [])
+            require(len(ticks) == len(item['events']) and
+                    all(type(t) is int and t >= 0 for t in ticks) and
+                    all(a <= b for a,b in zip(ticks,ticks[1:])),
+                    f'Invalid {key} on rank {item["rank"]}')
+            samples.append([[ticks[p] for p in w] for w in windows])
+    require(len({len(w) for w in wall}) == 1, 'Unaligned worker intervals')
+
+    def profile(samples):
+        spans = [[b-a for a,b in zip(w,w[1:])] for rank in samples for w in rank]
+        values = dict(zip(phases, (round(mean(v)/1e6,5) for v in zip(*spans))))
+        values['cycle'] = round(mean(map(sum,spans))/1e6,5)
+        values['max_rank_cycle'] = round(max(mean(w[-1]-w[0] for w in rank)
+                                               for rank in samples)/1e6,5)
+        return values
+
+    result = dict(wall_ms=profile(wall), thread_ranks=len(cpu))
+    if len(cpu) == len(wall):
+        result['thread_ms'] = profile(cpu)
+    if len(wall) > 1:
+        # Compare the same host marker on the same step, never NPU clock origins.
+        for j,name in ((0,'execute'), (1,'target'), (3,'draft')):
+            skew = []
+            for step in zip(*wall):
+                arrivals = [rank[j] for rank in step]
+                skew.append(max(arrivals)-min(arrivals))
+            result[name+'_skew_ms'] = dict(mean=round(mean(skew)/1e6,5),
+                p95=round(sorted(skew)[math.ceil(.95*len(skew))-1]/1e6,5))
+    for key in ('engram_pending','engram_graph_inputs'):
+        if all(type(r.get(key)) is bool for r in rows):
+            result[key+'_fraction'] = round(mean(int(r[key]) for r in rows),5)
+    return result
 
 
 def stages(details, draft):
@@ -72,7 +126,11 @@ def stages(details, draft):
         values = dict(zip(names, map(mean,zip(*spans))))
         means.append(dict(rank=item['rank'], cycle_ms=sum(values.values()), **values))
     require([m['rank'] for m in means] == list(range(8)), 'Missing ranks in diagnostic events')
-    return dict(samples=count, ranks=means)
+    result = dict(samples=count, ranks=means)
+    clocks = worker_clocks(details, draft)
+    if clocks:
+        result['worker'] = clocks
+    return result
 
 
 def assess(data, warm, plan, prompts, check_trace):

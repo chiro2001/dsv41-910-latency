@@ -148,9 +148,12 @@ def generate(llm, sampling, ids, n, temperature, seed):
     require(metrics is not None and metrics.last_token_ts > metrics.first_token_ts,
             'vLLM did not return decode timestamps. Verify disable_log_stats=False.')
     details = llm.collective_rpc('lx_fetch')
+    # Workers share one Linux monotonic clock. Keep cross-rank offsets without
+    # saving any absolute host clock or changing the device event triplets.
+    origin_ns = min((d['events'][0][3] for d in details if d.get('events')), default=0)
     for data in details:
-        # Keep only relative device times. Host stamps are not required in a saved trace.
         if data.get('events'):
+            data['event_wall_ns'] = [v[3] - origin_ns for v in data['events']]
             data['events'] = [v[:3] for v in data['events']]
         require(data['rows'], 'Missing execute_model trace')
         origin = data['rows'][0]['ns']

@@ -201,6 +201,9 @@ def brief(packet):
                    ('cycle_ms','before_target_ms','target_graph_ms','between_ms',
                     'draft_graph_ms','draft_propose_ms','after_draft_ms') if key in row['ranks'][0]}
                 for n,row in diag['event_times'].items()}
+            workers={n:row['worker'] for n,row in diag['event_times'].items() if 'worker' in row}
+            if workers:
+                dst['diagnostics']['worker']=workers
         dst['metrics']={}
         for n,row in src['metrics'].items():
             item=dst['metrics'][n]=fields(row,(
