@@ -58,8 +58,8 @@ def measure(bench, rank):
             host.append((codes,scales))
             local.append((codes.tensor.to(device),scales.tensor.to(device)))
 
-        def call(use_host):
-            for i in range(PAIRS):
+        def call(use_host, count=PAIRS):
+            for i in range(count):
                 for layer in range(2):
                     spec=dict(head_start=start,local_heads=3,pad_heads=3,
                               vocab_start=first,vocab_end=first+rows,output=out[i,layer])
@@ -69,13 +69,13 @@ def measure(bench, rank):
                     else:
                         gather_dequantize_engram_int8(*local[layer],hashes,256,**spec)
 
-        def check():
-            actual=out.cpu()
+        def check(count=PAIRS):
+            actual=out[:count].cpu()
             for layer,(c,s) in enumerate(host):
-                index=(ids_cpu[cursor,:,:,layer,start:start+3]-first).long().flatten()
+                index=(ids_cpu[cursor,:count,:,layer,start:start+3]-first).long().flatten()
                 vals=c.tensor.index_select(0,index).view(-1,8,32).float()
                 scale=s.tensor.index_select(0,index).unsqueeze(-1)
-                ref=(vals*scale).bfloat16().view(PAIRS,18,256)
+                ref=(vals*scale).bfloat16().view(count,18,256)
                 require(torch.equal(actual[:,layer],ref),'Engram lookup mismatch')
 
         def reset():
@@ -88,3 +88,54 @@ def measure(bench, rank):
                                  ('uva_hot_pair',True,True)):
             cursor=-1
             bench(key,lambda:call(via_host),check,calls=PAIRS,reset=reset)
+
+        # Ordinary host tables, two slots of selected BF16 rows per layer.
+        # Keep the mapped table as a separate, independent reference.
+        cpu=[tuple(torch.empty(t.tensor.shape,dtype=t.tensor.dtype,device='cpu',
+                               pin_memory=False).copy_(t.tensor) for t in pair)
+             for pair in host]
+        slots=torch.empty((2,2,18,256),dtype=out.dtype,device='cpu',pin_memory=True)
+        require(slots.is_pinned() and all(not t.is_pinned() for pair in cpu for t in pair),
+                'Unable to distinguish staging buffers from ordinary host tables')
+        stream=torch.npu.current_stream()
+        ready=[torch.npu.Event() for _ in range(2)]
+        used=[False,False]
+        turn=0
+
+        def stage(count, roundtrip=False):
+            nonlocal turn
+            for i in range(count):
+                slot=turn
+                turn=1-turn
+                if used[slot]:
+                    ready[slot].synchronize()
+                hashes=ids[i].cpu() if roundtrip else ids_cpu[cursor,i]
+                for layer,(codes,scales) in enumerate(cpu):
+                    ix=(hashes[:,layer,start:start+3]-first).long().flatten()
+                    values=codes.index_select(0,ix).view(18,8,32).float()
+                    values.mul_(scales.index_select(0,ix).unsqueeze(-1))
+                    rows_bf16=slots[slot,layer]
+                    rows_bf16.copy_(values.view(18,256))
+                    out[i,layer].copy_(rows_bf16,non_blocking=True)
+                ready[slot].record(stream)
+                used[slot]=True
+
+        # One pair per step, identical changing IDs and completion fence.
+        # Charge D2H only when the host has to wait for hashes from the NPU.
+        hot=False
+        # Single graph dispatch + fence floor with the same 18 KiB output.
+        src=out[0].clone().fill_(rank+1)
+        def check_copy_pair():
+            require(torch.equal(out[0],src),'Small copy mismatch')
+        bench('wall_copy',lambda:out[0].copy_(src),check_copy_pair,reset=out.zero_,wall=True)
+        for key,fn,capture in (('wall_hbm',lambda:call(False,1),True),
+                               ('wall_uva',lambda:call(True,1),True),
+                               ('wall_stage',lambda:stage(1),False),
+                               ('wall_roundtrip',lambda:stage(1,True),False)):
+            cursor=-1
+            bench(key,fn,lambda:check(1),reset=reset,capture=capture,wall=True)
+        for key,fn,capture in (('flow_hbm',lambda:call(False),True),
+                               ('flow_uva',lambda:call(True),True),
+                               ('flow_stage',lambda:stage(PAIRS),False)):
+            cursor=-1
+            bench(key,fn,check,calls=PAIRS,reset=reset,capture=capture,wall=True)

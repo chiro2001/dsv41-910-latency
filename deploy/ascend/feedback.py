@@ -94,6 +94,7 @@ def quick(dirs):
         current=dict(kind='quick',soc=row['soc'],world=world,revision=rev,
                      unit='us',replays=quick910.REPEATS)
         if host_path:current['host_path']=True
+        if 'stage_version' in expected:current['stage_version']=expected['stage_version']
         if mode:current['ep_chain']=mode
         require(header is None or current==header,'Mixed quick-check runs')
         header=current

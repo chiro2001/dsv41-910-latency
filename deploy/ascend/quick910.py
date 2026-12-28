@@ -18,6 +18,8 @@ CHAIN_CASES=('reduce_link','route','route_reduce','even_reduce','even','even_red
 REPEATS = 32
 CASES = ('copy128m', 'h2d2m', 'wo_b', 'w1_6', 'w2_6', 'reduce88')
 HOST_CASES = ('h2d2m', 'submit2m', 'graph2m', 'hbm_pair', 'uva_pair', 'uva_hot_pair')
+STAGE_CASES = ('wall_copy', 'wall_hbm', 'wall_uva', 'wall_stage', 'wall_roundtrip',
+               'flow_hbm', 'flow_uva', 'flow_stage')
 
 
 def summary(rows, world, soc, host_path=False, ep_chain=None):
@@ -26,6 +28,10 @@ def summary(rows, world, soc, host_path=False, ep_chain=None):
     keys=HOST_CASES if host_path else CASES
     if host_path:
         out['host_path']=True
+        # Keep archived results verifiable. Never mix protocols across ranks.
+        if rows[0].get('stage_version')==1:
+            out['stage_version']=1
+            keys+=STAGE_CASES
     if ep_chain is not None:
         require(not host_path and world in (2,8) and ep_chain in CHAIN_MODES,
                 'Invalid projection chain mode')
@@ -33,6 +39,7 @@ def summary(rows, world, soc, host_path=False, ep_chain=None):
         out['ep_chain']=ep_chain
     for i,row in enumerate(rows):
         require(row['soc']==soc and row['rank']==i and row['world']==world and
+                row.get('stage_version')==out.get('stage_version') and
                 row.get('ep_chain')==ep_chain and row['checked'] is True and set(row['times'])==set(keys), 'Rank evidence mismatch')
     for key in keys:
         times=[r['times'][key] for r in rows]
@@ -72,12 +79,15 @@ def worker(path, world, soc, host_path=False, ep_chain=None):
         require(dist.get_rank()==r and dist.get_world_size()==world, 'Unexpected rank')
         torch.npu.set_stream(stream)
 
-        def bench(key, fn, check, calls=1, reset=None, capture=True, submit=None):
+        def bench(key, fn, check, calls=1, reset=None, capture=True, submit=None, wall=False):
             for _ in range(3):
                 if reset:reset()
                 fn()
             stream.synchronize()
             check()
+            if wall and not capture and reset:
+                # Advance the ID sequence exactly as in graph capture.
+                reset()
             if capture:
                 g=torch.npu.NPUGraph()
                 if reset:reset()
@@ -90,8 +100,17 @@ def worker(path, world, soc, host_path=False, ep_chain=None):
             events=[]
             host_times=[]
             for j in range(REPEATS+4):
-                a,b=(torch.npu.Event(enable_timing=True) for _ in range(2))
                 if reset:reset()
+                if wall:
+                    # Do not count input preparation or charge previous work
+                    # to the first lookup. Include enqueue and completion.
+                    stream.synchronize()
+                    start=perf_counter_ns()
+                    fn()
+                    stream.synchronize()
+                    host_times.append((perf_counter_ns()-start)/(1000*calls))
+                    continue
+                a,b=(torch.npu.Event(enable_timing=True) for _ in range(2))
                 a.record()
                 if submit:start=perf_counter_ns()
                 fn()
@@ -100,7 +119,8 @@ def worker(path, world, soc, host_path=False, ep_chain=None):
                 if j>=4:events.append((a,b))
             stream.synchronize()
             check()
-            data[key]=[round(a.elapsed_time(b)*1000/calls,5) for a,b in events]
+            data[key]=host_times[4:] if wall else [
+                round(a.elapsed_time(b)*1000/calls,5) for a,b in events]
             if submit:data[submit]=host_times[4:]
 
         def copies():
@@ -174,6 +194,7 @@ def worker(path, world, soc, host_path=False, ep_chain=None):
             grouped('w2_6',2304,5120)
             reductions()
         row=dict(soc=soc,rank=r,world=world,checked=True,times=data)
+        if host_path:row['stage_version']=1
         if ep_chain:row['ep_chain']=ep_chain
         with (path/f'probe-{r}.json').open('x') as out:
             json.dump(row,out,allow_nan=False)

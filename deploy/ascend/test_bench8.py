@@ -110,6 +110,32 @@ class HostTests(unittest.TestCase):
             self.assertEqual(data['passes'][0]['uva_pair']['p50_us'],[1.,2.])
             with self.assertRaisesRegex(ValueError,'Rank evidence mismatch'):
                 quick910.collect(dest,2,'a3')
+            # Old packets remain valid, new ones require complete samples
+            # on every rank and cannot be pooled with older runs.
+            new=Path(tmp)/'stage'
+            new.mkdir()
+            for i in range(2):
+                src=dest/f'probe-{i}.json'
+                row=json.loads(src.read_text())
+                row['stage_version']=1
+                row['times'].update({k:[float(i+3)]*quick910.REPEATS
+                                     for k in quick910.STAGE_CASES})
+                (new/src.name).write_text(json.dumps(row))
+            summary=quick910.collect(new,2,'a3',True)
+            summary['revision']='a'*40
+            (new/'quick.json').write_text(json.dumps(summary))
+            data=feedback.quick([new])
+            self.assertEqual(data['stage_version'],1)
+            self.assertEqual(data['passes'][0]['wall_stage']['p50_us'],[3.,4.])
+            with self.assertRaisesRegex(ValueError,'Mixed quick-check'):
+                feedback.quick([dest,new])
+            del row['times']['flow_stage']
+            (new/'probe-1.json').write_text(json.dumps(row))
+            with self.assertRaisesRegex(ValueError,'Rank evidence mismatch'):
+                feedback.quick([new])
+            (new/'probe-1.json').write_bytes((dest/'probe-1.json').read_bytes())
+            with self.assertRaisesRegex(ValueError,'Rank evidence mismatch'):
+                quick910.collect(new,2,'a3',True)
 
     def test_chain_routes(self):
         from chain910 import groups
