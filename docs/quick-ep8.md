@@ -1,8 +1,8 @@
 # 八卡任务 04 · 先找慢在哪一段
 
-**顺序为 04A 无权重检查 → 04B 八卡 dummy → 04C 按结果复测 → 04D 真权重验收。** 03A 已开始的真实权重候选与同镜像原生对照照常完成，保留已有 03B 结果。暂缓尚未启动的 03C、单独 GSM8K 加载和旧套件。已有任务运行时不抢卡。先记录当前轮号、版本和实际运行的组别。每项完成即记录结果，不等下一项。
+**当前执行 [04I 真权重验收](#04i-真权重验收)。** 04A 至 04H 供复现或排查其他环境时使用。已完成的项目无需重跑。
 
-## 04A · 当前优先级最高，零模型加载
+## 04A · 零模型加载
 
 在仓库根目录执行。先确认已获准的八个逻辑设备均空闲。使用 0.35 openEuler 基础镜像即可，无需组装镜像。首项不编译算子。用同一批八个设备做两次，检查是否总是同一 rank 慢。记录逻辑编号顺序，仅在本地保存设备映射。不要在同机同时编译或跑其他基准。
 
@@ -375,3 +375,47 @@ h_run default
 第一组结束就记录结果。如果 `--diagnose` 仅因贪心重放分歧返回非零，在新的 shell 单独跑该次的简报命令，保留失败标记。确认两种长度计时均完整后继续缺失的对照。若存在其他错误不要忽略。只在两个结果有明显差异、怀疑机器状态漂移时，用同一函数 `h_run placed-again --engram-nodes "$NODES"` 补一个反向对照。每次都用新目录。
 
 核对各 rank 的两对 code、scale 均 registered 且 device_table 存在。对比分配时调整的逻辑 rank 数、两种长度 mean、P95、主干图、草稿图、图外时间、worker 偏斜、HBM 与异常项。简报只留逻辑 rank，CPU 节点列表留在本地。若整步无改善，区分表大小、非 Engram 缓冲、HCCL 等待与初始化效应，不直接扩展到全进程绑核。结果不计作真实权重加速，等结果后再安排真权重。
+
+## 04I 真权重验收
+
+A2 先核对 04H 的 placed 组已完成计时，八个 rank 的码表、缩放表均已注册且存在设备地址表。沿用当时的设备顺序、镜像 ID 与已经验证的分配参数。若更换机器、拓扑或 CPU 集合，先核对分配条件。不得将同一个节点映射硬编码到其他设备。确认八个设备空闲，主机内存、共享内存及对应节点余量满足完整 1214 W4A8 权重和 Engram 卸载。与 A3 的 05 独立推进。
+
+在仓库根目录设置 Bash 变量。用 04H 的镜像名或不可变 ID 设置 `IMG_H`，使用其 placed 组的八项参数 `NODES`。核验 `MODEL_DIR` 指向完整权重目录。优先准备既有 8-shot chat、固定题序、200 条已分词的 `EVAL_IDS`，格式见 04D。确无题集时可省略，记录未评测，不为此重新加载。选择新的整数轮号 `ROUND`。
+
+```bash
+set -euo pipefail
+umask 077
+: "${DEVICES:?04H 八个设备原顺序}" "${IMG_H:?04H 现有镜像}" "${NODES:?04H placed 参数}"
+: "${MODEL_DIR:?完整 1214 目录}" "${ROUND:?新轮号}"
+[[ "$ROUND" =~ ^[1-9][0-9]{0,4}$ ]]
+OUT="runs/ep8-04i-r$ROUND"
+[[ ! -e "$OUT" ]]
+docker image inspect --format '{{.Id}}' "$IMG_H"
+args=(--soc a2 --version 0.35 --offline --image "$IMG_H" --devices "$DEVICES"
+      --weights real --suite first-ep --engram-nodes "$NODES"
+      --kernel-cores 20 --hccl-mode inherit --sum-method native --draft graph
+      --seed 77 --temperature 1 --memory 0.90 --context 8192
+      --lengths 128,2048 --tokens 512 --repeat 3 --diagnose)
+if [[ -n "${EVAL_IDS:-}" ]]; then
+    [[ -f "$EVAL_IDS" && $(awk 'END{print NR}' "$EVAL_IDS") == 200 ]]
+    args+=(--eval-prompts "$EVAL_IDS")
+fi
+env -u MODEL_DIR ./bench8.sh plan "${args[@]}"
+status=0
+./bench8.sh run "${args[@]}" --model "$MODEL_DIR" --output "$OUT" || status=$?
+printf '04I exit=%s\n' "$status"
+if [[ -f "$OUT/native-ep/done.json" && -f "$OUT/fast-qb-wo-overlap-ep/done.json" ]]; then
+    python3 -B deploy/ascend/feedback.py --run "$OUT" --brief --round "$ROUND"
+fi
+```
+
+先跑 `fast-qb-wo-overlap-ep`，再跑 `native-ep`。两组采用相同的分配策略和原生归约。计时阶段保持无 profiler。诊断和评测使用每组已经加载的引擎。开启诊断时无需等待 `FIRST_EP` 标志。首组的 `done.json` 写完后，可在另一终端用相同的 `OUT` 和 `ROUND` 记录首组，保持原任务运行。
+
+```bash
+python3 -B deploy/ascend/feedback.py --run "$OUT" --profiles fast-qb-wo-overlap-ep \
+  --brief --round "$ROUND" --dest runs/feedback/first
+```
+
+分别记录两个长度的样本数、mean、P50、P95、实际 decode、接受长度和 4.661 归一吞吐，附 T6、T5、图间耗时及慢 rank。核对目标网格、Wo 和 paged 覆盖、八路注册及峰值显存。用 04D 的方法在本地评分，补充各组正确数和逐题翻转数。保留非零退出、canary 和逐长度重放的真实状态。重放不稳定或输出不一致时仅作观察，不能宣称通过验收。若一组失败，记录首个失败阶段和已有结果，不自动重复加载。无需额外跑 03C。
+
+此轮比较优化组与同策略的原生组。不能单独估算真实权重下更换分配节点的收益。仅在已复核的位置使用该选项，八路默认值仍保持原样。
