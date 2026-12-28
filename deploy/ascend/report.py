@@ -365,6 +365,27 @@ def check_limit(row):
             f'Wrong graph for prefix bound {upper}: {row.get("graph_limit")}')
 
 
+def t6_intervals(shape):
+    return [i for i in range(len(shape)-1) if shape[i]==shape[i+1]==(6,5,0)]
+
+
+def decode_edges(record):
+    """Separate omitted T6 intervals from the difference between two timing windows."""
+    rows=ranks(record['details'])[0]['rows']
+    ids=t6_intervals([(r['t'],r['k'],r['new']) for r in rows])
+    require(len(ids)>6,'Too few T6 steps for an edge audit')
+    elapsed=[(b['ns']-a['ns'])/1e6 for a,b in zip(rows,rows[1:])]
+    require(all(math.isfinite(x) and x>=0 for x in elapsed),'Invalid edge timestamps')
+    t6=[elapsed[i] for i in ids]
+    # Driver first-to-last token and worker execute_model intervals have different
+    # endpoints. Their signed difference cannot be attributed to any one kernel.
+    return dict(first3_ms=t6[:3],last3_ms=t6[-3:],
+                before_first_pair_ms=sum(elapsed[:ids[0]]),
+                after_last_pair_ms=sum(elapsed[ids[-1]+1:]),
+                unpaired_inside_ms=sum(elapsed[ids[0]:ids[-1]+1])-sum(t6),
+                token_minus_t6_ms=1000*record['decode_s']-sum(t6))
+
+
 def measure(record, profile, draft):
     """Return aligned intervals per rank. Final asynchronous flush may skip draft."""
     require(0 < record['decode_s'] <= record['elapsed_s'] and record['ttft_ms'] >= 0,
@@ -384,7 +405,7 @@ def measure(record, profile, draft):
         if ref is None:
             ref = shape
         require(shape == ref, f'Ranks disagree on scheduled tokens at rank {item["rank"]}')
-        intervals = [i for i in range(len(rows) - 1) if shape[i] == shape[i+1] == (6, 5, 0)]
+        intervals = t6_intervals(shape)
         require(len(intervals) > 6, 'Too few consecutive T=6 K=5 steps. Increase --tokens.')
         for i in intervals:
             r = rows[i]
@@ -429,6 +450,7 @@ def summarize(records, profile, draft, *, audit=False):
             step = mean(spans[0])
             c = x['counters']
             requests.append(dict(seed=x['seed'], samples=len(spans[0]), mean_ms=step,
+                                 edges=decode_edges(x),
                                  p95_ms=sorted(spans[0])[math.ceil(.95 * len(spans[0])) - 1],
                                  drafts=c[DRAFTS], accepted=c[ACCEPTED],
                                  mean_tokens_per_step=1 + c[ACCEPTED] / c[DRAFTS],
@@ -451,6 +473,11 @@ def summarize(records, profile, draft, *, audit=False):
                   e2e_tps=tokens / sum(x['elapsed_s'] for x in records),
                   normalized_tps=4661 / mean(ms))
     if audit:
+        edges=[r['edges'] for r in requests]
+        result['edge_mean']={k:[round(mean(t),3) for t in zip(*(r[k] for r in edges))]
+                             for k in ('first3_ms','last3_ms')}
+        for k in ('before_first_pair_ms','after_last_pair_ms','unpaired_inside_ms','token_minus_t6_ms'):
+            result['edge_mean'][k]=round(mean(r[k] for r in edges),3)
         result.update(requests=requests, acceptance_rate=accepted / (5 * drafts),
                       timing_factor=result['decode_tps'] * result['mean_ms'] /
                                     (1000 * result['mean_tokens_per_step']))

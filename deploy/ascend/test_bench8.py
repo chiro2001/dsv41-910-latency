@@ -22,6 +22,19 @@ import weights
 
 
 class HostTests(unittest.TestCase):
+    def test_decode_edges(self):
+        # 80 ms before the first pair, 7 T6 intervals, 90 ms after the last.
+        rows=[dict(t=128,k=0,new=1,ns=0)]
+        ns=80
+        for step in range(8):
+            rows.append(dict(t=6,k=5,new=0,ns=ns*10**6))
+            ns+=step+1
+        rows.append(dict(t=1,k=0,new=0,ns=(ns-8+90)*10**6))
+        record=dict(details=[dict(rank=i,rows=rows) for i in reversed(range(8))],decode_s=.025)
+        self.assertEqual(report.decode_edges(record),dict(first3_ms=[1.,2.,3.],last3_ms=[5.,6.,7.],
+                         before_first_pair_ms=80.,after_last_pair_ms=90.,unpaired_inside_ms=0.,
+                         token_minus_t6_ms=-3.))
+
     def test_quick_check(self):
         import quick910
         with TemporaryDirectory() as tmp:
@@ -767,6 +780,9 @@ class FlowTests(unittest.TestCase):
         self.assertNotIn('step_reduction_pct',str(summary))
         packet=feedback.brief(feedback.benchmark(self.root))
         self.assertEqual(packet['weights'],'dummy')
+        for row in packet['profiles']['native-ep']['metrics'].values():
+            self.assertEqual(len(row['edge_mean']['first3_ms']),3)
+            self.assertEqual(len(row['edge_mean']['last3_ms']),3)
         self.assertTrue(packet['performance_only'])
         with self.assertRaisesRegex(ValueError,'real weights'):
             feedback.accuracy(packet,['native-ep=1/2'])

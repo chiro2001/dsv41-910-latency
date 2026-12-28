@@ -204,6 +204,8 @@ def brief(packet):
             item=dst['metrics'][n]=fields(row,(
                 'samples','mean_ms','p50_ms','p95_ms','decode_tps','mean_tokens_per_step','normalized_tps',
                 'accepted','drafts','slow_rank','peak_gib'))
+            if 'rank_trace' not in src:
+                item.update(fields(row,('ttft_ms','edge_mean')))
             for key,reduce in (('min_sampled_device_free_gib',min),('peak_reserved_gib',max)):
                 if all(key in r for r in row['memory_by_rank']):
                     item[key]=reduce(r[key] for r in row['memory_by_rank'])

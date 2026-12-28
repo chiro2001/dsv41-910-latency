@@ -68,6 +68,21 @@ python3 -B deploy/ascend/feedback.py --run "$ROOT_OUT/dummy" --brief --round "$R
 
 查看简报中每组的 `diagnostics.event_mean_ms`，分别比主干图前、主干图、两图之间、草稿图和草稿图后，五项之和为诊断 cycle。计时结果以正式请求为准。只有设备图偏慢时先查设备、归约和算子。图外等待大时先查主机负载和调度。所有 rank 整步均值相同仍可能是其中一个 rank 慢，其他 rank 在同步点等它。
 
+## 复算已有记录
+
+如果实际吞吐明显低于接受长度除以稳态 step，优先复算原始请求。设置 `EXISTING_RUN` 为已有 03A 双组结果目录（含 plan.json），`EXISTING_ROUND` 使用该轮原编号。相同方法适用于已完成的 04B。只运行 CPU 端导出，保留原始计时，不启动模型或 Docker。若当前只有首组完成，可加 `--profiles fast-qb-wo-overlap-ep`。
+
+```bash
+python3 -B deploy/ascend/feedback.py --run "${EXISTING_RUN:?既有结果目录}" \
+  --brief --round "${EXISTING_ROUND:?原轮号}"
+```
+
+新简报按组、输入长度给出 `ttft_ms` 和 `edge_mean`。对同一长度的请求按位置取平均，单位 ms。启用八路 rank trace 的组保留原有精简格式，需在完整 audit 中查看首尾。
+
+- `first3_ms` 和 `last3_ms` 是稳态计时去掉的前后三个 T6 间隔，按时间顺序排列。原有正式 mean 和 P95 不变。
+- `before_first_pair_ms` 包括从第一条执行记录到首个连续 T6 区间开始的部分，可含 prefill。`after_last_pair_ms` 从最后一个连续 T6 区间末端算至最后一次执行入口。`unpaired_inside_ms` 为中间非连续区间。
+- `token_minus_t6_ms` 是首末 token 时间差减去全部连续 T6 耗时，包括首尾六步在内。两个计时窗口端点不同，差值可为负。禁止把它直接当成主机空闲时间，或再与上述项相加。
+
 ## 04C 主机路径对照
 
 若 04A 锁页拷贝异常，在卡空闲后先做本项。已有 04B 继续完成，不要打断或从头开始。用已验证的同一组逻辑设备，沿用 04A 的 `common`、`DEVICES` 和 `ROOT_OUT`，设置后续可用的整数轮号 `HOST_ROUND`。若切换了工作树，确认 `ROOT_OUT` 指向原来有 quick-1 和 quick-2 的目录。
