@@ -72,6 +72,44 @@ class HostTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'markers'):
             profile_gaps.analyze([])
 
+    def test_profile_stack_boundaries(self):
+        import profile_gaps
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for rank,trace in enumerate(synthetic_traces()):
+                path=root/'raw'/('rank'+str(rank))/'kernel_details.csv'
+                path.parent.mkdir(parents=True)
+                events=[]
+                # Repeat one complete cycle on independent rank clocks.
+                for i in range(11):
+                    offset=10**16+880*i
+                    base=trace[0][1][0][0]
+                    events.extend((offset+int(t),'SparseFlashMlaVllm' if k=='attn' else k,d)
+                                  for t,k,d in trace[0][1])
+                    events.extend((offset+int(base)+10*j,'SparseFlashMlaVllm',1)
+                                  for j in [*range(2,80,2),81,83,85])
+                    t=offset+int(base)
+                    # A task crossing the end of #79 contains the prepare marker.
+                    events.extend([(t+799,'long_stream',5),(t+801,'prepare_dflash_inputs',1),
+                                   (t+873,'zero',0),(t+874,'/untrusted/path',1)])
+                path.write_text('Name,Start Time(us),Duration(us)\n'+
+                                ''.join(f'{k},{t},{d}\n' for t,k,d in sorted(events)))
+            report=profile_gaps.read(root,edges=True)
+            self.assertEqual(len(report),8)
+            self.assertNotIn('untrusted',json.dumps(report))
+            self.assertNotIn('before_reduce',profile_gaps.read(path)['single'])
+            a,b=report['rank0']['before_reduce'].values()
+            self.assertEqual((a['count'],b['count']),(3,4))
+            self.assertAlmostEqual(a['uncovered_ms'],.004)
+            self.assertAlmostEqual(report['rank5']['before_reduce']['80']['uncovered_ms'],.001)
+            self.assertEqual(a['top_gaps'][0]['before'],'long_stream')
+            self.assertEqual(b['top_gaps'][0]['after'],'other')
+            self.assertAlmostEqual(b['top_gaps'][0]['ms_per_window'],.004)
+            self.assertAlmostEqual(b['max_gap_ms'],.004)
+            path.write_text(path.read_text().replace('MoeGatingTopKHash','invalid'))
+            with self.assertRaisesRegex(ValueError,'88 reductions'):
+                profile_gaps.read(path,edges=True)
+
     def test_decode_edges(self):
         # 80 ms before the first pair, 7 T6 intervals, 90 ms after the last.
         rows=[dict(t=128,k=0,new=1,ns=0)]
