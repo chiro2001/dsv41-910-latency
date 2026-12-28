@@ -1,0 +1,83 @@
+"""Control isolation and rejection of partial rank coverage, without a device."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import host
+import prepare_pair as pair
+
+
+class Engine:
+    def __init__(self):
+        self.calls = []
+        self.mode = None
+
+    def collective_rpc(self, method, args):
+        assert method == 'lx_prepare_t6'
+        self.mode, = args
+        self.calls.append(self.mode)
+        return [self.mode]*8
+
+
+def sample(mode):
+    details = []
+    for i in range(8):
+        d = dict(rank=i, rows=[dict(t=128,k=0,new=1), dict(t=6,k=5,new=0)])
+        if mode != 'off':
+            d['prepare_t6'] = dict(eligible=1, joined=1, slots=13, checked=int(mode=='check'),
+                                   fallback=0, rebuilt=int(mode=='check'))
+        details.append(d)
+    return dict(output_sha256='same', details=details, decode_s=1.0,
+                counters={pair.ACCEPTED:8, pair.DRAFTS:2})
+
+
+class TestPrepare(unittest.TestCase):
+    def test_coverage(self):
+        for key, val in [('fallback',1), ('rebuilt',1), ('checked',1), ('joined',0), ('slots',0)]:
+            record = sample('slots')
+            record['details'][7]['prepare_t6'][key] = val
+            with self.assertRaises(ValueError):
+                pair.check_coverage(record,'slots')
+        with self.assertRaises(ValueError):
+            pair.check_coverage(sample('slots'),'off')
+        with self.assertRaises(ValueError):
+            pair.check_coverage(sample('slots'),'check')
+        with self.assertRaises(ValueError):
+            pair.check_coverage(dict(details=sample('check')['details'][:-1]),'check')
+
+    def run_pair(self, folder, engine, generate):
+        args = SimpleNamespace(prepare_t6='slots', profile='fast-qb-wo-overlap-ep', weights='dummy',
+                               draft='graph', seed=77, tokens=256, temperature=1., repeat=2, lengths='128,2048')
+        with patch.object(pair,'measure',side_effect=lambda *a: [[20 if engine.mode=='off' else 19]*2]*8):
+            pair.run(engine,None,None,args,folder,generate,lambda _,n:n,sample('off'))
+
+    def test_abba(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            llm = Engine()
+            self.run_pair(root,llm,lambda llm,*a:sample(llm.mode))
+            result = json.loads((root/'prepare.json').read_text())
+            self.assertEqual(llm.calls,['check']+['off','slots','slots','off']*2+['off'])
+            self.assertEqual(result['checked_steps'],[1]*8)
+            self.assertTrue(result['greedy_match'])
+            self.assertEqual(result['lengths']['2048']['paired_ms_saved'],[1,1])
+            self.assertEqual(result['lengths']['128']['slots']['accept'],5.0)
+            rows = [json.loads(s) for s in (root/'prepare.jsonl').read_text().splitlines()]
+            self.assertEqual([x['seed'] for x in rows],[77]+[77,77,78,78]*2)
+
+    def test_restores_on_failure(self):
+        with tempfile.TemporaryDirectory() as name:
+            llm = Engine()
+            with self.assertRaises(ValueError):
+                self.run_pair(Path(name),llm,lambda llm,*a:sample('off'))
+            self.assertEqual(llm.mode,'off')
+            self.assertFalse((Path(name)/'prepare.json').exists())
+
+    def test_overlay(self):
+        flags = host.prepare_overlay()
+        self.assertEqual(flags[::2],['-v']*len(host.PREPARE_FILES))
+        for mount, file in zip(flags[1::2],host.PREPARE_FILES):
+            self.assertEqual(mount, str(host.ROOT/file)+':/opt/dsv41/'+file+':ro')

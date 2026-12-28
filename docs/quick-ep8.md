@@ -512,3 +512,30 @@ done
 | 关 | 8 | 636 / 644 | 297 / 296 | 48 / 46 | 298 / 295 |
 
 在该独立测试内，直接发射融合核最快。队列开启、单次提交时，18 项的提交线程 CPU 时间为 678 / 594 µs，墙钟为 683 / 599 µs。实际八路运行可能已将部分提交与在途工作重叠。把新工作并入已有主图的代价也需要另测。
+
+## 04O 同引擎槽位合并
+
+这轮检验准备 T6 时，合并多次槽位计算能否缩短整步。仍走原版注意力元数据构建，保留各缓存的输入、输出、页大小和 C2 条件。当前 1214 配置每个目标步有 13 次槽位计算，候选在原流上一次发射完成。T5、预填充和捕图保持原逻辑。开关默认关闭。
+
+复用 04H 的 v0.35 openEuler 组装镜像和 placed 参数。先确认八个设备均空闲。使用完整模型目录的结构和元数据，dummy 模式不加载真实权重。运行脚本把四个 Python 文件以只读方式挂入这次容器，记录源码摘要到 plan.json。未启用开关时没有这些挂载。
+
+```bash
+set -euo pipefail
+: "${IMG_H:?04H 已建镜像}" "${DEVICES:?原八个设备}" "${NODES:?原放置参数}"
+: "${MODEL_DIR:?1214 目录}" "${ROUND:?新轮号}"
+[[ "$ROUND" =~ ^[1-9][0-9]{0,4}$ ]]
+OUT="runs/ep8-04o-r$ROUND"
+[[ ! -e "$OUT" ]]
+docker image inspect --format '{{.Id}}' "$IMG_H"
+./bench8.sh run --soc a2 --version 0.35 --offline --image "$IMG_H" \
+  --devices "$DEVICES" --model "$MODEL_DIR" --weights dummy \
+  --profiles fast-qb-wo-overlap-ep --kernel-cores 20 --engram-nodes "$NODES" \
+  --hccl-mode inherit --sum-method native --draft graph --seed 77 \
+  --temperature 1 --memory 0.90 --context 8192 --lengths 128,2048 \
+  --tokens 256 --repeat 2 --prepare-t6 slots --output "$OUT"
+cat "$OUT/fast-qb-wo-overlap-ep/prepare.json"
+```
+
+一次启动保留常规对照。随后使用 128 输入和 64 输出的贪心请求，对每个满足条件的 T6 步先存原算子输出，覆盖缓冲区，再比较合并后的每个二维和一维槽位。八个 rank 均须覆盖，计时中拒绝回退或地址表重建。之后每种长度按同种子先关再开，换种子先开再关。全程不启用 profiler。计时结束恢复原实现。
+
+读取该组的 `prepare.json` 和 `prepare.jsonl`。常规 `summary.json` 只含原配置。记录 checked_steps、greedy_match、两个长度各自的 off / slots 均值与 P95、norm4661、accept、decode_tps、same_output、same_counters 和 paired_ms_saved。正的差值表示候选更快。任一输出或计数不一致时单独标明，不能据此宣称等价。dummy 数据只筛性能。失败时保留该组 engine.log 首个异常与最后一条 PREPARE 记录。

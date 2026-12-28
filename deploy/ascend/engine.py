@@ -303,6 +303,9 @@ def run(a):
                 spans = measure(request, a.profile, a.draft)
                 print('Measured', length, i, 'step_ms', sum(spans[0]) / len(spans[0]),
                       'decode_tps', (a.tokens - 1) / request['decode_s'], flush=True)
+    if getattr(a, 'prepare_t6', None):
+        from prepare_pair import run as run_prepare_pair
+        run_prepare_pair(llm, SamplingParams, tokenizer, a, ROOT, generate, prompt, canary)
     if a.diagnose:
         print('Starting untimed greedy repeats and separate device event diagnostics', flush=True)
         diagnose(llm, SamplingParams, tokenizer, a)
@@ -347,6 +350,7 @@ def main():
     p.add_argument('--draft', choices=['graph', 'eager'], required=True)
     p.add_argument('--trust-remote-code', action='store_true')
     p.add_argument('--engram-nodes')
+    p.add_argument('--prepare-t6', choices=('slots',))
     p.add_argument('--paired-dummy',action='store_true',help=argparse.SUPPRESS)
     p.add_argument('--weights',choices=('real','dummy'),default='real')
     p.add_argument('--eval-prompts',action='store_true')

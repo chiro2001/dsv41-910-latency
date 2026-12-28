@@ -183,6 +183,8 @@ def fetch(worker, next_diag=False):
                       mean=float(nz.mean()) if nz.numel() else None,
                       sample=t.flatten()[:6].tolist())
     out = dict(rows=r._lx_rows,events=events,checks=checks,peak=int(torch.npu.max_memory_allocated()))
+    if getattr(r, '_lx_t6_batch', None) is not None:
+        out['prepare_t6'] = r._lx_t6_batch.report()
     cpu = getattr(r, '_lx_cpu', ())
     if cpu and len(cpu) == len(events) and len({tid for tid,_ in cpu}) == 1:
         # A worker changing threads invalidates thread CPU deltas.
@@ -298,6 +300,10 @@ class TimingExtension:
             if mod.strip():
                 importlib.import_module(mod.strip()).install()
                 print('LX worker applied',mod,flush=True)
+
+    def lx_prepare_t6(self, mode):
+        import prepare910
+        return prepare910.switch(self, mode)
 
     def lx_route_begin(self):
         import routes910
