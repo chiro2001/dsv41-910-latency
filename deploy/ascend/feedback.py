@@ -73,6 +73,29 @@ def micro(path):
     return dict(kind='micro',soc=cfg['soc'],revision=cfg['revision'],micro=report)
 
 
+def quick(dirs):
+    """Recompute all ranks from the numeric samples, without serializing local paths."""
+    import quick910
+    require(1<=len(dirs)<=4,'Choose one to four quick-check directories')
+    require(len({p.resolve() for p in dirs})==len(dirs),'Repeated quick-check directory')
+    header=None
+    passes=[]
+    for p in dirs:
+        row=json.loads((p/'quick.json').read_text())
+        rev=row.pop('revision')
+        require(re.fullmatch(r'[0-9a-f]{7,40}(-dirty)?',rev),'Expected a Git revision')
+        world=row['world']
+        require(type(world) is int and world in (2,4,8),'Invalid rank count')
+        expected=quick910.collect(p,world,row['soc'])
+        require(row==expected,'Summary differs from the rank measurements')
+        current=dict(kind='quick',soc=row['soc'],world=world,revision=rev,
+                     unit='us',replays=quick910.REPEATS)
+        require(header is None or current==header,'Mixed quick-check runs')
+        header=current
+        passes.append(numbers(expected['cases']))
+    return dict(header,passes=passes)
+
+
 def route_packet(root,profile):
     from route_data import inspect_samples
     plan=json.loads((root/'plan.json').read_text())
@@ -217,7 +240,7 @@ def write(packet,dest,round_id,assessment):
     require(assessment in ('observe','retest','rollback','review'),'Unknown assessment')
     date=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     body=dict(schema=SCHEMA,round=round_id,created_utc=date,assessment=assessment,**packet)
-    compact=body['kind'] in ('routes','comm','micro') or body.get('detail')=='brief'
+    compact=body['kind'] in ('routes','comm','micro','quick') or body.get('detail')=='brief'
     opts=dict(separators=(',',':')) if compact else dict(indent=2)
     data=(json.dumps(body,ensure_ascii=False,allow_nan=False,sort_keys=True,**opts)+'\n').encode()
     require(len(data)<16*1024*1024,'Reduce the number of profiles in this packet')
@@ -243,6 +266,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     src=p.add_mutually_exclusive_group(required=True)
     src.add_argument('--run',type=Path,help='bench8 output directory')
+    src.add_argument('--quick',type=Path,nargs='+',help='one or more quick-check directories')
     src.add_argument('--micro',type=Path,help='standalone micro.json, no checkpoint required')
     src.add_argument('--comm',type=Path,help='comm-check output comm.json')
     p.add_argument('--soc',choices=('a2','a3'),help='required for communication only')
@@ -261,7 +285,11 @@ def main():
         p.error('--comm-world requires --comm')
     if a.brief and (not a.run or a.route_profile):
         p.error('--brief requires --run without --route-profile')
-    if a.micro:
+    if a.quick:
+        if a.profiles or a.route_profile or a.soc or a.gsm8k:
+            p.error('Use --quick without model, accuracy or communication options')
+        body=quick(a.quick)
+    elif a.micro:
         if a.profiles or a.route_profile or a.soc or a.gsm8k:
             p.error('Use --micro without model, accuracy or communication options')
         body=micro(a.micro)

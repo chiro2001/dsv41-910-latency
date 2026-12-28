@@ -43,11 +43,17 @@ class HostTests(unittest.TestCase):
             metrics=json.loads((dest/'quick.json').read_text())['cases']['wo_b']
             self.assertEqual(metrics['slowest_p50'],4)
             self.assertEqual(metrics['max_over_median'],2.)
+            import feedback
+            packet=feedback.quick([dest])
+            self.assertEqual(packet['passes'][0]['wo_b'],metrics)
+            self.assertNotIn(tmp,json.dumps(packet))
+            with self.assertRaises(ValueError):feedback.quick([dest,dest])
             item=dest/'probe-0.json'
             row=json.loads(item.read_text())
             row['times']['reduce88'][0]=0.
             item.write_text(json.dumps(row))
             with self.assertRaises(ValueError):quick910.collect(dest,8,'a2')
+            with self.assertRaises(ValueError):feedback.quick([dest])
 
     def test_comm_async_order(self):
         from operators import main_intervals

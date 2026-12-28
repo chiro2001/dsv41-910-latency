@@ -19,6 +19,7 @@ for i in 1 2; do
   env -u MODEL_DIR ./bench8.sh quick-check "${common[@]}" --devices "$DEVICES" \
     --output "$ROOT_OUT/quick-$i" --timeout 600
 done
+python3 -B deploy/ascend/feedback.py --quick "$ROOT_OUT/quick-1" "$ROOT_OUT/quick-2" --round "$ROUND"
 ```
 
 读取 `quick-1/quick.json` 和 `quick-2/quick.json`。每项 32 个样本，报告各 rank P50、P95、最慢逻辑 rank、最大 P50 与八卡 P50 中位数的比值，单位 μs。只有最后一项包含归约。各项的起点用一次不计时的组内屏障对齐。
