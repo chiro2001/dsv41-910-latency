@@ -16,7 +16,7 @@ import build910
 from comm910 import WORLDS
 import micro910
 from quick910 import CHAIN_MODES
-from placement910 import node_plan
+from placement910 import node_plan, engram_plan
 from weights import dummy_snapshot, validate
 from report import (PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES, ADD_TP, ADD_DQ, ADD_EP,
                     REUSE_DQ, CORE_DQ, CORE_EP, OVERLAP_EP, OVERLAP_DQ, TAIL_EP, TAIL_DQ, TAIL_PROFILES,
@@ -363,6 +363,7 @@ def run_one(a,flags,path,profile):
          '--context',str(a.context),'--memory',str(a.memory),'--draft',a.draft,
          '--temperature',str(a.temperature),'--seed',str(a.seed)]
     if a.weights=='dummy':cmd+=['--weights','dummy']
+    if getattr(a,'engram_nodes',None) and profile!='check':cmd+=['--engram-nodes',a.engram_nodes]
     if getattr(a,'paired_dummy',False) and profile!='check':cmd+=['--paired-dummy']
     if a.eval_prompts and profile!='check':
         pos=cmd.index(a.image_id)
@@ -425,6 +426,7 @@ def main():
                    help='quick-check only: W4A8 projection and reduction chain on two or eight ranks')
     p.add_argument('--host-path',action='store_true',
                    help='quick-check only: compare pinned copies and the two T6 Engram lookups on UVA and HBM')
+    p.add_argument('--engram-nodes',help='Model runs: CPU node only during each Engram allocation, x keeps a rank unchanged')
     p.add_argument('--host-nodes',help='--host-path only: CPU NUMA node per logical rank, comma-separated')
     p.add_argument('--host-cross',help='--host-path with --host-nodes: second CPU node plan for a fixed-graph crossover')
     p.add_argument('--host-register',action='store_true',
@@ -457,6 +459,11 @@ def main():
     p.add_argument('--rank-trace',action='store_true',help='extend the separate operator trace to all eight ranks')
     p.add_argument('--record-routes',action='store_true',help='take untimed Top-K load samples after the benchmark')
     a=p.parse_args()
+    if a.engram_nodes is not None:
+        if a.action not in ('plan','run','all') or a.paired_dummy:
+            p.error('Use --engram-nodes for a standalone eight-rank model run')
+        try:engram_plan(a.engram_nodes)
+        except ValueError as e:p.error(str(e))
     if a.paired_dummy and not (a.action in ('plan','run') and a.weights=='dummy' and a.soc=='a3'
                                and a.profiles in (OVERLAP_EP,TAIL_EP)):
         p.error('Rendezvous is only for a paired A3 dummy screen')
@@ -587,6 +594,7 @@ def main():
               lengths=lens,tokens=a.tokens,repeat=a.repeat,context=a.context,seed=a.seed,
               temperature=a.temperature,draft=a.draft,memory=a.memory,trust_remote_code=a.trust_remote_code,diagnose=a.diagnose,operators=a.operators)
     plan['weights']=a.weights
+    if a.engram_nodes:plan['engram_nodes']=engram_plan(a.engram_nodes)
     if a.paired_dummy:plan['paired_dummy']=True
     if a.eval_prompts:plan['evaluation']=a.eval_spec
     plan['hccl_mode']=a.hccl_mode

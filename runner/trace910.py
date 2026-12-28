@@ -71,6 +71,8 @@ def install(worker, diagnostics=True):
     meta = dict(runner=type(r).__name__, target=inspect_weights(r.model), draft=inspect_weights(getattr(s,'model',None)),
                 speculator=type(s).__name__, sampler=type(getattr(r,'rejection_sampler',None)).__name__,
                 memory=int(torch.npu.memory_allocated()),rank=int(getattr(worker,'rank',0)))
+    if os.getenv('LX_ENGRAM_NODES'):
+        meta['engram_placement']=sys.modules['placement910'].allocation_stats
     meta['hccl_env']={k:os.getenv(k) for k in ('HCCL_OP_EXPANSION_MODE','HCCL_DETERMINISTIC','HCCL_BUFFSIZE')}
     cache=getattr(s,'draft_logits',None)
     if cache is not None:

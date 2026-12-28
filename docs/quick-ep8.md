@@ -328,3 +328,50 @@ python3 -B deploy/ascend/feedback.py --quick "$ROOT_OUT/cross-good" --round "$RO
 ```
 
 对比全部八个 rank 的最大 P50、最大 P95 和对应逻辑 rank。若替换只改善拷贝，查表无变化，保留该负结果。若 `local` 或两类查表仍慢，交换上条命令的两个节点列表，另存为 `cross-good-first`，检验初始化位置影响。不要重跑权重。收到结果后再选引擎改动。
+
+## 04H 分配范围与整步对照
+
+先补 04G 中的反向初始化 `cross-good-first`，只运行缺少的那一次。初始化时用 `--host-nodes "$GOOD_NODES"`，替换缓冲时用 `--host-cross "$HOST_NODES"`。比较两个方向相同分配条件下的 `local`、`dma18k`、`uva`、`reg`，保留各项最慢逻辑 rank、P50、P95。若没有两种查表的完整对照，先补读已有 JSON。大块拷贝改善不能证明实际的两层查表、通信或整步已恢复。
+
+新选项 `--engram-nodes` 只在原生 0.35 `_allocate_host_table` 构造码表与缩放表时临时改变调用线程的 CPU 亲和性。它使用该 worker 当前允许的 CPU 与目标节点的交集。原分配、对齐、注册、后续填充与回收逻辑不变。构造返回或抛错即恢复原亲和性。无内存强绑定，不强制物理页归属，不改变推理阶段的调度策略。默认关闭。参数按逻辑 rank 给八项，数字为经验证且有余量的目标 CPU 节点，`x` 表示该 rank 不动。只替换出现异常的分配，不将整机任务集中到一个节点。若没有合适交集、表注册未验证或没有使用该构造器，保留错误和已有数据，停止本组。
+
+A2 使用 04G 的两套列表和同一设备顺序。原拓扑和替换列表必须各含八项。以下仅用 1214 的配置文件和 dummy，沿用 04B 的内存和空闲核验。设置新的整数轮号。不清缓存，不改驱动，不开启其他整模实验。
+
+```bash
+set -euo pipefail
+umask 077
+: "${HOST_NODES:?原拓扑}" "${GOOD_NODES:?替换分配}" "${DEVICES:?设备顺序}"
+: "${MODEL_DIR:?1214 配置目录}" "${ROUND:?新整数轮号}"
+NODES=$(python3 -B - "$HOST_NODES" "$GOOD_NODES" <<'PY'
+import sys
+sys.path.insert(0,'deploy/ascend')
+from placement910 import node_plan,engram_plan
+a,b=[node_plan(v,8) for v in sys.argv[1:]]
+value=','.join('x' if i==j else str(j) for i,j in zip(a,b))
+engram_plan(value)
+print(value)
+PY
+)
+ROOT_H="runs/04h-r$ROUND"
+[[ ! -e "$ROOT_H" ]]
+IMG_H="dsv41-8rank:a2-04h-$(git rev-parse --short HEAD)"
+common=(--soc a2 --version 0.35 --offline --image "$IMG_H" --devices "$DEVICES")
+if [[ -n "${BASE:-}" ]]; then common+=(--base-image "$BASE"); fi
+env -u MODEL_DIR ./bench8.sh build "${common[@]}" --suite first-ep --build-jobs 8
+h_run() {
+  local tag=$1
+  shift
+  ./bench8.sh run "${common[@]}" --model "$MODEL_DIR" --weights dummy \
+    --profiles fast-qb-wo-overlap-ep --kernel-cores 20 --hccl-mode inherit --sum-method native \
+    --draft graph --seed 77 --temperature 1 --memory 0.90 --context 8192 \
+    --lengths 128,2048 --tokens 256 --repeat 2 --diagnose \
+    --output "$ROOT_H/$tag" "$@"
+  python3 -B deploy/ascend/feedback.py --run "$ROOT_H/$tag" --round "$ROUND" --brief
+}
+h_run placed --engram-nodes "$NODES"
+h_run default
+```
+
+第一组结束就记录结果。如果 `--diagnose` 仅因贪心重放分歧返回非零，在新的 shell 单独跑该次的简报命令，保留失败标记。确认两种长度计时均完整后继续缺失的对照。若存在其他错误不要忽略。只在两个结果有明显差异、怀疑机器状态漂移时，用同一函数 `h_run placed-again --engram-nodes "$NODES"` 补一个反向对照。每次都用新目录。
+
+核对各 rank 的两对 code、scale 均 registered 且 device_table 存在。对比分配时调整的逻辑 rank 数、两种长度 mean、P95、主干图、草稿图、图外时间、worker 偏斜、HBM 与异常项。简报只留逻辑 rank，CPU 节点列表留在本地。若整步无改善，区分表大小、非 Engram 缓冲、HCCL 等待与初始化效应，不直接扩展到全进程绑核。结果不计作真实权重加速，等结果后再安排真权重。

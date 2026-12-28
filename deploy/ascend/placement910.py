@@ -89,3 +89,65 @@ def observe(buffers, proc=Path('/proc/self')):
             item['device_table']=getattr(block,'ptrs',None) is not None
         result[label]=item
     return result
+
+
+def engram_plan(value):
+    """Eight entries in logical rank order. 'x' leaves the inherited affinity alone."""
+    if value is None:
+        return None
+    parts=value.split(',')
+    require(len(parts)==8 and any(v!='x' for v in parts),'Expected eight ranks and at least one node')
+    return [None if v=='x' else node_plan(v,1)[0] for v in parts]
+
+
+def instrument_allocations(cls, plan, get_rank):
+    """Scope affinity to the existing HostUvaBuffer constructor, never to inference."""
+    from functools import wraps
+    original=cls._allocate_host_table
+    require(not getattr(original,'_lx_placed',False),'Duplicate Engram allocation hook')
+    counts={'_codes_uva':0,'_scales_uva':0}
+    stats=dict(counts=counts)
+
+    @wraps(original)
+    def allocate(self,shape,dtype,device,name):
+        rank=get_rank()
+        require(0<=rank<8 and rank==stats.setdefault('rank',rank),'Expected one rank per worker')
+        node=plan[rank]
+        stats['node']=node
+        require(name in counts and self._shared_group is None,'Expected rank-local Engram tables')
+        if node is None:
+            buf=original(self,shape,dtype,device,name)
+        else:
+            with temporary_cpus(node_cpus(node)):
+                buf=original(self,shape,dtype,device,name)
+        counts[name]+=1
+        return buf
+
+    allocate._lx_placed=True
+    cls._allocate_host_table=allocate
+    return stats
+
+
+def install():
+    import torch.distributed as dist
+    from vllm_ascend.models.deepseek_v41.engram.embedding import AscendParallelEngramEmbedding
+    global allocation_stats
+    def rank():
+        require(dist.is_initialized() and dist.get_world_size()==8,'Need eight distributed workers')
+        return dist.get_rank()
+    plan=engram_plan(os.environ['LX_ENGRAM_NODES'])
+    allocation_stats=instrument_allocations(AscendParallelEngramEmbedding,plan,rank)
+
+
+def check_allocations(item, plan):
+    actual=item.get('engram_placement')
+    if plan is None:
+        require(actual is None,'Unexpected Engram allocation hook')
+        return
+    rank=item['rank']
+    require(actual==dict(rank=rank,node=plan[rank],counts={'_codes_uva':2,'_scales_uva':2}),
+            f'Expected two Engram code and scale pairs on rank {rank}')
+    tables=item['target'].get('engram_buffers',[])
+    require(len(tables)==2 and all(isinstance(t.get(k),dict) and
+            t[k].get('registered') is True and t[k].get('device_table') is True
+            for t in tables for k in ('codes','scales')), f'Unverified Engram tables on rank {rank}')

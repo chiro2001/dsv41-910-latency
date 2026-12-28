@@ -175,6 +175,8 @@ def benchmark(root,selected=None):
              sum_method=audit['sum_method'],
              settings=fields(plan,SETTINGS),tp8_w2_k=numbers(audit.get('tp8_w2_k')),
              profiles={},comparisons={},failed_comparisons=audit['failed_comparisons'])
+    if 'engram_nodes' in plan:
+        out['settings']['engram_allocation_ranks']=[i for i,v in enumerate(plan['engram_nodes']) if v is not None]
     if audit.get('weights')=='dummy':
         out.update(weights='dummy',performance_only=True,engram_buckets=audit['engram_buckets'])
     if 'evaluation_count' in audit:

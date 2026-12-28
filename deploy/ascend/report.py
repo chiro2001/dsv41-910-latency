@@ -90,11 +90,18 @@ def check_stream(item, rank, profile, *, run=False, draft='graph'):
                     'The stream worker requires AllGather with contiguous EP8 ownership.')
 
 
-def check_inspection(inspection, profile, soc, w2_k=None, hccl_env=None, sum_method='native'):
+def check_inspection(inspection, profile, soc, w2_k=None, hccl_env=None, sum_method='native', engram_nodes=None):
+    if engram_nodes is not None:
+        require(isinstance(engram_nodes,list) and len(engram_nodes)==8 and
+                any(v is not None for v in engram_nodes) and all(
+                    v is None or type(v) is int and 0<=v<100000 for v in engram_nodes),'Invalid Engram placement')
     if w2_k is None:
         w2_k = 2304 if profile.endswith('-ep') else 288
     require(w2_k in ((2304,) if profile.endswith('-ep') else (288, 320)), 'Unexpected W2 physical K')
     for item in ranks(inspection):
+        if engram_nodes is not None or 'engram_placement' in item:
+            from placement910 import check_allocations
+            check_allocations(item,engram_nodes)
         rank = item['rank']
         if hccl_env is not None:
             require(item.get('hccl_env')==hccl_env,f'Unexpected worker HCCL environment on rank {rank}')
@@ -641,7 +648,10 @@ def report(root, requested=None, *, audit=False):
         w2_k = 2304 if profile.endswith('-ep') else check.get('tp8_w2_k', 288)
         if 'tp8_w2_k' in check:
             require(w2_k is not None and done.get('w2_k') == w2_k, f'{profile} W2 differs from preflight')
-        check_inspection(json.loads((p / 'inspection.json').read_text()), profile, plan['soc'], w2_k, env, sum_method)
+        require(('placement910' in done.get('patches','').split(','))==('engram_nodes' in plan),
+                'Engram allocation patch differs from plan')
+        check_inspection(json.loads((p / 'inspection.json').read_text()), profile, plan['soc'], w2_k, env,
+                         sum_method,plan.get('engram_nodes'))
         warm = json.loads((p / 'canary.json').read_text())
         require(warm['temperature'] == 0 and warm['tokens'] == 64 and warm['seed'] == plan['seed'],
                 f'{profile} missing greedy warmup')

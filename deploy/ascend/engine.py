@@ -266,6 +266,9 @@ def run(a):
     if a.w2_k == 320:
         os.environ['LX_TP8_W2_PAD'] = '1'
     configure_profile(a)
+    if a.engram_nodes:
+        os.environ['LX_ENGRAM_NODES']=a.engram_nodes
+        os.environ['LX_PATCH']=(os.getenv('LX_PATCH','')+',placement910').lstrip(',')
     if a.sum_method!='native':
         os.environ['LX_HIDDEN_SUM']=a.sum_method
         os.environ['LX_PATCH']=(os.getenv('LX_PATCH','')+',reduce910').lstrip(',')
@@ -278,7 +281,9 @@ def run(a):
     inspection = llm.collective_rpc('lx_install', args=(False,))
     save(ROOT / 'inspection.json', inspection)
     from comm910 import settings
-    check_inspection(inspection, a.profile, a.soc, a.w2_k, settings(os.environ), a.sum_method)
+    from placement910 import engram_plan
+    check_inspection(inspection, a.profile, a.soc, a.w2_k, settings(os.environ), a.sum_method,
+                     engram_plan(a.engram_nodes))
     tokenizer = llm.get_tokenizer()
     canary = generate(llm, SamplingParams, prompt(tokenizer, 128), 64, 0., a.seed)
     save(ROOT / 'canary.json', canary)
@@ -341,6 +346,7 @@ def main():
         p.add_argument('--' + name, type=float, required=True)
     p.add_argument('--draft', choices=['graph', 'eager'], required=True)
     p.add_argument('--trust-remote-code', action='store_true')
+    p.add_argument('--engram-nodes')
     p.add_argument('--paired-dummy',action='store_true',help=argparse.SUPPRESS)
     p.add_argument('--weights',choices=('real','dummy'),default='real')
     p.add_argument('--eval-prompts',action='store_true')
@@ -349,6 +355,10 @@ def main():
     p.add_argument('--record-routes',action='store_true')
     p.add_argument('--operators', action='store_true')
     a = p.parse_args()
+    if a.engram_nodes is not None:
+        from placement910 import engram_plan
+        engram_plan(a.engram_nodes)
+        if a.paired_dummy or a.profile=='check':p.error('Expected an independent model run')
     if a.paired_dummy and not (a.weights=='dummy' and a.soc=='a3' and a.profile!='check'):
         p.error('Only A3 dummy measurements may use a rendezvous')
     if a.weights=='dummy' and (a.eval_prompts or a.trust_remote_code):
