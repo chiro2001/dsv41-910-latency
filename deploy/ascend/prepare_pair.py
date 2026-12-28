@@ -24,9 +24,9 @@ def check_coverage(req, mode):
         require(stats is not None and stats['eligible'] == stats['joined'] == n and n > 0
                 and stats['fallback'] == 0 and stats['slots'] == 13*n,
                 f'Incomplete prepare coverage on rank {item["rank"]}: expected {n}, got {stats}')
-        if mode in ('graph', 'check-graph'):
+        if mode in ('graph', 'check-graph','fused','check-fused'):
             require(stats['plans'] == n*5, 'Incomplete T6 plan coverage')
-        if mode in ('front', 'check-front','graph','check-graph'):
+        if mode in ('front', 'check-front','graph','check-graph','fused','check-fused'):
             require(stats['front'] == stats['history'] == n-1 > 0 and stats['warmed'] == 1
                     and stats['audited'] == (n-1 if mode.startswith('check') else 0),
                     f'Incomplete T6 inputs, rank {item["rank"]} got {stats}')

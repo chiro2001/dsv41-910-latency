@@ -16,6 +16,8 @@ def outputs(out):
     def add(name, x):
         if isinstance(x, torch.Tensor) and x.device.type == 'npu' and x.numel():
             items.setdefault((x.data_ptr(), x.numel(), x.dtype), (name, x))
+        elif type(x).__name__ == 'RopeDataProxy':
+            add('rope', x._data)
         elif isinstance(x, dict):
             for y in x.values():
                 add(name, y)
@@ -34,7 +36,8 @@ def outputs(out):
 
 
 class Graph:
-    def __init__(self, r, check):
+    def __init__(self, r, check, fused=False):
+        self.fused = fused
         from vllm.config import CUDAGraphMode
         self.full = CUDAGraphMode.FULL
         self.m = m = r.model_state
@@ -71,14 +74,18 @@ class Graph:
                 raise RuntimeError('No T6 graph audit')
             from collections import Counter
             print('T6_GRAPH_OUTPUTS', Counter(k for k,x in refs.values()),flush=True)
-            self.graph = torch.npu.NPUGraph()
-            self.stream = torch.npu.Stream()
-            # Keep captured views live even between requests and while disabled.
-            self.hold = (b,args)
             self.key = key
-            torch.npu.current_stream().synchronize()
-            with torch.npu.graph(self.graph, stream=self.stream):
-                self.out = self.native(b,mode,*args,**kw)
+            self.hold = (b, args)
+            if self.fused:
+                from prepare_fused910 import Fused
+                self.graph = Fused(b, tables, slots, lambda: self.native(b, mode, *args, **kw))
+                self.out = self.graph.out
+            else:
+                self.graph = torch.npu.NPUGraph()
+                self.stream = torch.npu.Stream()
+                torch.npu.current_stream().synchronize()
+                with torch.npu.graph(self.graph, stream=self.stream):
+                    self.out = self.native(b,mode,*args,**kw)
             self.views = outputs(self.out)
             self.count = sum(k=='flat_slot_mapping' for k,x in self.views.values())
             self.plans = sum(k in ('smla_metadata','qli_metadata') for k,x in self.views.values())
@@ -95,8 +102,11 @@ class Graph:
             if refs.keys()!=self.views.keys():
                 raise RuntimeError(('T6 metadata outputs moved', [refs[i][0] for i in refs.keys()-self.views.keys()]))
             for name,x in self.views.values():
-                if name in ('slot_mapping','flat_slot_mapping','smla_metadata','qli_metadata'):
-                    x.fill_(-777)
+                if name != 'state_pad':
+                    if x.dtype == torch.bool:
+                        x.logical_not_()
+                    else:
+                        x.fill_(-777)
         self.graph.replay()
         if self.check:
             for p, (name,x) in self.views.items():

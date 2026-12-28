@@ -552,14 +552,18 @@ cat "$OUT/fast-qb-wo-overlap-ep/prepare.json"
 
 ### 04P 运行命令
 
-使用原 04H 的四个环境变量和一个新轮号。本轮先测 graph 一组，原版对照包含在同一进程内。
+使用原 04H 的四个环境变量和一个新轮号。本段同时供 04P 和 04Q 使用。04P 设 `export PREP_MODE=graph`，04Q 设 `export PREP_MODE=fused`。一次只启动所选模式，原版对照包含在同一进程内。
 
 ```bash
 set -euo pipefail
 : "${IMG_H:?04H 已建镜像}" "${DEVICES:?原八个设备}" "${NODES:?原放置参数}"
 : "${MODEL_DIR:?1214 目录}" "${ROUND:?新轮号}"
 [[ "$ROUND" =~ ^[1-9][0-9]{0,4}$ ]]
-OUT="runs/ep8-04p-r$ROUND"
+case "${PREP_MODE:?指定 graph 或 fused}" in
+  graph) OUT="runs/ep8-04p-r$ROUND" ;;
+  fused) OUT="runs/ep8-04q-r$ROUND" ;;
+  *) exit 2 ;;
+esac
 [[ ! -e "$OUT" ]]
 docker image inspect --format '{{.Id}}' "$IMG_H"
 ./bench8.sh run --soc a2 --version 0.35 --offline --image "$IMG_H" \
@@ -567,7 +571,7 @@ docker image inspect --format '{{.Id}}' "$IMG_H"
   --profiles fast-qb-wo-overlap-ep --kernel-cores 20 --engram-nodes "$NODES" \
   --hccl-mode inherit --sum-method native --draft graph --seed 77 \
   --temperature 1 --memory 0.90 --context 8192 --lengths 128,2048 \
-  --tokens 256 --repeat 2 --prepare-t6 graph --prepare-cpu --output "$OUT"
+  --tokens 256 --repeat 2 --prepare-t6 "$PREP_MODE" --prepare-cpu --output "$OUT"
 D="$OUT/fast-qb-wo-overlap-ep"
 cat "$D/prepare.json"
 python3 - "$D/prepare-cpu.jsonl" <<'PY'
@@ -582,4 +586,32 @@ for line in open(sys.argv[1]):
 PY
 ```
 
-读 `prepare.json` 和 `prepare.jsonl` 的 off / graph 配对，检查两个长度的 checked_steps、long_checked_steps、greedy_match、long_greedy_match 以及每个种子的 same_output 和 same_counters。逐步校验失败、未完整覆盖或计时中重建图会终止。贪心摘要和随机输出差异会保留，不能当作精度通过。主机调用可与前一张图的计算重叠，不能把主机缩短的时间直接算成整步收益。最终以无插桩的配对均值与 P95 为准。
+读 `prepare.json` 和 `prepare.jsonl` 的 off 与所选模式配对，检查两个长度的 checked_steps、long_checked_steps、greedy_match、long_greedy_match 以及每个种子的 same_output 和 same_counters。逐步校验失败、未完整覆盖或计时中重建图会终止。贪心摘要和随机输出差异会保留，不能当作精度通过。主机调用可与前一张图的计算重叠，不能把主机缩短的时间直接算成整步收益。最终以无插桩的配对均值与 P95 为准。
+
+## 04Q 直接合并元数据
+
+`--prepare-t6 fused` 与 graph 使用相同的融合输入和原版对照。区别是把元数据图改成一次 Triton 发射。首次校验从原版取得实际页映射、计划表、旋转位置编码缓存和 C2 压缩器的输入输出。只缓存当前进程内的地址和布局。每步从设备读取真实长度、块号和位置，拒绝采样后无需 CPU 猜测推进步幅。
+
+| Vector 分块编号 | 本轮工作 |
+|---|---|
+| 0–12 | 13 组二维和一维槽位。第 0 块另写长度、压缩长度和余数 |
+| 13–17 | 3 份 SMLA、2 份索引计划，每份 1024 个 int32 |
+| 18–29 | 两组 RoPE，每组六行，读取对应位置的 cos 和 sin |
+| 30–35 | C2 压缩器状态、有效掩码、源位置和源 RoPE |
+
+以上是程序分块，实际运行由设备调度。所有分块读取同一份输入长度，没有跨块的读后写等待。不替换 T5、预填充、注意力主计算、权重访问或 HCCL。仅用于相同的 1214 BS1 结构，布局不符时测试中止。运行时先设 `export PREP_MODE=fused`，再执行[上方共用命令](#04p-运行命令)。在该组 prepare.json 中比较 off 与 fused，比较不同实验时先看各自同一引擎的配对差值。
+
+### 单 DIE 兼容性对照
+
+使用 910C 单 DIE、逻辑 EP8 裁剪、dummy、v0.35、20 Cube 网格和本地开发算子，BS1 T6K5，输出 256，种子 77 和 78，顺序 AB、BA。两种配置分别在两台机器上独立对照。每个均值合并 78 个间隔。原版列为同一运行关闭 prepare 开关的结果。单位均为 ms。两次短输入诊断得到的 metadata 仅计主机调用，不计入正式 step 样本。
+
+| 模式 | 配置 | L128 原版 → 候选 | L2048 原版 → 候选 | L128 / L2048 候选 P95 | 候选按 4.661 折算 tok/s | metadata 主机均值变化 |
+|---|---|---|---|---|---|---|
+| graph 初测 | overlap-ep | 9.375 → 9.499 | 10.505 → 10.694 | 10.795 / 11.884 | 491 / 436 | 3.436 → 0.075 |
+| graph 初测 | tail-ep | 9.290 → 9.412 | 10.404 → 10.650 | 10.611 / 11.840 | 495 / 438 | 3.420 → 0.075 |
+| graph 复测 | overlap-ep | 9.321 → 9.483 | 10.514 → 10.705 | 10.700 / 11.852 | 492 / 435 | 3.444 → 0.078 |
+| graph 复测 | tail-ep | 9.128 → 9.410 | 10.379 → 10.618 | 10.634 / 11.812 | 495 / 439 | 3.226 → 0.077 |
+| fused | overlap-ep | 9.279 → 9.187 | 10.493 → 10.390 | 10.472 / 11.974 | 507 / 449 | 3.365 → 0.094 |
+| fused | tail-ep | 9.178 → 9.148 | 10.424 → 10.366 | 10.350 / 11.550 | 509 / 450 | 3.363 → 0.098 |
+
+初测比较 40 个元数据视图，复测和直接合并额外检查 4 个 RoPE 视图。在两种配置上，两个模式的两种长度都通过各 63 步的贪心校验，同种子输出与接受计数也一致。直接合并的 8 次配对均值均下降，4 组 P95 有 3 组上升。最差的一组 P95 从 11.629 升至 11.974 ms。两种模式都显著缩短了元数据的主机调用，独立图在这批单 DIE 测试里增加了整步时间。结果仅用于筛选下一步候选。不能由此推算八路加速或真实权重精度。

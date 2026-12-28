@@ -351,7 +351,7 @@ def main():
     p.add_argument('--trust-remote-code', action='store_true')
     p.add_argument('--engram-nodes')
     p.add_argument('--prepare-cpu',action='store_true',help='post-run thread CPU, page faults and scheduling during T6')
-    p.add_argument('--prepare-t6', choices=('slots','front','graph'))
+    p.add_argument('--prepare-t6', choices=('slots','front','graph','fused'))
     p.add_argument('--paired-dummy',action='store_true',help=argparse.SUPPRESS)
     p.add_argument('--weights',choices=('real','dummy'),default='real')
     p.add_argument('--eval-prompts',action='store_true')

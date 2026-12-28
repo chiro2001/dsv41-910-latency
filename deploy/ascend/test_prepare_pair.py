@@ -49,7 +49,7 @@ class TestPrepare(unittest.TestCase):
             pair.check_coverage(dict(details=sample('check')['details'][:-1]),'check')
 
     def test_front_audit(self):
-        for mode in ('front','check-front','graph','check-graph'):
+        for mode in ('front','check-front','graph','check-graph','fused','check-fused'):
             req = sample(mode)
             for d in req['details']:
                 d['rows'].append(dict(t=6,k=5,new=0))
@@ -57,7 +57,7 @@ class TestPrepare(unittest.TestCase):
                      front=1, history=1, plans=10, audited=int(mode.startswith('check')), checked=2*int(mode.startswith('check')))
             self.assertEqual(len(pair.check_coverage(req,mode)),8)
             fields = ['slots','warmed','history','front']
-            if 'graph' in mode:
+            if 'graph' in mode or 'fused' in mode:
                 fields.append('plans')
             for key in fields:
                 stats = req['details'][-1]['prepare_t6']
@@ -166,3 +166,28 @@ class TestPrepare(unittest.TestCase):
                              'off','cpu-on','cpu-off','front','cpu-on','cpu-off','off'])
             data = [json.loads(x) for x in (Path(name)/'prepare-cpu.jsonl').read_text().splitlines()]
             self.assertEqual([d['mode'] for d in data],['off','off','front','front'])
+
+    def test_mount_order_and_unchanged_control(self):
+        a = SimpleNamespace(docker='docker',model=Path('/weights-test'),image_id='sha256:test',
+                soc='a2',lengths='128,2048',tokens=256,repeat=2,context=8192,memory=.90,
+                draft='graph',temperature=1.,seed=77,weights='dummy',eval_prompts=None,
+                hccl_mode='inherit',sum_method='native',kernel_cores='20',trust_remote_code=False,
+                diagnose=False,operators=False,rank_trace=False,record_routes=False,
+                timeout=60,prepare_t6='graph',prepare_cpu=True,tp8_w2_k=320)
+        with tempfile.TemporaryDirectory() as name, patch.object(host.subprocess,'Popen') as launch:
+            launch.return_value.wait.return_value = 0
+            (Path(name)/'done.json').write_text('{}')
+            for profile, mode in [('fast-qb-wo-overlap-ep','graph'),('check','graph'),
+                                  ('fast-qb-wo-overlap-ep',None)]:
+                a.prepare_t6 = mode
+                host.run_one(a,[],Path(name),profile)
+                args = launch.call_args.args[0]
+                i = args.index(a.image_id)
+                if mode and profile != 'check':
+                    self.assertEqual(args[i-len(host.prepare_overlay()):i],host.prepare_overlay())
+                    self.assertIn('--prepare-cpu',args[i:])
+                    self.assertEqual(args[args.index('--prepare-t6')+1],mode)
+                else:
+                    self.assertNotIn('--prepare-cpu',args)
+                    self.assertNotIn('--prepare-t6',args)
+                    self.assertNotIn(host.prepare_overlay()[1],args)
