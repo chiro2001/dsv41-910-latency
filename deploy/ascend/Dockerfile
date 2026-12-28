@@ -15,6 +15,7 @@ ARG REUSE=0
 ARG CORE=0
 ARG BUILD_JOBS=6
 LABEL io.dsv41.tail=${CORE}
+LABEL io.dsv41.weights-v2=1
 LABEL io.dsv41.core=${CORE}
 LABEL io.dsv41.ep-grid=${CORE}
 LABEL io.dsv41.ep-overlap=${CORE}

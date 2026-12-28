@@ -1,0 +1,160 @@
+"""Concurrent local probes plus an isolated 88-reduction graph. No model or compiler."""
+from datetime import timedelta
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+from statistics import mean, median
+
+from board import classify
+from weights import require
+
+# Latencies are per call, except for the entire 81 T6 + 7 T5 reduction sequence.
+REPEATS = 32
+CASES = ('copy128m', 'h2d2m', 'wo_b', 'w1_6', 'w2_6', 'reduce88')
+
+
+def summary(rows, world, soc):
+    require(world in (2,4,8) and len(rows)==world and soc in ('a2','a3'), 'Incomplete group')
+    out=dict(soc=soc,world=world,replays=REPEATS,unit='us',cases={})
+    for i,row in enumerate(rows):
+        require(row['soc']==soc and row['rank']==i and row['world']==world and
+                row['checked'] is True and set(row['times'])==set(CASES), 'Rank evidence mismatch')
+    for key in CASES:
+        times=[r['times'][key] for r in rows]
+        require(all(len(t)==REPEATS and all(type(v) in (float,int) and math.isfinite(v)
+                    and v>0 for v in t) for t in times), 'Invalid event samples')
+        p50=[median(t) for t in times]
+        p95=[sorted(t)[math.ceil(.95*REPEATS)-1] for t in times]
+        out['cases'][key]=dict(means_us=[mean(t) for t in times],p50_us=p50,p95_us=p95,
+                              slowest_p50=p50.index(max(p50)),max_over_median=max(p50)/median(p50))
+    return out
+
+
+def collect(path, world, soc):
+    ranks=[json.loads((path/f'probe-{i}.json').read_text()) for i in range(world)]
+    return summary(ranks,world,soc)
+
+
+def worker(path, world, soc):
+    import torch
+    import torch_npu
+    import torch.distributed as dist
+
+    r=int(os.environ['LOCAL_RANK'])
+    torch.set_num_threads(1)
+    torch.npu.set_device(r)
+    require(classify(torch.npu.get_device_name(r))==soc, 'Different SoC than requested')
+    torch.npu.config.allow_internal_format=True
+    stream=torch.npu.Stream()
+    dist.init_process_group(backend='hccl',timeout=timedelta(minutes=3))
+    data={}
+    try:
+        require(dist.get_rank()==r and dist.get_world_size()==world, 'Unexpected rank')
+        torch.npu.set_stream(stream)
+
+        def bench(key, fn, check, calls=1, reset=None, capture=True):
+            for _ in range(3):
+                if reset:reset()
+                fn()
+            stream.synchronize()
+            check()
+            if capture:
+                g=torch.npu.NPUGraph()
+                if reset:reset()
+                stream.synchronize()
+                with torch.npu.graph(g,stream=stream):
+                    fn()
+                fn=g.replay
+            dist.barrier()
+            stream.synchronize()
+            events=[]
+            for j in range(REPEATS+4):
+                a,b=(torch.npu.Event(enable_timing=True) for _ in range(2))
+                if reset:reset()
+                a.record()
+                fn()
+                b.record()
+                if j>=4:events.append((a,b))
+            stream.synchronize()
+            check()
+            data[key]=[round(a.elapsed_time(b)*1000/calls,5) for a,b in events]
+
+        def copies():
+            src=torch.full((128*2**20,),r+1,dtype=torch.uint8,device='npu')
+            dst=torch.empty_like(src)
+            def verify():
+                require(torch.equal(src,dst),'Incorrect device copy')
+            bench('copy128m',lambda:dst.copy_(src),verify)
+            host=torch.full((2*2**20,),r+2,dtype=torch.uint8,pin_memory=True)
+            target=dst[:host.numel()]
+            def check_host():
+                require(torch.equal(target.cpu(),host),'Incorrect host copy')
+            bench('h2d2m',lambda:target.copy_(host,non_blocking=True),check_host,capture=False)
+
+        def projection():
+            x=torch.ones((6,1024),dtype=torch.bfloat16,device='npu')
+            w=torch.ones((40,5120,1024),dtype=x.dtype,device=x.device)
+            y=torch.empty((40,6,5120),dtype=x.dtype,device=x.device)
+            def run():
+                for i in range(40):
+                    torch.mm(x,w[i].t(),out=y[i])
+            def check():
+                require((y.cpu()==1024).all().item(),'Incorrect BF16 projection')
+            bench('wo_b',run,check,40)
+
+        def grouped(key,k,n):
+            # Six rows per call. Rotate eight sets of six experts across one full EP rank.
+            w=torch.full((48,k,n//2),0x11,dtype=torch.int8,device='npu')
+            w=torch_npu.npu_format_cast(w,29).view(torch.int32).contiguous()
+            scale=torch.full((48,1,n),0x3f800000,dtype=torch.int64,device='npu')
+            bias=torch.full((48,n),float(8*k),dtype=torch.float32,device='npu')
+            # This CANN path can overwrite INT8 input in place during packing.
+            # Restore outside the timed graph and use a different slice for each call.
+            x=torch.ones((8,6,k),dtype=torch.int8,device='npu')
+            sx=torch.ones(6,dtype=torch.float32,device='npu')
+            # Give each launch an independent, zero-offset group-list tensor.
+            groups=[torch.tensor([int(j//6==i) for j in range(48)],dtype=torch.int64,device='npu')
+                    for i in range(8)]
+            outputs=[]
+            def run():
+                outputs.clear()
+                for i in range(8):
+                    outputs.append(torch_npu.npu_grouped_matmul(
+                        [x[i]],[w],scale=[scale],bias=[bias],per_token_scale=[sx],
+                        split_item=2,group_type=0,group_list=groups[i],group_list_type=1,
+                        output_dtype=torch.bfloat16)[0])
+            def check():
+                require(len(outputs)==8 and all(t.shape==(6,n) and (t.cpu()==k).all().item()
+                        for t in outputs),'Incorrect W4A8 result '+key)
+            bench(key,run,check,8,reset=lambda:x.fill_(1))
+
+        def reductions():
+            buf=torch.empty((81*6+7*5,5120),dtype=torch.bfloat16,device='npu')
+            tiles=buf[:486].split(6)+buf[486:].split(5)
+            def run():
+                for x in tiles:dist.all_reduce(x)
+            def check():
+                require((buf.cpu()==world*(world+1)//2).all().item(),'Incorrect TP8 reduction')
+            bench('reduce88',run,check,reset=lambda:buf.fill_(r+1))
+
+        copies()
+        projection()
+        grouped('w1_6',5120,4608)
+        grouped('w2_6',2304,5120)
+        reductions()
+        row=dict(soc=soc,rank=r,world=world,checked=True,times=data)
+        with (path/f'probe-{r}.json').open('x') as out:
+            json.dump(row,out,allow_nan=False)
+    finally:
+        dist.destroy_process_group()
+
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser()
+    p.add_argument('--soc',choices=['a2','a3'],required=True)
+    p.add_argument('--world',choices=[2,4,8],type=int,required=True)
+    p.add_argument('--dir',type=Path,default=Path('/results'))
+    a=p.parse_args()
+    worker(a.dir,a.world,a.soc)

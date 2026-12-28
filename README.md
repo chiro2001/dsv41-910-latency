@@ -1,6 +1,6 @@
 # DeepSeek V4.1 Flash on Ascend 910B / 910C
 
-**八卡测试入口**　请先读[本轮任务与离线结果导出](docs/agent-next.md)，再选择组别。任务 03 先用 `--suite first-ep` 测量 EP8 候选，先看首组快报，再看原生对照。后续按任务编号决定是否加载模型。日常开发可用[单卡无权重测试](docs/micro-910.md)。
+**八卡测试入口**　请先读[任务 04](docs/quick-ep8.md)。`quick-check` 免编译、无模型。八卡筛选用 `--weights dummy`，真实权重验收可用 `--eval-prompts` 复用同一引擎。另见[单卡微基准](docs/micro-910.md)和[完整指南](docs/agent-bench8.md)。
 
 **W4A8 低时延推理实验** · [MITNC-1.1](LICENSE) · [算子清单与 SuperKernel](docs/kernels-910.md) · [八卡验证计划](docs/tp8-plan.md) · [计时方法](docs/measurement.md)
 

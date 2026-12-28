@@ -1,0 +1,84 @@
+# 八卡任务 04 · 先找慢在哪一段
+
+**顺序为 04A 无权重检查 → 04B 八卡 dummy → 04C 按结果复测 → 04D 真权重验收。** 03A 已开始的真实权重候选与同镜像原生对照照常完成，保留已有 03B 结果。暂缓尚未启动的 03C、单独 GSM8K 加载和旧套件。已有任务运行时不抢卡。先记录当前轮号、版本和实际运行的组别。每项完成即记录结果，不等下一项。
+
+## 04A · 当前优先级最高，零模型加载
+
+在仓库根目录执行。先确认已获准的八个逻辑设备均空闲。使用 0.35 openEuler 基础镜像即可，无需组装镜像。首项不编译算子。用同一批八个设备做两次，检查是否总是同一 rank 慢。记录逻辑编号顺序，仅在本地保存设备映射。不要在同机同时编译或跑其他基准。
+
+```bash
+set -euo pipefail
+umask 077
+: "${DEVICES:?八个逻辑设备，以逗号分隔}" "${ROUND:?新的整数轮号}"
+SOC=${SOC:-a2}
+case "$SOC" in a2) GRID=20 ;; a3) GRID=auto ;; *) exit 2 ;; esac
+ROOT_OUT="runs/04-r$ROUND"
+[[ ! -e "$ROOT_OUT" ]]
+common=(--soc "$SOC" --version 0.35 --offline)
+for i in 1 2; do
+  env -u MODEL_DIR ./bench8.sh quick-check "${common[@]}" --devices "$DEVICES" \
+    --output "$ROOT_OUT/quick-$i" --timeout 600
+done
+```
+
+读取 `quick-1/quick.json` 和 `quick-2/quick.json`。每项 32 个样本，报告各 rank P50、P95、最慢逻辑 rank、最大 P50 与八卡 P50 中位数的比值，单位 μs。只有最后一项包含归约。各项的起点用一次不计时的组内屏障对齐。
+
+| 项目 | 实际测量 | 可排查 |
+|---|---|---|
+| copy128m | 128 MiB 设备拷贝 | 本卡内存路径和争用 |
+| h2d2m | 2 MiB 锁页主存到设备异步拷贝，非图 | 主机传输抖动，不能模拟随机 Engram 查表 |
+| wo_b | 40 组独立 BF16 矩阵，6×1024 乘 1024×5120 | 每次投影用时，观察 Cube 和读权 |
+| w1_6、w2_6 | EP8 本地 48 专家，6 行分给 6 个专家，8 次覆盖全部专家。CANN W4A8 GMM，W1 不含激活 | 同形状算子跨 rank 差距，和自研融合核分开 |
+| reduce88 | 原生 BF16 AllReduce，81 次 T6、7 次 T5 | 整条序列总耗时，不能直接相加到引擎时间 |
+
+若两次都是同一 rank 在独立计算上慢约 20% 以上，优先在空闲条件下检查该设备的频率、功耗限制、温度、其他负载、CPU 亲和性和 NUMA，另取中位 rank 作对照。20% 仅作排查提示。若所有计算项接近且归约偏大，先复用或补做 [03B 通信对照](agent-next.md#03b--卡间通信)，核对 HCCL 配置和链路。各 rank 整步均值相近无法排除同步等待。不要改机器配置或停止他人任务。
+
+04A 第二项按实际慢项挑一项。专家优先用 4 份独立权重、16 个样本、同一路由重放。若只怀疑 Wo 则改用 `wo-check`。没有历史对照时保留原始数值，避免仅凭单个绝对阈值归因。
+
+```bash
+DEVICE=${DEVICE:-${DEVICES%%,*}}
+env -u MODEL_DIR ./bench8.sh micro "${common[@]}" --devices "$DEVICE" \
+  --micro-suite ep --micro-layers 4 --micro-samples 16 --micro-owner busy \
+  --kernel-cores "$GRID" --build-jobs 8 --output "$ROOT_OUT/micro-ep"
+python3 -B deploy/ascend/feedback.py --micro "$ROOT_OUT/micro-ep/micro.json" --round "$ROUND"
+```
+
+## 04B · 真实八路通信，dummy 性能筛选
+
+先确认基础镜像实际是 A2 的 `v0.35.0rc1-openeuler` 或 A3 的 `v0.35.0rc1-a3-openeuler`。设置 `MODEL_DIR` 为 1214 W4A8 目录或对应配置目录。只需 config、量化描述、tokenizer 和 tokenizer_config 四个 JSON。可附带 chat_template.jinja 和 configuration.json。宿主机复制白名单文件到独立临时目录，容器只读挂载这份目录。没有模型分片挂载，不读取 safetensors 索引，不启用远程代码。保留全部文本层、384/128 个专家和两处 Engram 主机查询，哈希桶缩到 8192。各卡仍需初始化实际大小的专家张量。
+
+```bash
+: "${MODEL_DIR:?1214 配置目录}"
+IMG="dsv41-8rank:$SOC-04-$(git rev-parse --short HEAD)"
+layout=(--suite first-ep --kernel-cores "$GRID" --draft graph --sum-method native
+        --hccl-mode inherit --context 8192 --memory 0.90 --lengths 128,2048
+        --seed 77 --temperature 1.0)
+args=("${common[@]}" --devices "$DEVICES" --model "$MODEL_DIR" --image "$IMG" "${layout[@]}")
+./bench8.sh plan "${args[@]}" --weights dummy --tokens 256 --repeat 2
+if ! docker image inspect "$IMG" >/dev/null 2>&1; then
+  ./bench8.sh build "${args[@]}" --build-jobs 8
+fi
+./bench8.sh run "${args[@]}" --weights dummy --tokens 256 --repeat 2 --output "$ROOT_OUT/dummy"
+python3 -B deploy/ascend/feedback.py --run "$ROOT_OUT/dummy" --brief --round "$ROUND"
+```
+
+候选 `fast-qb-wo-overlap-ep` 先跑，原生 `native-ep` 后跑。若时间紧，先在首组完成后单独导出 `--profiles fast-qb-wo-overlap-ep`。保留加载秒数、mean、P50、P95、4661/mean_ms、接受长度、网格、回退、显存。若比较因 canary 失败，保留失败状态，独立执行导出并标记为观测值。其他错误先看对应的 engine.log。dummy 的路由、接受长度、缓存命中和实际 tok/s 与真实模型有差异。禁止用 dummy 报精度、推算真实吞吐或当作真实路由样本。
+
+## 04C · 按结果选择下一项
+
+- 两组一起慢，先检查 04A 与通信。若没有解释，给较慢的组单独跑一次 dummy，使用 `--profiles 组名` 替换 `--suite first-ep`，追加 `--diagnose --rank-trace --record-routes`，新输出目录。核对 T6、T5、图间时间、通信等待、各 rank 最晚到达次数与最忙专家数。若仅候选慢，将 `--suite first-ep` 替换为 `--profiles fast-qb-wo-core-ep,fast-qb-wo-overlap-ep`，只改变共享专家的并行方式。
+- dummy 正常而真实权重慢，先比同机的 CPU、I/O、主机内存、换页、锁页、NUMA 和 Engram 路径。加载慢不能直接解释稳态慢。利用已有真实轨迹核对路由。只有真实路径可复现时，再做一次带诊断的真实候选。
+- 单算子更快、整步持平或回退时保留原档。先看目标阶段有没有缩短，再看是否挤占并行分支。值得晋级的候选在两个输入长度均复测，交换启动顺序并恢复 512 token、3 次重复，检查 P95 和有效覆盖。
+
+## 04D · 真权重一次加载兼做性能和精度
+
+仅在定位需要真实权重或候选进入验收时做。沿用同镜像、同引擎参数。每个组独立加载一次，在所有性能请求与可选诊断完成后，用同一个引擎执行评测。已取得可比的基线时只跑候选。按原有评测脚本生成官方 8-shot chat 的 GSM8K-200 输入，固定题序。每行是只含 `prompt_token_ids` 的 JSON 对象，每题加 512 个输出 token 不能超过上下文。只读挂载本地文件。没有评测输入时省去 `--eval-prompts`，不要自动再加载一次模型。
+
+```bash
+: "${EVAL_IDS:?本地已分词的评测 JSONL}" "${REAL_ROUND:?真实权重新轮号}"
+./bench8.sh run "${args[@]}" --weights real --tokens 512 --repeat 3 --diagnose \
+  --eval-prompts "$EVAL_IDS" --output "$ROOT_OUT/real"
+python3 -B deploy/ascend/feedback.py --run "$ROOT_OUT/real" --brief --round "$REAL_ROUND"
+```
+
+每组本地 `eval-output.jsonl` 含从 0 开始的 index 和 token_ids。温度为 0，允许 EOS。用原有评测脚本按相同 tokenizer 解码及 `####` 数值规则评分，核对题数、正确数和逐题翻转。只将汇总正确数通过 `--gsm8k 组名=正确数/200` 附给对应的真实权重结果。评测输入、输出及未脱敏日志留在本地。

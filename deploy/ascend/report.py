@@ -4,7 +4,7 @@ import math
 from statistics import mean, median
 
 from board import classify
-from weights import require
+from weights import DUMMY_BUCKETS, DUMMY_ROWS, require
 
 AUX_TP = 'fast-qb-wo-nz-draft-aux'
 AUX_EP = 'fast-qb-wo-stream-aux-ep'
@@ -482,18 +482,28 @@ def audit_pair(a, b, same_output):
 
 def validate_options(opt, profile, plan):
     spec = opt['speculative_config']
-    require(opt['model'] == '/weights' and opt['load_format'] == 'safetensors'
+    load='dummy' if plan.get('weights')=='dummy' else 'safetensors'
+    require(opt['model'] == '/weights' and opt['load_format'] == load
             and opt['quantization'] == 'ascend' and opt['tensor_parallel_size'] == 8
             and opt['max_num_seqs'] == 1 and opt['enable_expert_parallel'] == profile.endswith('-ep')
             and opt['engram_config']['cpu_offload'] is True and not opt['enable_prefix_caching']
             and opt['gpu_memory_utilization'] == plan['memory'] and opt['max_model_len'] == plan['context']
             and spec == dict(method='dspark', num_speculative_tokens=5, draft_sample_method='probabilistic',
                              enforce_eager=plan['draft'] == 'eager'),
-            f'{profile} differs from real TP8 DSpark plan')
+            f'{profile} differs from {plan.get("weights","real")} TP8 DSpark plan')
 
 
 def report(root, requested=None, *, audit=False):
     plan = json.loads((root / 'plan.json').read_text())
+    weights=plan.get('weights','real')
+    ck=plan['checkpoint']
+    require(weights in ('real','dummy') and ck.get('weights','real')==weights,
+            'Checkpoint and planned weights differ')
+    if weights=='dummy':
+        require(not plan.get('evaluation') and not plan.get('trust_remote_code') and
+                ck.get('engram_buckets')==DUMMY_BUCKETS and ck.get('engram_rows')==DUMMY_ROWS and
+                ck.get('shards')==0 and ck.get('bytes')==0, 'Invalid dummy benchmark settings')
+        print('DUMMY performance screen only. No accuracy or validated speedup.')
     check = json.loads((root / 'check/done.json').read_text())
     require(check['hccl'] == 'passed' and len(check['chips']) == 8 and check['soc'] == plan['soc']
             and check['checkpoint'] == plan['checkpoint'], 'Incomplete device or checkpoint preflight')
@@ -504,6 +514,9 @@ def report(root, requested=None, *, audit=False):
         out = dict(soc=plan['soc'], draft=plan['draft'], tokens=plan['tokens'],
                    temperature=plan['temperature'], tp8_w2_k=check.get('tp8_w2_k'),
                    profiles={}, comparisons={})
+    out['weights']=weights
+    if weights=='dummy':
+        out.update(performance_only=True,engram_buckets=DUMMY_BUCKETS)
     sum_method=plan.get('sum_method','native')
     require(sum_method in ('native','gather','fp32') and check.get('sum_method','native')==sum_method
             and (sum_method=='native' or plan['draft']=='graph'), 'Hidden sum preflight mismatch')
@@ -586,6 +599,17 @@ def report(root, requested=None, *, audit=False):
         require(done.get('rank_trace',False) is plan.get('rank_trace',False) and
                 (not plan.get('rank_trace') or plan.get('operators')),f'{profile} rank trace plan mismatch')
         require(done.get('diagnose', False) is diagnosed, f'{profile} diagnostic plan mismatch')
+        require(done.get('evaluation') == plan.get('evaluation'), f'{profile} evaluation inputs differ')
+        if plan.get('evaluation'):
+            with (p/'eval-output.jsonl').open() as rows:
+                count=0
+                for count,line in enumerate(rows,1):
+                    item=json.loads(line)
+                    require(item['index']==count-1 and 0<len(item['token_ids'])<=512 and
+                            all(type(t) is int and 0<=t<129280 for t in item['token_ids']),
+                            f'{profile} invalid evaluation output')
+                require(count==plan['evaluation']['count'], f'{profile} incomplete evaluation')
+            out['evaluation_count']=count
         validate_options(done['options'], profile, plan)
         w2_k = 2304 if profile.endswith('-ep') else check.get('tp8_w2_k', 288)
         if 'tp8_w2_k' in check:
@@ -750,6 +774,9 @@ def report(root, requested=None, *, audit=False):
             failed.append(key)
             print(f'SKIP {key} due to a greedy measured-output mismatch')
             continue
+        if weights=='dummy':
+            print(f'{key} dummy observation only')
+            continue
         if plan.get('suite') == 'first-ep' and not diagnosed:
             comp['greedy_replay_match'] = None
             print(f'{key} observation only. Greedy replay has not been measured.')
@@ -766,7 +793,7 @@ def report(root, requested=None, *, audit=False):
                 f = comp[n]['decode_factors']
                 print(f"  step x{f['step_factor']:.5f} * tokens/step x{f['length_factor']:.5f} "
                       f"* timing x{f['timing_factor']:.5f}, identical outputs {sum(same.values())}/{len(same)}")
-    if audit:
+    if audit or weights=='dummy':
         out['failed_comparisons'] = failed
     save(dest, out)
     if plan.get('operators'):

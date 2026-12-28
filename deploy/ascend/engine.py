@@ -1,4 +1,4 @@
-"""Real-weights, single-request DSpark benchmark. Invoked inside the image."""
+"""Eight-rank, single-request DSpark benchmark. Invoked inside the image."""
 import argparse
 from copy import deepcopy
 import hashlib
@@ -15,10 +15,11 @@ from board import classify
 from report import (AUX_PROFILES, W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES, SPARSE_PROFILES, DUAL_PROFILES, INVERSE_PROFILES, ADD_PROFILES, PROFILES,
                     NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, CORE_PROFILES, REUSE_PROFILES,
                     EP_OVERLAP, TP_OVERLAP, TAIL_PROFILES, TAIL_DQ, check_inspection, measure, save)
-from weights import require, validate
+from weights import dummy_snapshot, require, validate
 
 ROOT = Path('/results')
 MODEL = Path('/weights')
+EVAL = Path('/eval-prompts.jsonl')
 PATCHES = 'kv910,slot910,qkv910,mhc.exact.fast.adapter'
 AUX_PATCHES = 'meta910,engram910,scan910,dynamic910'
 
@@ -62,7 +63,7 @@ def check(soc, checkpoint, test_tp8, sum_method='native'):
 
 def llm_options(a):
     return dict(
-        model=str(MODEL), load_format='safetensors', tokenizer_mode='deepseek_v41',
+        model=str(MODEL), load_format='dummy' if a.weights=='dummy' else 'safetensors', tokenizer_mode='deepseek_v41',
         worker_extension_cls='trace910.TimingExtension', distributed_executor_backend='mp',
         trust_remote_code=a.trust_remote_code, enable_expert_parallel=a.profile.endswith('-ep'),
         tensor_parallel_size=8, max_num_seqs=1, max_model_len=a.context,
@@ -97,6 +98,39 @@ def prompt(tokenizer, length):
 
 def digest(ids):
     return hashlib.sha256(json.dumps(ids, separators=(',', ':')).encode()).hexdigest()
+
+
+def eval_inputs(path, context):
+    """Only token IDs. Keep test text, answer keys and scoring outside the image."""
+    require(path.stat().st_size <= 32 * 2**20, 'Evaluation input exceeds 32 MiB')
+    raw = path.read_bytes()
+    rows = []
+    for i, line in enumerate(raw.splitlines(), 1):
+        record = json.loads(line)
+        require(isinstance(record,dict) and set(record)=={'prompt_token_ids'},
+                f'Expected only prompt_token_ids on evaluation line {i}')
+        ids = record['prompt_token_ids']
+        require(isinstance(ids,list) and 0 < len(ids) <= context-512
+                and all(type(x) is int and 0<=x<129280 for x in ids),
+                f'Invalid IDs or insufficient context on evaluation line {i}')
+        rows.append(ids)
+    require(1<=len(rows)<=200, 'Expected 1 to 200 evaluation prompts')
+    return rows, dict(count=len(rows),sha256=hashlib.sha256(raw).hexdigest(),
+                      temperature=0,max_tokens=512)
+
+
+def evaluate(llm, sampling, ids_list):
+    """Generate locally with the same LLM instance only after the timing stream closes."""
+    with (ROOT/'eval-output.jsonl').open('x') as out:
+        for i,ids in enumerate(ids_list):
+            params=sampling(temperature=0.,max_tokens=512,ignore_eos=False,detokenize=False)
+            result=llm.generate([{'prompt_token_ids': ids}],params,use_tqdm=False)[0]
+            require(list(result.prompt_token_ids)==ids, 'Evaluation token IDs changed')
+            tokens=list(result.outputs[0].token_ids)
+            require(0<len(tokens)<=512, 'Unexpected evaluation output length')
+            out.write(json.dumps(dict(index=i,token_ids=tokens))+'\n')
+            out.flush()
+    print('Untimed evaluation outputs',len(ids_list),flush=True)
 
 
 def generate(llm, sampling, ids, n, temperature, seed):
@@ -210,6 +244,8 @@ def run(a):
     for k in list(os.environ):
         if k.startswith('LX_'):
             del os.environ[k]
+    # This legacy worker switch requests inspection of all physical ranks.
+    # Weights are determined exclusively by llm_options and checked in report.py.
     os.environ['DSV41_REAL_BENCH'] = '1'
     require(a.w2_k in ((2304,) if a.profile.endswith('-ep') else (288, 320)), 'Invalid W2 layout')
     if a.w2_k == 320:
@@ -251,7 +287,9 @@ def run(a):
     if a.record_routes:
         from route_data import collect
         collect(llm, generate, prompt, SamplingParams, tokenizer, a, ROOT)
-    return dict(options=options, record_routes=a.record_routes, diagnose=a.diagnose, operators=a.operators, rank_trace=a.rank_trace, w2_k=a.w2_k, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''),
+    if a.eval_prompts:
+        evaluate(llm,SamplingParams,a.eval_rows)
+    return dict(options=options, evaluation=getattr(a,'eval_spec',None), record_routes=a.record_routes, diagnose=a.diagnose, operators=a.operators, rank_trace=a.rank_trace, w2_k=a.w2_k, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''),
                 qb_mode=int(os.environ.get('LX_QB_ROPE', -1)), wo8=os.getenv('LX_WO8') == '1',
                 stream_ep=os.getenv('LX_STREAM_EP') == '1', aux=os.getenv('LX_AUX') == '1',
                 share8=os.getenv('LX_SHARE_MODE'), wkv='nd' if os.getenv('LX_WKV_NZ')=='0' else None,
@@ -283,17 +321,24 @@ def main():
         p.add_argument('--' + name, type=float, required=True)
     p.add_argument('--draft', choices=['graph', 'eager'], required=True)
     p.add_argument('--trust-remote-code', action='store_true')
+    p.add_argument('--weights',choices=('real','dummy'),default='real')
+    p.add_argument('--eval-prompts',action='store_true')
     p.add_argument('--diagnose', action='store_true')
     p.add_argument('--rank-trace',action='store_true')
     p.add_argument('--record-routes',action='store_true')
     p.add_argument('--operators', action='store_true')
     a = p.parse_args()
+    if a.weights=='dummy' and (a.eval_prompts or a.trust_remote_code):
+        p.error('Dummy does not accept evaluation prompts or remote code')
+    if a.eval_prompts:
+        if a.profile=='check':p.error('Evaluation requires a model run')
+        a.eval_rows,a.eval_spec=eval_inputs(EVAL,a.context)
     if a.sum_method!='native' and a.draft!='graph':
         p.error('Hidden sum probes require graph mode for both target and draft')
     if a.rank_trace and not a.operators:p.error('--rank-trace requires --operators')
     from comm910 import apply_mode
     env=apply_mode(a.hccl_mode)
-    checkpoint = validate(MODEL)
+    checkpoint = dummy_snapshot(MODEL,mounted=True) if a.weights=='dummy' else validate(MODEL)
     info = dict(profile=a.profile, soc=a.soc, versions=versions(), checkpoint=checkpoint,
                 hccl_mode=a.hccl_mode,hccl_env=env,sum_method=a.sum_method)
     print('Starting', info, flush=True)

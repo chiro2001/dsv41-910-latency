@@ -22,6 +22,33 @@ import weights
 
 
 class HostTests(unittest.TestCase):
+    def test_quick_check(self):
+        import quick910
+        with TemporaryDirectory() as tmp:
+            dest=Path(tmp)/'probe'
+            args=['host.py','quick-check','--soc','a2','--runtime','ascend','--offline','--output',str(dest)]
+            def fake(cmd, **kw):
+                self.assertIn('ASCEND_VISIBLE_DEVICES=0,1,2,3,4,5,6,7',cmd)
+                self.assertNotIn('/weights',' '.join(cmd))
+                self.assertTrue(cmd[-1].endswith('inside.sh quick-check 8 a2'))
+                src=next(Path(x.split(':')[0]) for x in cmd if x.endswith(':/source:ro'))
+                self.assertTrue((src/'deploy/ascend/quick910.py').exists())
+                for i in range(8):
+                    row=dict(rank=i,soc='a2',world=8,checked=True,
+                             times={k:[2. if i==4 else 1.]*quick910.REPEATS for k in quick910.CASES})
+                    (dest/f'probe-{i}.json').write_text(json.dumps(row))
+            with patch.object(sys,'argv',args),patch.object(host.subprocess,'run',side_effect=fake), \
+                 patch.object(host,'revision',return_value='a'*40),redirect_stdout(io.StringIO()):
+                host.main()
+            metrics=json.loads((dest/'quick.json').read_text())['cases']['wo_b']
+            self.assertEqual(metrics['slowest_p50'],4)
+            self.assertEqual(metrics['max_over_median'],2.)
+            item=dest/'probe-0.json'
+            row=json.loads(item.read_text())
+            row['times']['reduce88'][0]=0.
+            item.write_text(json.dumps(row))
+            with self.assertRaises(ValueError):quick910.collect(dest,8,'a2')
+
     def test_comm_async_order(self):
         from operators import main_intervals
         async_task=(10,'allreduceAicpuKernel',60)
@@ -573,6 +600,7 @@ class FlowTests(unittest.TestCase):
             labels['io.dsv41.ep-overlap'] = '1'
             labels['io.dsv41.tp-overlap'] = '1'
             labels['io.dsv41.tail'] = tail_label
+            labels['io.dsv41.weights-v2'] = '1'
             labels['io.dsv41.rank-trace']='1'
             labels['io.dsv41.record-routes']='1'
             labels['io.dsv41.hccl-mode'] = '1'
@@ -585,10 +613,20 @@ class FlowTests(unittest.TestCase):
             self.assertIn('sha256:test', cmd)
             self.assertIn('--runtime=ascend', cmd)
             self.assertIn('ASCEND_VISIBLE_DEVICES=0,1,2,3,4,5,6,7', cmd)
-            self.assertIn(str(self.model) + ':/weights:ro', cmd)
+            model_mount = next(Path(x.split(':')[0]) for x in cmd if x.endswith(':/weights:ro'))
+            if 'dummy' in flags:
+                self.assertNotEqual(model_mount,self.model)
+                self.assertEqual(set(x.name for x in model_mount.iterdir()),set(weights.DUMMY_FILES[:4]))
+                self.assertIn('dummy',cmd)
+                self.dummy_mount=model_mount
+            else:
+                self.assertEqual(model_mount,self.model)
+            eval_file=next((Path(x.split(':')[0]) for x in cmd if x.endswith(':/eval-prompts.jsonl:ro')),None)
             dst = next(Path(x.split(':')[0]) for x in cmd if x.endswith(':/results:rw'))
             args = cmd[cmd.index('bash') + 1:]
-            with patch.object(engine, 'ROOT', dst), patch.object(sys, 'argv', args), patch.dict(os.environ):
+            with patch.object(engine, 'ROOT', dst), patch.object(sys, 'argv', args), patch.dict(os.environ), \
+                 patch.object(engine,'EVAL',eval_file), patch.object(engine,'dummy_snapshot',
+                 side_effect=lambda path,mounted: weights.dummy_snapshot(model_mount,mounted=mounted)):
                 engine.main()
                 for file in dst.glob('operators/*/capture.json'):
                     data=json.loads(file.read_text())
@@ -643,6 +681,92 @@ class FlowTests(unittest.TestCase):
         self.root = Path(temp.name) / 'out'
         self.model = self.root.parent / 'model'
         self.model.mkdir()
+
+    def dummy_metadata(self):
+        config=dict(model_type='deepseek_v41',text_config=dict(weights.DIMS,
+                    engram_layer_ids=[1,14],engram_vocab_size=16000000,engram_max_ngram_size=4,
+                    engram_n_heads=8,engram_head_dim=256))
+        desc={f'{role}.{i}.ffn.experts.{j}.{w}.weight':'W4A8_DYNAMIC'
+              for role,n,e in [('layers',40,384),('mtp',3,128)]
+              for i in range(n) for j in range(e) for w in ('w1','w2','w3')}
+        for k,v in zip(weights.DUMMY_FILES,(config,desc,{},{})):
+            (self.model/k).write_text(json.dumps(v))
+        (self.model/'model.safetensors.index.json').write_text('not a valid index')
+        (self.model/'model.safetensors').write_bytes(b'unused')
+
+    def test_dummy_first_ep(self):
+        import feedback
+        self.dummy_metadata()
+        self.launch('--weights','dummy','--suite','first-ep','--kernel-cores','20')
+        self.assertFalse(self.dummy_mount.exists())
+        self.assertEqual(json.loads((self.model/'config.json').read_text())['text_config']['engram_vocab_size'],16000000)
+        plan=self.root/'plan.json'
+        body=json.loads(plan.read_text())
+        self.assertEqual(body['checkpoint']['engram_rows'],[199180,204824])
+        body['image_revision']='c'*40
+        plan.write_text(json.dumps(body))
+        summary=json.loads((self.root/'summary.json').read_text())
+        self.assertTrue(summary['performance_only'])
+        self.assertEqual(summary['weights'],'dummy')
+        self.assertNotIn('step_reduction_pct',str(summary))
+        packet=feedback.brief(feedback.benchmark(self.root))
+        self.assertEqual(packet['weights'],'dummy')
+        self.assertTrue(packet['performance_only'])
+        with self.assertRaisesRegex(ValueError,'real weights'):
+            feedback.accuracy(packet,['native-ep=1/2'])
+        with self.assertRaisesRegex(ValueError,'Dummy routes'):
+            feedback.route_packet(self.root,'native-ep')
+        body['weights']='real'
+        plan.write_text(json.dumps(body))
+        with self.assertRaisesRegex(ValueError,'weights differ'):
+            report.report(self.root)
+
+    def test_dummy_metadata_validation(self):
+        self.dummy_metadata()
+        with self.assertRaisesRegex(ValueError,'only the staged'):
+            weights.dummy_snapshot(self.model,mounted=True)
+        f=self.model/'quant_model_description.json'
+        f.write_text(f.read_text().replace('W4A8_DYNAMIC','W8A8_DYNAMIC',1))
+        with self.assertRaisesRegex(ValueError,'Expected W4A8'):
+            weights.dummy_snapshot(self.model)
+        f=self.model/'config.json'
+        config=json.loads(f.read_text())
+        config['text_config']['n_routed_experts']=48
+        f.write_text(json.dumps(config))
+        with self.assertRaisesRegex(ValueError,'full text model'):
+            weights.dummy_snapshot(self.model)
+
+    def test_eval_in_same_engine(self):
+        import feedback
+        cases=self.model.parent/'cases.jsonl'
+        cases.write_text('{"prompt_token_ids":[31,32,33]}\n{"prompt_token_ids":[42]}\n')
+        self.launch('--profiles','native-ep','--eval-prompts',str(cases))
+        raw=self.root/'native-ep/eval-output.jsonl'
+        self.assertEqual([json.loads(z)['index'] for z in raw.read_text().splitlines()],[0,1])
+        self.assertEqual(len((self.root/'native-ep/requests.jsonl').read_text().splitlines()),4)
+        self.assertFalse((self.root/'check/eval-output.jsonl').exists())
+        plan=self.root/'plan.json'
+        meta=json.loads(plan.read_text())
+        meta['image_revision']='c'*40
+        plan.write_text(json.dumps(meta))
+        packet=feedback.benchmark(self.root)
+        self.assertEqual(packet['evaluation_count'],2)
+        for key in ('cases.jsonl','token_ids',meta['evaluation']['sha256']):
+            self.assertNotIn(key,json.dumps(packet))
+        raw.write_text('')
+        with self.assertRaisesRegex(ValueError,'incomplete evaluation'),redirect_stdout(io.StringIO()):
+            report.report(self.root)
+
+    def test_eval_guards(self):
+        cases=self.model.parent/'cases.jsonl'
+        for bad in ([],[-1],[129280],[True],[0]*513):
+            cases.write_text(json.dumps(dict(prompt_token_ids=bad)))
+            with self.assertRaises(ValueError):engine.eval_inputs(cases,1024)
+        cases.write_text('{"prompt_token_ids":[9],"answer":1}')
+        with self.assertRaises(ValueError):engine.eval_inputs(cases,8192)
+        with self.assertRaises(SystemExit),patch.object(sys,'argv',
+                ['host','plan','--weights','dummy','--eval-prompts',str(cases)]):
+            host.main()
 
     def test_real_path_with_mock_hardware(self):
         self.launch('--profiles', 'native,fast,native-ep,fast-ep')

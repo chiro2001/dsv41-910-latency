@@ -76,6 +76,8 @@ def micro(path):
 def route_packet(root,profile):
     from route_data import inspect_samples
     plan=json.loads((root/'plan.json').read_text())
+    require(plan.get('weights','real')=='real' and plan.get('checkpoint',{}).get('weights','real')=='real',
+            'Dummy routes cannot stand in for real-weight traces. Use aggregate metrics.')
     require(plan.get('record_routes') is True and profile in report.PROFILES and
             profile in plan['profiles'] and plan['soc'] in ('a2','a3'), 'Choose a recorded profile')
     revision=plan.get('image_revision') or plan['revision']
@@ -120,6 +122,10 @@ def benchmark(root,selected=None):
              sum_method=audit['sum_method'],
              settings=fields(plan,SETTINGS),tp8_w2_k=numbers(audit.get('tp8_w2_k')),
              profiles={},comparisons={},failed_comparisons=audit['failed_comparisons'])
+    if audit.get('weights')=='dummy':
+        out.update(weights='dummy',performance_only=True,engram_buckets=audit['engram_buckets'])
+    if 'evaluation_count' in audit:
+        out['evaluation_count']=audit['evaluation_count']
     for profile in groups:
         item=dict(metrics=numbers(audit['profiles'][profile]))
         for key in ('loaded_s','wo_native_fallback','paged_native_fallback','diagnostics','route_load'):
@@ -193,6 +199,8 @@ def brief(packet):
 def accuracy(packet,results):
     """Attach operator-provided GSM8K counts. They never change the latency audit."""
     require(packet['kind']=='bench','Accuracy applies only to model benchmark packets')
+    require(packet.get('weights','real')=='real' and not packet.get('performance_only'),
+            'Accuracy requires real weights')
     counts={}
     for s in results:
         match=re.fullmatch(r'([a-z0-9-]+)=([0-9]{1,5})/([0-9]{1,5})',s)

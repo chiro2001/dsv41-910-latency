@@ -1,4 +1,4 @@
-"""Host side of the real checkpoint benchmark. Python 3.9+, no pip dependencies."""
+"""Eight-rank checkpoint validation and dummy performance screens. Python 3.9+."""
 import argparse
 from datetime import datetime
 import json
@@ -15,7 +15,7 @@ import uuid
 import build910
 from comm910 import WORLDS
 import micro910
-from weights import validate
+from weights import dummy_snapshot, validate
 from report import (PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES, ADD_TP, ADD_DQ, ADD_EP,
                     REUSE_DQ, CORE_DQ, CORE_EP, OVERLAP_EP, OVERLAP_DQ, TAIL_EP, TAIL_DQ, TAIL_PROFILES,
                     TP_OVERLAP, EP_OVERLAP, EP_GRIDS, CORE_PROFILES, REUSE_PROFILES,
@@ -97,7 +97,7 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
            'runner/meta910.py','runner/engram910.py','runner/scan910.py','runner/dynamic910.py','runner/short910.py',
            'probes/w4a8/wogen.py','attention/woa910.asc','deploy/ascend/Dockerfile','deploy/ascend/inside.sh','deploy/ascend/build910.py',
            'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py','deploy/ascend/diagnostics.py',
-           'deploy/ascend/operators.py','deploy/ascend/rank_trace.py','deploy/ascend/route_data.py','runner/routes910.py','deploy/ascend/stages910.py','deploy/ascend/comm910.py','runner/ranksum910.py','runner/reduce910.py']
+           'deploy/ascend/operators.py','deploy/ascend/rank_trace.py','deploy/ascend/route_data.py','runner/routes910.py','deploy/ascend/stages910.py','deploy/ascend/comm910.py','deploy/ascend/quick910.py','runner/ranksum910.py','runner/reduce910.py']
     for directory,names in (
         ('mhc','__init__.py adapter.py mhc910.py build.sh csrc/binding.cpp csrc/mhc910.asc'),
         ('mhc/exact','__init__.py prepare.py binding.cpp build.sh experiment.asc cube.h vector.h'),
@@ -236,10 +236,12 @@ def standalone(a, base):
             extra+=['-v',str(model)+':/weights:ro','-e','PAGED_CHECK_MODEL=/weights']
     else:
         ids=devices(a.devices,a.comm_world)
-        if a.comm_world!=8:
+        if a.action=='quick-check':
+            parameters+=[str(a.comm_world),a.soc]
+        elif a.comm_world!=8:
             parameters.append(str(a.comm_world))
         extra=['--network=host','--ipc=host']
-    if micro or a.action=='comm-check':
+    if micro or a.action in ('comm-check','quick-check'):
         dest=(a.output or ROOT/'runs'/name).resolve()
         if ':' in str(dest) or (a.model and (dest==a.model.resolve() or a.model.resolve() in dest.parents)):
             raise ValueError('Choose a new output path outside the checkpoint')
@@ -300,6 +302,16 @@ def standalone(a, base):
             if reusable and more['results']['t5']!=summary['results']['t5']:
                 raise ValueError('Reused T5 data changed')
             print('Verified',deeper)
+    if a.action=='quick-check':
+        from quick910 import collect
+        out=collect(dest,a.comm_world,a.soc)
+        out['revision']=revision()
+        with (dest/'quick.json').open('x') as f:
+            json.dump(out,f,indent=2,allow_nan=False)
+        for key,row in out['cases'].items():
+            print(key,'p50 us by rank',[round(x,2) for x in row['p50_us']],
+                  'max/median',round(row['max_over_median'],3))
+        print('Verified',dest/'quick.json')
     if a.action=='comm-check':
         from comm910 import check_precision, summarize
         rows=json.loads((dest/'comm.json').read_text())
@@ -331,6 +343,11 @@ def run_one(a,flags,path,profile):
          '--lengths',a.lengths,'--tokens',str(a.tokens),'--repeat',str(a.repeat),
          '--context',str(a.context),'--memory',str(a.memory),'--draft',a.draft,
          '--temperature',str(a.temperature),'--seed',str(a.seed)]
+    if a.weights=='dummy':cmd+=['--weights','dummy']
+    if a.eval_prompts and profile!='check':
+        pos=cmd.index(a.image_id)
+        cmd[pos:pos]=['-v',str(a.eval_prompts)+':/eval-prompts.jsonl:ro']
+        cmd+=['--eval-prompts']
     width=2304 if profile.endswith('-ep') else a.tp8_w2_k
     if width is not None:cmd+=['--w2-k',str(width)]
     if a.sum_method!='native':cmd+=['--sum-method',a.sum_method]
@@ -356,12 +373,16 @@ def run_one(a,flags,path,profile):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action',choices=['plan','build','wo-check','paged-check','micro','comm-check','check','run','all','report','audit'],nargs='?',default='all')
+    p.add_argument('action',choices=['plan','build','wo-check','paged-check','micro','comm-check','quick-check','check','run','all','report','audit'],nargs='?',default='all')
     p.add_argument('--soc',type=str.lower,choices=['auto','a2','a3'],default=os.getenv('SOC','auto'))
     p.add_argument('--base-image',default=os.getenv('BASE_IMAGE'))
     p.add_argument('--version',default=VERSION,help='vLLM-Ascend openEuler version (default 0.35)')
     p.add_argument('--image',default=os.getenv('IMAGE'))
     p.add_argument('--model',type=Path,default=os.getenv('MODEL_DIR'))
+    p.add_argument('--weights',choices=('real','dummy'),default='real',
+                   help='dummy mounts only text-model metadata and uses small host Engram tables')
+    p.add_argument('--eval-prompts',type=Path,
+                   help='JSONL of pretokenized evaluation prompts to run after real-weight timing')
     p.add_argument('--devices',default=os.getenv('DEVICES','0,1,2,3,4,5,6,7'))
     p.add_argument('--runtime',choices=['auto','ascend','manual'],default='auto')
     p.add_argument('--docker',default='docker')
@@ -380,7 +401,7 @@ def main():
     p.add_argument('--sum-method',choices=('native','gather','fp32'),default='native',
                    help='optional T5/T6 TP sum replacement in a model run')
     p.add_argument('--comm-world',type=int,choices=WORLDS,
-                   help='comm-check only: match the number of assigned devices (default 8)')
+                   help='comm-check and quick-check: match the number of assigned devices (default 8)')
     p.add_argument('--comm-precision',action='store_true',
                    help='comm-check only: AIV BF16, FP32 AllReduce and fixed-order AllGather')
     p.add_argument('--hccl-mode',choices=('inherit','default','aiv','deterministic'),default='inherit',
@@ -407,6 +428,17 @@ def main():
     p.add_argument('--rank-trace',action='store_true',help='extend the separate operator trace to all eight ranks')
     p.add_argument('--record-routes',action='store_true',help='take untimed Top-K load samples after the benchmark')
     a=p.parse_args()
+    if a.weights=='dummy':
+        if a.action not in ('plan','check','all','run','build') or a.trust_remote_code:
+            p.error('Dummy is a model performance run using only local metadata, without remote code')
+        if a.eval_prompts:p.error('Accuracy requires real weights')
+    if a.eval_prompts:
+        if a.action not in ('all','run','plan'):p.error('--eval-prompts requires plan, all or run')
+        a.eval_prompts=a.eval_prompts.resolve(strict=True)
+        if not a.eval_prompts.is_file() or ':' in str(a.eval_prompts):
+            p.error('Invalid evaluation file')
+        from engine import eval_inputs
+        _,a.eval_spec=eval_inputs(a.eval_prompts,a.context)
     if a.record_routes and (a.action not in ('build','plan','run','all') or a.draft!='graph'):
         p.error('--record-routes requires a real model graph run')
     if a.rank_trace:
@@ -417,8 +449,8 @@ def main():
     if a.sum_method!='native' and (a.action not in ('plan','check','build','all','run')
             or a.draft!='graph' or a.native_only):
         p.error('--sum-method requires a graph model benchmark with extensions enabled')
-    if a.comm_world is not None and a.action!='comm-check':
-        p.error('--comm-world is only valid for comm-check')
+    if a.comm_world is not None and a.action not in ('comm-check','quick-check'):
+        p.error('--comm-world is only valid for comm-check or quick-check')
     a.comm_world=a.comm_world or 8
     if a.comm_world!=8 and (a.comm_precision or a.hccl_mode!='inherit'):
         p.error('Partial groups support the BF16 expansion probe only')
@@ -444,7 +476,7 @@ def main():
             p.error('--micro-promote requires a four-layer first stage')
         a.micro_jobs=a.micro_jobs or a.build_jobs
         a.micro_samples=a.micro_samples or (64 if a.micro_promote else 32)
-    if a.action in ('wo-check','paged-check','comm-check','micro'):
+    if a.action in ('wo-check','paged-check','comm-check','quick-check','micro'):
         valid_modes=('inherit','deterministic') if a.action=='comm-check' else ('inherit',)
         if a.suite or a.profiles or a.native_only or a.timeout < 1 or a.hccl_mode not in valid_modes:
             p.error('Standalone probes choose their own profiles and HCCL modes and require a positive timeout')
@@ -506,6 +538,8 @@ def main():
     plan=dict(soc=a.soc,base_image=base,image=a.image,revision=rev,devices=ids,profiles=profiles,
               lengths=lens,tokens=a.tokens,repeat=a.repeat,context=a.context,seed=a.seed,
               temperature=a.temperature,draft=a.draft,memory=a.memory,trust_remote_code=a.trust_remote_code,diagnose=a.diagnose,operators=a.operators)
+    plan['weights']=a.weights
+    if a.eval_prompts:plan['evaluation']=a.eval_spec
     plan['hccl_mode']=a.hccl_mode
     plan['sum_method']=a.sum_method
     plan['rank_trace']=a.rank_trace
@@ -517,7 +551,7 @@ def main():
             plan['profiles_if_k288']=suite_profiles(a.suite,288)
     if a.action!='build' and a.model is not None:
         a.model=a.model.resolve(strict=True)
-        plan['checkpoint']=validate(a.model)
+        plan['checkpoint']=dummy_snapshot(a.model) if a.weights=='dummy' else validate(a.model)
     if a.action=='plan':
         print(json.dumps(plan,indent=2))
         return
@@ -529,6 +563,8 @@ def main():
     image=json.loads(capture([a.docker,'image','inspect',a.image]))[0]
     labels=image['Config']['Labels'] or {}
     if labels.get('io.dsv41.soc')!=a.soc:raise ValueError('image SoC mismatch, rebuild for this node')
+    if (a.weights=='dummy' or a.eval_prompts) and labels.get('io.dsv41.weights-v2')!='1':
+        raise ValueError('Rebuild the image for --weights dummy or --eval-prompts')
     if a.sum_method!='native' and labels.get('io.dsv41.hidden-sum')!='1':
         raise ValueError('Rebuild the image for hidden sum probes')
     if a.hccl_mode=='deterministic' and labels.get('io.dsv41.hccl-deterministic')!='1':
@@ -594,6 +630,17 @@ def main():
     dest.mkdir(mode=0o700,parents=True,exist_ok=False)
     print('Output',dest,flush=True)
     (dest/'plan.json').write_text(json.dumps(plan,indent=2)+'\n')
+    if a.weights=='dummy':
+        with tempfile.TemporaryDirectory(prefix='dsv41-meta-') as folder:
+            if dummy_snapshot(a.model,folder)!=plan['checkpoint']:
+                raise ValueError('Model metadata changed since planning')
+            a.model=Path(folder)
+            run_profiles(a,ids,profiles,plan,dest)
+    else:
+        run_profiles(a,ids,profiles,plan,dest)
+
+
+def run_profiles(a,ids,profiles,plan,dest):
     flags=runtime_flags(a,ids)
     needs_tp8=any(not p.endswith('-ep') for p in profiles)
     a.tp8_w2_k=None if needs_tp8 else 2304

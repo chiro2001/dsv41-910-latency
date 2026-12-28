@@ -102,3 +102,56 @@ def validate(root):
     return dict(index=index,keys=len(mapping),shards=len(shards),bytes=total,
                 engram_bytes=sum(size for dtype,size in engram.values()),rotation_bytes=rotation_bytes,
                 metadata_sha256=hashlib.sha256(config+desc+raw+tokenizer+tokenizer_config).hexdigest())
+
+
+# Same 40+3 text layers, all 384/128 routed experts and both host Engram
+# lookups. Only the hash table sizes change, as in runner/reduce.py.
+DUMMY_BUCKETS = 8192
+DUMMY_ROWS = [199180, 204824]
+DUMMY_FILES = ('config.json', 'quant_model_description.json', 'tokenizer.json',
+               'tokenizer_config.json', 'chat_template.jinja', 'configuration.json')
+
+
+def dummy_snapshot(root, dest=None, *, mounted=False):
+    """Build a read-only mount from metadata. Never inspect an index or a weight shard."""
+    root = Path(root).resolve(strict=True)
+    if mounted:
+        require(dest is None and all(p.name in DUMMY_FILES and not p.is_symlink() for p in root.iterdir()),
+                'Dummy mount must contain only the staged configuration and tokenizer')
+    files = {}
+    for name in DUMMY_FILES:
+        path = root / name
+        if name in DUMMY_FILES[4:] and not path.exists():
+            continue
+        require(path.is_file() and path.resolve().is_relative_to(root),
+                'Missing or external model metadata: '+name)
+        files[name] = path.read_bytes()
+    body = json.loads(files['config.json'])
+    require(body.get('model_type') == 'deepseek_v41', 'Expected DeepSeek V4.1 model_type')
+    text = body.get('text_config', body)
+    for k, v in DIMS.items():
+        require(text.get(k) == v, f'Dummy requires the full text model, expected {k}={v}')
+    require(text.get('engram_layer_ids') == [1,14] and text.get('engram_max_ngram_size') == 4
+            and text.get('engram_n_heads') == 8 and text.get('engram_head_dim') == 256,
+            'Unexpected Engram geometry')
+    if mounted:
+        require(text.get('engram_vocab_size') == DUMMY_BUCKETS and text.get('engram_num_embeddings') == DUMMY_ROWS,
+                'Dummy Engram geometry differs from plan')
+    else:
+        require(text.get('engram_vocab_size') in (16000000, DUMMY_BUCKETS), 'Unexpected Engram table size')
+    text.update(engram_vocab_size=DUMMY_BUCKETS, engram_num_embeddings=DUMMY_ROWS)
+    files['config.json'] = json.dumps(body, ensure_ascii=False, sort_keys=True).encode()
+    for name in ('tokenizer.json','tokenizer_config.json'):
+        json.loads(files[name])
+    desc = json.loads(files['quant_model_description.json'])
+    # The descriptor is the only source of quantization assignments in a dummy load.
+    check_keys(desc, [], desc)
+    sha = hashlib.sha256()
+    for name, data in files.items():
+        sha.update(name.encode()+b'\x00'+hashlib.sha256(data).digest())
+        if dest is not None:
+            with (Path(dest) / name).open('xb') as out:
+                out.write(data)
+    return dict(weights='dummy', engram_buckets=DUMMY_BUCKETS, engram_rows=DUMMY_ROWS,
+                shards=0, bytes=0, engram_bytes=sum(DUMMY_ROWS)*256*9//8,
+                metadata_sha256=sha.hexdigest())
