@@ -52,6 +52,10 @@ def run(args):
     if torch.npu.get_device_limit(0)["cube_core_num"] != args.cores:
         raise RuntimeError("Unexpected Cube limit")
     grid = 20 if args.cores == 20 else 22
+    if args.prefetch:
+        next_tile = ctypes.CDLL(str(Path(__file__).with_name("w2_prefetch.so").resolve())).w2_next_launch
+        next_tile.argtypes = [ctypes.c_void_p] * 6 + [ctypes.c_uint32]
+        next_tile.restype = None
     launch = ctypes.CDLL(str(Path(__file__).with_name("w2_layout.so").resolve())).w2_layout_launch
     launch.argtypes = [ctypes.c_void_p] * 6 + [ctypes.c_uint32] * 2
     launch.restype = None
@@ -74,12 +78,16 @@ def run(args):
     outs = [torch.empty((n, 72, 5120), dtype=torch.float16, device="npu") for _ in range(2)]
     graphs = [torch.npu.NPUGraph() for _ in range(2)]
     events = [[torch.npu.Event(enable_timing=True) for _ in range(2)] for _ in range(2)]
-    for m, weights in enumerate((nz, packed)):
+    sources = (packed, packed) if args.prefetch else (nz, packed)
+    for m, weights in enumerate(sources):
         pointers = [tuple(t.data_ptr() for t in (x[i], tags[i], weights[i], scales[i], outs[m][i]))
                     for i in range(n)]
         with torch.npu.graph(graphs[m], stream=stream):
             for ptrs in pointers:
-                launch(stream.npu_stream, *ptrs, m, grid)
+                if args.prefetch and m == 1:
+                    next_tile(stream.npu_stream, *ptrs, grid)
+                else:
+                    launch(stream.npu_stream, *ptrs, 1 if args.prefetch else m, grid)
     times = [[], []]
     checked = 0
     for j in range(args.repeat + 6):
@@ -110,9 +118,10 @@ def run(args):
                     products(x[i], nz[i][experts[0]].cpu(), a[i])
         checked += 2 * sum(z[1] for z in live) * 5120
     print("grid", grid, "layers", n, "replays_per_path", j + 1, "live_values", checked)
-    for label, data in zip(("nz", "packed"), times):
+    labels = ("packed", "prefetch") if args.prefetch else ("nz", "packed")
+    for label, data in zip(labels, times):
         print(label, "us/layer", mean(data), "median", median(data), "p95", sorted(data)[math.ceil(.95*len(data))-1])
-    print("packed_wins", sum(b < a for a, b in zip(*times)), "pairs", args.repeat)
+    print(labels[1] + "_wins", sum(b < a for a, b in zip(*times)), "pairs", args.repeat)
 
 
 if __name__ == "__main__":
@@ -121,6 +130,8 @@ if __name__ == "__main__":
     parser.add_argument("--layers", type=int, choices=range(1, 17), default=4)
     parser.add_argument("--repeat", type=int, default=48)
     parser.add_argument("--cpu-only", action="store_true")
+    parser.add_argument("--prefetch", action="store_true",
+                        help="Compare two packed W2 schedules using the same weight buffer")
     args = parser.parse_args()
     if args.repeat < 2:
         parser.error("--repeat must be >= 2")

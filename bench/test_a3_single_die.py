@@ -50,6 +50,29 @@ class ArchiveTest(unittest.TestCase):
             for key, means in paired.items():
                 self.assertLess(means[after], means[before], (length, key, prefix))
 
+    def test_w2_prefetch_pairs(self):
+        got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
+        for length, count, control, candidate, tail, norm, wins, starts in [
+                (128, 1012, 6.4055, 6.3946, 7.5416, 728.9, 7, 2),
+                (2048, 992, 6.8100, 6.7851, 7.9360, 686.9, 9, 3)]:
+            a = got['prefetch_control', 'pool', length]
+            b = got['prefetch_next', 'pool', length]
+            self.assertEqual((a[0], b[0], round(a[1], 4), round(b[1], 4), round(b[3], 4), round(b[4], 1)),
+                             (count, count, control, candidate, tail, norm))
+            self.assertEqual(a[5], b[5])
+            paired = {}
+            for row in self.rows:
+                if row['length'] == length and row['series'] in ('prefetch_control', 'prefetch_next'):
+                    key = row['device'], row['run'], row['seed']
+                    paired.setdefault(key, {})[row['series']] = sum(row['step_ns'])
+            self.assertEqual(len(paired), 12)
+            # Three requests from a single start are not independent replicates.
+            delta = {k: v['prefetch_control'] - v['prefetch_next'] for k, v in paired.items()}
+            self.assertEqual(sum(d > 0 for d in delta.values()), wins)
+            launches = [sum(delta[device, run, seed] for seed in range(77, 80))
+                        for device in ('A', 'B') for run in (1, 2)]
+            self.assertEqual(sum(d > 0 for d in launches), starts)
+
     def test_w2_layout_pairs(self):
         got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
         for length, count, control, candidate, tail, norm, wins in [
