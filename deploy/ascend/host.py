@@ -395,13 +395,13 @@ def run_one(a,flags,path,profile):
         pos = cmd.index(a.image_id)
         cmd[pos:pos] = ['-v', volume + ':/opt/dsv41/cache/triton:rw',
                         '-e', 'DSV41_TRITON_VOLUME=1']
-    if getattr(a,'prepare_t6',None) and profile!='check':
+    if (getattr(a,'prepare_t6',None) or getattr(a,'compile_probe',None)) and profile!='check':
         pos=cmd.index(a.image_id)
         if getattr(a,'compile_probe',None):
             cmd[pos:pos]=['-e','DSV41_COMPILE_PROBE='+a.compile_probe]
             pos=cmd.index(a.image_id)
         cmd[pos:pos]=prepare_overlay()
-        cmd+=['--prepare-t6',a.prepare_t6]
+        if a.prepare_t6:cmd+=['--prepare-t6',a.prepare_t6]
         if getattr(a,'prepare_cpu',False):cmd+=['--prepare-cpu']
         if getattr(a,'prepare_trace',False):cmd+=['--prepare-trace']
     if a.weights=='dummy':cmd+=['--weights','dummy']
@@ -506,21 +506,24 @@ def main():
     p.add_argument('--prepare-cpu',action='store_true',help='post-run thread CPU, page faults and scheduling during T6')
     p.add_argument('--prepare-trace', action='store_true',
                    help='profile the audited candidate as well as the off control, after timing')
-    p.add_argument('--compile-probe',choices=('observe','static'),
-                   help='dummy only, log Triton calls and optionally compile one T6 DynamicQuant')
+    p.add_argument('--compile-probe',choices=('observe','static','control','one'),
+                   help='dummy only, control/one for ordinary requests without listeners, observe/static for detailed logs')
     p.add_argument('--prepare-t6',choices=('slots','front','graph','fused','joined','single','lookup','compare'),help='append independent same-engine T6 off/on requests, without rebuilding the image')
     p.add_argument('--operators',action='store_true',help='after timing, capture and summarize separate rank-zero Level0 NPU traces')
     p.add_argument('--rank-trace',action='store_true',help='extend the separate operator trace to all eight ranks')
     p.add_argument('--record-routes',action='store_true',help='take untimed Top-K load samples after the benchmark')
     a=p.parse_args()
+    short_probe = a.compile_probe in ('control','one')
     if a.compile_probe and (a.action not in ('plan','run') or a.weights!='dummy'
-                            or a.prepare_t6!='compare' or a.profiles!=OVERLAP_EP
+                            or a.prepare_t6!=(None if short_probe else 'compare') or a.profiles!=OVERLAP_EP
+                            or a.suite or a.paired_dummy or a.draft!='graph' or a.context!=8192
+                            or a.triton_cache is False
                             or a.repeat!=2 or a.lengths!='128,2048' or a.tokens!=256
                             or a.operators or a.rank_trace or a.diagnose or a.record_routes
                             or a.prepare_trace or a.prepare_cpu or not 1<=a.timeout<=600):
-        p.error('--compile-probe requires dummy overlap-ep compare 128,2048 x 256 x 2, no traces, timeout <=600')
+        p.error('--compile-probe requires dummy overlap-ep 128,2048 x 256 x 2, graph, cache, no traces, timeout <=600, --prepare-t6 compare only with observe/static')
     if a.triton_cache is None:
-        a.triton_cache = bool(a.prepare_t6 and a.weights == 'dummy')
+        a.triton_cache = bool((a.prepare_t6 or a.compile_probe) and a.weights == 'dummy')
     if a.triton_cache and (a.action not in ('run','all','plan') or a.paired_dummy
                            or (a.weights != 'dummy' and not a.prepare_t6)):
         p.error('--triton-cache requires an independent dummy or T6 run')
@@ -671,10 +674,10 @@ def main():
               lengths=lens,tokens=a.tokens,repeat=a.repeat,context=a.context,seed=a.seed,
               temperature=a.temperature,draft=a.draft,memory=a.memory,trust_remote_code=a.trust_remote_code,diagnose=a.diagnose,operators=a.operators)
     plan['weights']=a.weights
-    if a.prepare_t6:
+    if a.prepare_t6 or a.compile_probe:
         import hashlib
         if a.compile_probe:plan['compile_probe']=a.compile_probe
-        plan['prepare_t6']=a.prepare_t6
+        if a.prepare_t6:plan['prepare_t6']=a.prepare_t6
         plan['prepare_cpu']=a.prepare_cpu
         plan['prepare_trace']=a.prepare_trace
         plan['prepare_overlay']={p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in PREPARE_FILES}

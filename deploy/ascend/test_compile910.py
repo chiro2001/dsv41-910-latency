@@ -62,3 +62,25 @@ class CompileTests(unittest.TestCase):
         report = summarize(dict(details=data, prompt=128, seed=77,
                                 counters={ACCEPTED: 8, DRAFTS: 2}, output_sha256="test"))
         self.assertEqual((report['misses'],report['retained_misses']), (24,8))
+
+    def test_no_listener(self):
+        for mode in ('control','one'):
+            events = [dict(mode=mode,event='installed',listener=False,rank=i) for i in range(8)]
+            if mode=='one':
+                events.extend(dict(mode=mode,event=e,rank=i) for e in ('reselected','sample_equal')
+                              for i in range(8))
+                events.append(dict(mode=mode,event='compiler',rank=0,status=0))
+            validate(events,mode)
+            with self.assertRaises(ValueError):
+                validate(events+[dict(mode=mode,event='fetch',rank=0)],mode)
+            with patch.dict(os.environ, DSV41_COMPILE_PROBE=mode, LX_PATCH='abc', VLLM_DISABLE_COMPILE_CACHE='1'):
+                opts = dict(load_format='dummy', additional_config={})
+                probe.configure(opts)
+                self.assertEqual('ascend_compilation_config' in opts['additional_config'],mode=='one')
+        rows = [dict(t=6,k=5,new=0,ns=i*1000000) for i in range(8)]
+        req = dict(prompt=128,seed=77,output_sha256='test',counters={ACCEPTED:8,DRAFTS:2},
+                   details=[dict(rank=r,rows=rows) for r in range(8)])
+        report = summarize(req,False)
+        self.assertNotIn('misses',report)
+        self.assertEqual(report['p95_ms'],1.)
+        self.assertFalse(report['listener'])

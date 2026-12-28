@@ -405,6 +405,15 @@ class TestPrepare(unittest.TestCase):
                 self.assertEqual('DSV41_COMPILE_PROBE=observe' in flags, active)
                 self.assertEqual('--prepare-t6' in cmd, profile!='check')
 
+            a.prepare_t6 = None
+            a.compile_probe = 'one'
+            a.triton_cache = True
+            host.run_one(a, [], folder, 'fast-qb-wo-overlap-ep')
+            cmd = popen.call_args.args[0]
+            self.assertNotIn('--prepare-t6', cmd)
+            self.assertIn('DSV41_COMPILE_PROBE=one', cmd[:cmd.index(image)])
+            self.assertTrue(any('/runner/compile910.py:' in t for t in cmd))
+
     def test_overlay(self):
         flags = host.prepare_overlay()
         self.assertEqual(flags[::2],['-v']*len(host.PREPARE_FILES))

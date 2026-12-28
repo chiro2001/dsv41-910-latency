@@ -15,9 +15,9 @@ LIMIT = 60
 
 def configure(options):
     mode = os.environ['DSV41_COMPILE_PROBE']
-    if mode not in ('observe', 'static') or options['load_format'] != 'dummy':
+    if mode not in ('observe', 'static', 'control', 'one') or options['load_format'] != 'dummy':
         raise ValueError('compile probe requires dummy')
-    if mode == 'static':
+    if mode in ('static', 'one'):
         if os.environ.get('VLLM_DISABLE_COMPILE_CACHE') != '1':
             raise ValueError('refuse cached run packages')
         options['additional_config']['ascend_compilation_config'] = dict(
@@ -112,8 +112,6 @@ def restrict_static(worker_rank, emit):
 
 def install():
     import torch.distributed as dist
-    from triton import knobs
-    import trace910
     rank = dist.get_rank()
     mode = os.environ['DSV41_COMPILE_PROBE']
 
@@ -121,8 +119,13 @@ def install():
         print('LX_COMPILE ' + json.dumps(dict(rank=rank, mode=mode, event=event, **data),
                                          separators=(',', ':')), flush=True)
 
-    if mode == 'static':
+    if mode in ('static', 'one'):
         restrict_static(rank, emit)
+    if mode in ('control', 'one'):
+        emit('installed', listener=False)
+        return
+    from triton import knobs
+    import trace910
     prev = knobs.compilation.listener
     fetch = trace910.fetch
     entries = []

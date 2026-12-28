@@ -832,3 +832,37 @@ done
 - **04Z** 只允许 T6 的 `DynamicQuant`，BF16 ND 输入形状 `[6,5120]`。用独立样本收集，沿用 torch-npu 的进程隔离、跨 rank 合并、安装和重选流程。只允许 rank 0 发起一次 `op_compiler -j 1`，60 秒超时终止该编译进程组。多余 JSON、错形状、未重选、量化结果或 scale 不等都不能作为有效样本。要求八路均有 `reselected` 和 `sample_equal`。这能验证包重选和测试向量，实际模型逐次命中仍需独立证据。
 - 记录编译耗时、加载耗时、每个普通请求的均值、P95、最大值、接受长度、输出摘要是否相同，以及相同次序的 off/fused/single。汇总脚本的 hits 与 misses 是八个 rank 合计，retained 只计回调结束落在该 rank 连续 T6/K5 去首尾各三步的部分。不要把各 rank 的编译时间累加成整步耗时。Triton 时间单位为微秒，仅覆盖编译器计时的阶段。
 - 两组有先后次序，后跑变快可能受缓存和主机状态影响。若慢步没有编译回调，只降低对该段 Triton JIT 的怀疑。CANN 动态选核、算子首次加载和内存访问仍需区分。dummy 若未重现真实权重的慢步，保留该限制，不发布加速比。
+
+## 04Z 四个普通请求
+
+复用 04H 镜像与 Triton 卷，保持同一放置和原 04Y 的前四个请求。仅用 dummy。先 control 再 one，两个进程各一次，各自独立执行 64 输出 canary 及 4 个 256 输出请求。两个进程都不挂 Triton 回调，不运行交叉对照、评测或 profiler。每容器 600 秒，单一编译子进程 60 秒，失败时停止，不拉长时限，不重试。
+
+```bash
+set -euo pipefail
+: "${IMG_H:?04H 镜像}" "${DEVICES:?八个设备}" "${NODES:?原放置参数}"
+: "${MODEL_DIR:?1214 目录}" "${ROUND:?新轮号}"
+[[ "$ROUND" =~ ^[1-9][0-9]{0,4}$ ]]
+docker image inspect --format '{{.Id}}' "$IMG_H"
+for MODE in control one; do
+  case "$MODE" in
+    control) OUT="runs/ep8-04z-control-r$ROUND" ;;
+    one)  OUT="runs/ep8-04z-one-r$ROUND" ;;
+  esac
+  [[ ! -e "$OUT" ]]
+  ./bench8.sh run --soc a2 --version 0.35 --offline --image "$IMG_H" \
+    --devices "$DEVICES" --model "$MODEL_DIR" --weights dummy \
+    --profiles fast-qb-wo-overlap-ep --kernel-cores 20 --engram-nodes "$NODES" \
+    --hccl-mode inherit --sum-method native --draft graph --seed 77 \
+    --temperature 1 --memory 0.90 --context 8192 --lengths 128,2048 \
+    --tokens 256 --repeat 2 --triton-cache \
+    --compile-probe "$MODE" --timeout 600 --output "$OUT"
+  D="$OUT/fast-qb-wo-overlap-ep"
+  if grep -Eq 'Failed to execute dump json|NPUGraph: ERROR' "$D/engine.log"; then
+    echo 'capture or dump error' >&2
+    exit 1
+  fi
+  python3 -B deploy/ascend/compile_summary.py "$D" "$MODE"
+done
+```
+
+control 保留原配置。one 仅编译上述 DynamicQuant 一个形状，保持进程隔离及所有核验。要求 8 个 rank 均重选并通过样本核验，否则记录失败。摘要应显示 listener=false，不据此报告零回调。回报每组的初始化、编译秒数，各长度和种子的 mean、P95、max、平均接受长度，以及四对输出摘要是否一致。与 04Y 的四个普通请求分开报告。进程次序、缓存和主机状态可能影响结果，不对单次跨进程差异做因果归因。
