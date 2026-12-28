@@ -22,6 +22,38 @@ import weights
 
 
 class HostTests(unittest.TestCase):
+    def test_host_pressure(self):
+        import host_wait
+        with TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            proc=base/'proc'
+            cg=base/'cg'
+            td=proc/'80000000/task/80000001'
+            td.mkdir(parents=True)
+            (cg/'cpu').mkdir(parents=True)
+            (proc/'pressure').mkdir()
+            (td/'stat').write_text('80000001 (test ) worker) S '+'0 '*18+'1234')
+            (td/'schedstat').write_text('400 200 1')
+            (cg/'cpu/cpu.stat').write_text('throttled_time 12000')
+            (proc/'pressure/cpu').write_text('some avg10=0.3 total=300')
+            a=host_wait.snapshot(proc,cg)
+            (td/'schedstat').write_text('8000400 31000200 3')
+            (cg/'cpu/cpu.stat').write_text('throttled_time 232000')
+            (proc/'pressure/cpu').write_text('some avg10=0.4 total=351')
+            b=host_wait.snapshot(proc,cg)
+            result=host_wait.difference(a,b)
+            self.assertEqual(result['threads'],dict(matched=1,run_sum_ms=8.,wait_sum_ms=31.,
+                                                   wait_max_ms=31.,wait_ge_10ms=1))
+            self.assertEqual(result['host_cpu_us'],{'some':51})
+            self.assertEqual(result['cpu_stat']['throttled_usec'],220)
+            self.assertNotIn('cgroup_io_us',result)
+            self.assertNotIn('80000001',json.dumps(result))
+            (td/'stat').write_text('80000001 (new) S '+'0 '*18+'2345')
+            (cg/'cpu.stat').write_text('throttled_usec 2')
+            c=host_wait.snapshot(proc,cg)
+            self.assertNotIn('threads',host_wait.difference(b,c))
+            self.assertNotIn('cpu_stat',host_wait.difference(b,c))
+
     def test_profile_edges_and_overlap(self):
         import profile_gaps
         rows=[(0,'prefill',800.),(900,'hcom_allReduce',300.),

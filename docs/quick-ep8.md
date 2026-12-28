@@ -162,6 +162,19 @@ if [[ "$PROFILE" == fast-qb-wo-overlap-ep ]]; then grid=(--kernel-cores 20); fi
 
 优先记录两行简表，每个长度一行。包括正式 mean / P95、事件 T6 / T5 / 图外、profiled cycle、最大空段、UVA 次数和耗时、归约耗时、最晚 rank 分布。附主要异常所在区间及证据，区分确定的观测和推测。仅在带 profiler 时出现的空段不计作可节省时延。如果未复现，保留已有证据，暂不补采真实权重。
 
+## 已有容器的主机等待
+
+若 dummy 也出现持续慢步，在已有诊断请求的稳态段读一次。仅适用于本次 bench8 独占、PID 命名空间隔离的容器。先核对当前组、镜像及容器 ID。不要在宿主机或共享进程空间运行。没有合适的窗口就跳过，勿为此重跑。记录有采样的时间段，排除在正式成绩外。
+
+```bash
+: "${CID:?本次 bench8 诊断容器}" "${PROFILE_OUT:?本次诊断输出目录}"
+test -z "$(docker inspect -f '{{.HostConfig.PidMode}}' "$CID")" &&
+  docker exec -i "$CID" python3 -B - --bench-container --seconds 10 \
+    < deploy/ascend/host_wait.py > "$PROFILE_OUT/host-wait.jsonl"
+```
+
+每秒一行。看最长单线程可运行但未获调度的累计时间 `threads.wait_max_ms`，与 CPU 限流次数 `cpu_stat.nr_throttled`、CPU 压力和分页变化是否同时增加。线程合计可超过墙钟时间，不能归到某次推理或逻辑 rank。等待同步、阻塞 I/O 不计为运行队列等待。主机 `host_*` 为系统范围的背景值，`cgroup_*` 和限流计数以容器可见的 cgroup 根为准，可能包含其它工作。缺字段或内核未启用调度统计时不能排除主机瓶颈。只记录计数变化范围和所处阶段，不附容器标识。不单凭这些值判定慢步原因。
+
 ## 可选的专家投影与归约联合测试
 
 当八卡时间线显示大量归约等待，或完整 dummy 初始化仍太慢时，用基础镜像和小型合成权重筛选。若 04C 已经解释了异常，先记录证据，无需追加本项。先跑继承配置和固定顺序 FP32 求和两个版本。检查数值通过后再看 P50 和 P95。需要消除顺序影响时以相反顺序复测。输出目录不能重复。
