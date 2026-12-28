@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from a3_single_die import DEFAULT, summarize, validate
+from a3_single_die import DEFAULT, RUNS, summarize, validate
 
 
 class ArchiveTest(unittest.TestCase):
@@ -46,7 +46,9 @@ class ArchiveTest(unittest.TestCase):
                     key = row['device'], row['run'], row['seed']
                     ns = row['step_ns']
                     paired.setdefault(key, {})[row['series']] = sum(ns) / len(ns)
-            self.assertEqual(len(paired), 12)
+            runs = RUNS[before]
+            self.assertEqual(runs, RUNS[after])
+            self.assertEqual(len(paired), 3 * sum(runs.values()))
             for key, means in paired.items():
                 self.assertLess(means[after], means[before], (length, key, prefix))
 
@@ -59,6 +61,16 @@ class ArchiveTest(unittest.TestCase):
         self.check_schedule_pairs('wo_gate', [
                 (128, 1012, 6.4015, 6.3745, 7.5194, 731.2, 9, 3),
                 (2048, 992, 6.7843, 6.7662, 7.8971, 688.9, 10, 3)])
+
+    def test_target_layout_pairs(self):
+        self.check_schedule_pairs('target_layout', [
+                (128, 759, 6.3640, 6.2886, 7.4138, 741.2, 9, 3),
+                (2048, 744, 6.7694, 6.6978, 7.7914, 695.9, 9, 3)])
+
+    def test_draft_layout_pairs(self):
+        self.check_schedule_pairs('draft_layout', [
+                (128, 759, 6.2848, 6.2650, 7.3704, 744.0, 8, 3),
+                (2048, 744, 6.6843, 6.6692, 7.7719, 698.9, 6, 2)])
 
     def check_schedule_pairs(self, prefix, cases):
         got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
@@ -74,12 +86,14 @@ class ArchiveTest(unittest.TestCase):
                 if row['length'] == length and row['series'] in (before, after):
                     key = row['device'], row['run'], row['seed']
                     paired.setdefault(key, {})[row['series']] = sum(row['step_ns'])
-            self.assertEqual(len(paired), 12)
+            runs = RUNS[before]
+            self.assertEqual(runs, RUNS[after])
+            self.assertEqual(len(paired), 3 * sum(runs.values()))
             # Three requests from a single start are not independent replicates.
             delta = {k: v[before] - v[after] for k, v in paired.items()}
             self.assertEqual(sum(d > 0 for d in delta.values()), wins)
             launches = [sum(delta[device, run, seed] for seed in range(77, 80))
-                        for device in ('A', 'B') for run in (1, 2)]
+                        for device, size in runs.items() for run in range(1, size + 1)]
             self.assertEqual(sum(d > 0 for d in launches), starts)
 
     def test_w2_layout_pairs(self):
