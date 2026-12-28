@@ -61,7 +61,31 @@ PR 报告每步 89 个 kernel。AOT 验收在 rank 0 相邻 Markov 启动之间�
 
 ### EP8 模拟与 TP8 的区别
 
-后续优先模拟 EP8，在相同路由下比较稠密层 TP8 和 TP1。Yuan 的纯 TP8 将每个专家的中间宽度 2304 切成 288，物理打包到 320。若 EP8 的专家内部 TP 为 1，每个 rank 持有主干 48 个、草稿 16 个完整专家，单专家中间宽度仍为 2304。不能再把每个专家按 8 等分后当作同一工作量。
+**2026-12-28 源码复核。** 以下补充面向新版多请求桶，本文前半部分仍分析 208b2fc 的 BS1 Track F。[main a9875f5][multi] 和 [ascendc 91ca706][multi-asc] 两支的核心 AscendC 模块相同。后者保留了旧版生成代码。本次新增的 Verify 覆盖 BS=2/3/4 主干 40 层，Draft v4 覆盖 BS=4 草稿 3 层。每次启动分别让 Cube 和 Vector 循环执行各阶段，见 [Verify 入口][verify-multi]。上游 [R8 实测][multi-results] 在八路 950DT 上交替比较十对，按最慢 rank 计时。Verify BS=3 十对都快，均值降 9.77 μs。BS=2 和 Draft 十对都慢，BS=4 仅一对更快。这些时延不包含完整服务 step，不能替换 BS1 的历史数据。
+
+[路由阶段][multi-moe] 将 384 个专家的去重集合压成 6 个 64 位字，Cube / Vector 按相同升序解包。共享上投影和共享下投影权重预取排在等待路由的前面。该顺序可以借鉴。910 的 W4A8 仍需保持每条 token 和每个专家间的映射、缩放和量化边界。位集只描述哪些专家被选中，无法单独代替路由表。
+
+[W2 读取][multi-w2] 按 rank 和专家奇偶交替选择 4 或 5 个 64 通道块。偶数专家依次为 320、256、256、320、320、256、256、320，奇数互补。八路之和为 2304，288 是平均值。该函数仍按 320 预留槽位，只传输有效片段，比例因子单独读取。文件名中的 ep8 不足以判断启用了专家并行。配套的 [宿主代码][multi-host] 对 TP8 的专家并行开关有明确限制。
+
+使用 `python3 -B probes/w4a8/stripe_traffic.py` 回放仓库已有的两组 256 步合成路由。假设每层每个活跃专家仅冷读一次 W4 主权重，N 为 5120，不含量化参数、激活、重复读和通信。下表统计 40 层 W2 的十进制 MB/步。逐层取最大值再求和，允许每层的最慢 rank 不同。
+
+| 输入长度 | TP8 全部读 320 | 交错切片平均 rank | 交错切片逐层最大 | 逐层最大降幅 |
+|---|---:|---:|---:|---:|
+| 128 | 1129.670 | 1016.703 | 1031.430 | 8.70% |
+| 2048 | 1130.547 | 1017.492 | 1031.949 | 8.72% |
+
+上表只估算有效载荷。910 现有 TP8 兼容方案只对 W2 补零，W1 仍用 288。改成不等宽需要同步重切 W1 的 gate/up、W2 和量化元数据，处理局部激活动态量化及跨 rank 归约差异，实测后才能评估准确率和完整时延。保留 320 的物理步长并不会自动节省显存。
+
+[multi]: https://github.com/linfeng-yuan/ascend-dsv41-kernels/blob/a9875f5ae558d22e3cb0a7e4b5d96af03e0f5d54/ascendc/README.md
+[multi-asc]: https://github.com/linfeng-yuan/ascend-dsv41-kernels/tree/91ca706616d5821f5e687f65ed3c41473d396600/ascendc
+[verify-multi]: https://github.com/linfeng-yuan/ascend-dsv41-kernels/blob/a9875f5ae558d22e3cb0a7e4b5d96af03e0f5d54/ascendc/kernels/ep8_tp8_verify_bs4.asc#L9-L46
+[multi-results]: https://github.com/linfeng-yuan/ascend-dsv41-kernels/blob/a9875f5ae558d22e3cb0a7e4b5d96af03e0f5d54/docs/REFACTOR_ASCENDC_R8.md#L22-L44
+[multi-moe]: https://github.com/linfeng-yuan/ascend-dsv41-kernels/blob/a9875f5ae558d22e3cb0a7e4b5d96af03e0f5d54/ascendc/stages/stage5_moe.hpp#L8-L103
+[multi-w2]: https://github.com/linfeng-yuan/ascend-dsv41-kernels/blob/a9875f5ae558d22e3cb0a7e4b5d96af03e0f5d54/ascendc/stages/detail/routed_w2.hpp#L18-L40
+[multi-host]: https://github.com/linfeng-yuan/vllm-ascend/commit/ec69c4bf0c80adae29684f12f4f7a0d44a77a1ea
+
+
+后续优先模拟 EP8，在相同路由下比较稠密层 TP8 和 TP1。八路均分 2304 时平均每路为 288，新版 256 / 320 切片见上文。若 EP8 的专家内部 TP 为 1，每个 rank 持有主干 48 个、草稿 16 个完整专家，单专家中间宽度仍为 2304。不能再把每个专家按 8 等分后当作同一工作量。
 
 单 DIE 可对同一批 token 回放八个逻辑 rank 的路由，逐层记录各 rank 的命中专家数、本地耗时和最慢 rank。单独列出未测的分发、合并、同步和链路竞争。Yuan 的 [UbMem 窗口][ubmem]需要八个 rank 协同注册，TP8 归约和 EP8 分发的通信语义不同。单 DIE 结果只用于选方向，不作为八卡整步 TPS。
 
