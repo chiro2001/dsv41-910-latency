@@ -312,6 +312,9 @@ def run(a):
     if a.operators:
         from operators import collect
         collect(llm, generate, prompt, SamplingParams, tokenizer, a, ROOT)
+        if getattr(a, 'prepare_trace', False):
+            from prepare_pair import candidate_profile
+            candidate_profile(collect, llm, generate, prompt, SamplingParams, tokenizer, a, ROOT)
     if a.record_routes:
         from route_data import collect
         collect(llm, generate, prompt, SamplingParams, tokenizer, a, ROOT)
@@ -351,7 +354,9 @@ def main():
     p.add_argument('--trust-remote-code', action='store_true')
     p.add_argument('--engram-nodes')
     p.add_argument('--prepare-cpu',action='store_true',help='post-run thread CPU, page faults and scheduling during T6')
-    p.add_argument('--prepare-t6', choices=('slots','front','graph','fused','joined'))
+    p.add_argument('--prepare-trace', action='store_true',
+                   help='profile the audited candidate as well as the off control, after timing')
+    p.add_argument('--prepare-t6', choices=('slots','front','graph','fused','joined','single'))
     p.add_argument('--paired-dummy',action='store_true',help=argparse.SUPPRESS)
     p.add_argument('--weights',choices=('real','dummy'),default='real')
     p.add_argument('--eval-prompts',action='store_true')
@@ -373,6 +378,8 @@ def main():
         a.eval_rows,a.eval_spec=eval_inputs(EVAL,a.context)
     if a.sum_method!='native' and a.draft!='graph':
         p.error('Hidden sum probes require graph mode for both target and draft')
+    if a.prepare_trace and not (a.operators and a.prepare_t6):
+        p.error('--prepare-trace requires --operators and --prepare-t6')
     if a.rank_trace and not a.operators:p.error('--rank-trace requires --operators')
     from comm910 import apply_mode
     env=apply_mode(a.hccl_mode)

@@ -11,6 +11,8 @@ from prepare_input910 import _input6, outputs
 
 
 class Joined:
+    captures_graph = True
+
     def __init__(self, r, batch):
         self.r = r
         self.batch = batch
@@ -112,7 +114,7 @@ class Joined:
         # During the first audit only, visit every existing count buffer.
         # Retire all readers before the pool advances and return it to its
         # original slot with the same live counts. Never rotate while timing.
-        prime = not self.graphs
+        prime = self.captures_graph and not self.graphs
         pool = t.num_blocks
         origin = pool.gpu
         if prime:

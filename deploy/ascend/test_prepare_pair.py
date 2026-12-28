@@ -49,22 +49,26 @@ class TestPrepare(unittest.TestCase):
             pair.check_coverage(dict(details=sample('check')['details'][:-1]),'check')
 
     def test_front_audit(self):
-        for mode in ('front','check-front','graph','check-graph','fused','check-fused','joined','check-joined'):
+        for mode in ('front','check-front','graph','check-graph','fused','check-fused','joined','check-joined','single','check-single'):
             req = sample(mode)
             for d in req['details']:
                 d['rows'].append(dict(t=6,k=5,new=0))
                 d['prepare_t6'].update(eligible=2, joined=2, slots=26, warmed=1,
                      front=1, history=1, plans=10, audited=int(mode.startswith('check')), checked=2*int(mode.startswith('check')))
+                if 'single' in mode:
+                    d['prepare_t6'].update(replays=1,table_checks=int(mode=='check-single'),captures=0,single=1)
                 if 'joined' in mode:
                     d['prepare_t6'].update(replays=1, table_checks=int(mode=='check-joined'), captures=0)
             self.assertEqual(len(pair.check_coverage(req,mode)),8)
             fields = ['slots','warmed','history','front']
-            if 'graph' in mode or 'fused' in mode or 'joined' in mode:
+            if 'graph' in mode or 'fused' in mode or 'joined' in mode or 'single' in mode:
                 fields.append('plans')
             if 'joined' in mode:
                 fields.extend(('replays','table_checks'))
                 if mode == 'joined':
                     fields.append('captures')
+            if 'single' in mode:
+                fields.extend(('replays', 'single', 'table_checks','captures'))
             for key in fields:
                 stats = req['details'][-1]['prepare_t6']
                 stats[key] -= 1
@@ -185,14 +189,18 @@ class TestPrepare(unittest.TestCase):
             (Path(name)/'done.json').write_text('{}')
             for profile, mode in [('fast-qb-wo-overlap-ep','graph'),('check','graph'),
                                   ('fast-qb-wo-overlap-ep','joined'),('check','joined'),
+                                  ('fast-qb-wo-overlap-ep','single'),('check','single'),
                                   ('fast-qb-wo-overlap-ep',None)]:
                 a.prepare_t6 = mode
+                a.prepare_trace = a.operators = mode=='single'
                 host.run_one(a,[],Path(name),profile)
                 args = launch.call_args.args[0]
                 i = args.index(a.image_id)
                 if mode and profile != 'check':
                     self.assertEqual(args[i-len(host.prepare_overlay()):i],host.prepare_overlay())
                     self.assertIn('--prepare-cpu',args[i:])
+                    self.assertEqual('--prepare-trace' in args[i:], mode=='single')
+                    self.assertTrue(any(x.endswith(':/opt/dsv41/runner/prepare_single910.py:ro') for x in args[:i]))
                     self.assertTrue(any(x.endswith(':/opt/dsv41/runner/prepare_joined910.py:ro') for x in args[:i]))
                     self.assertEqual(args[args.index('--prepare-t6')+1],mode)
                 else:
@@ -219,3 +227,40 @@ class TestPrepare(unittest.TestCase):
         rows[0]['samples'].pop()
         with self.assertRaises(ValueError):
             cpu_summary(rows)
+
+
+    def test_profile_restores_and_isolates(self):
+        llm = Engine()
+        args = SimpleNamespace(prepare_t6='single')
+        def collect(*items, prepare_mode):
+            self.assertEqual(prepare_mode, 'single')
+            self.assertEqual(llm.mode, 'single')
+            self.assertEqual(items[-1], Path('run/prepare-trace'))
+            raise RuntimeError('capture failed')
+        with self.assertRaisesRegex(RuntimeError, 'capture failed'):
+            pair.candidate_profile(collect, llm, None, None, None, None, args, Path('run'))
+        self.assertEqual(llm.calls,['single','off'])
+
+    def test_matching_profile_evidence(self):
+        from operators import collect
+        class Profiler:
+            def __init__(self):
+                self.paths = []
+            def collective_rpc(self,method,args):
+                self.paths.append(args[0])
+                return list(range(8))
+        engine = Profiler()
+        args = SimpleNamespace(prepare_trace=True, lengths='128', profile='fast-qb-wo-overlap-ep',
+                               seed=77, temperature=1., draft='graph', rank_trace=True)
+        with tempfile.TemporaryDirectory() as name, patch('report.measure', return_value=[[12]*12]*8):
+            root = Path(name)
+            collect(engine, lambda *_: sample('slots'), lambda *_: [11], None, None, args,
+                    root, prepare_mode='slots')
+            info = json.loads((root/'operators/128/capture.json').read_text())
+            self.assertEqual(info['prepare_mode'],'slots')
+            self.assertEqual(len(info['prepare_coverage']),8)
+            self.assertEqual(engine.paths[-1],'')
+            with self.assertRaisesRegex(ValueError, 'Incomplete prepare coverage'):
+                collect(engine, lambda *_: sample('off'), lambda *_: [11], None, None, args,
+                        root/'second', prepare_mode='slots')
+            self.assertEqual(engine.paths[-1],'')

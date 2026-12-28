@@ -100,7 +100,7 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
            'probes/w4a8/wogen.py','attention/woa910.asc','deploy/ascend/Dockerfile','deploy/ascend/inside.sh','deploy/ascend/build910.py',
            'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py','deploy/ascend/diagnostics.py',
            'deploy/ascend/operators.py','deploy/ascend/rank_trace.py','deploy/ascend/route_data.py','runner/routes910.py','deploy/ascend/stages910.py','deploy/ascend/comm910.py','deploy/ascend/quick910.py','runner/ranksum910.py','runner/reduce910.py']
-    files.extend(['runner/prepare910.py','runner/prepare_input910.py','runner/prepare_graph910.py','runner/prepare_fused910.py','runner/prepare_joined910.py','deploy/ascend/prepare_pair.py'])
+    files.extend(['runner/prepare910.py','runner/prepare_input910.py','runner/prepare_graph910.py','runner/prepare_fused910.py','runner/prepare_joined910.py','runner/prepare_single910.py','deploy/ascend/prepare_pair.py'])
     files.append('deploy/ascend/hostpath910.py')
     files.append('deploy/ascend/placement910.py')
     files.append('deploy/ascend/cross910.py')
@@ -357,8 +357,8 @@ def standalone(a, base):
                 raise ValueError('Communication summary differs from rank data')
 
 
-PREPARE_FILES = ('runner/trace910.py', 'runner/prepare910.py','runner/prepare_input910.py','runner/prepare_graph910.py','runner/prepare_fused910.py','runner/prepare_joined910.py',
-                 'deploy/ascend/engine.py', 'deploy/ascend/prepare_pair.py')
+PREPARE_FILES = ('runner/trace910.py', 'runner/prepare910.py','runner/prepare_input910.py','runner/prepare_graph910.py','runner/prepare_fused910.py','runner/prepare_joined910.py','runner/prepare_single910.py',
+                 'deploy/ascend/engine.py', 'deploy/ascend/prepare_pair.py', 'deploy/ascend/operators.py')
 
 
 def prepare_overlay():
@@ -385,6 +385,7 @@ def run_one(a,flags,path,profile):
         cmd[pos:pos]=prepare_overlay()
         cmd+=['--prepare-t6',a.prepare_t6]
         if getattr(a,'prepare_cpu',False):cmd+=['--prepare-cpu']
+        if getattr(a,'prepare_trace',False):cmd+=['--prepare-trace']
     if a.weights=='dummy':cmd+=['--weights','dummy']
     if getattr(a,'engram_nodes',None) and profile!='check':cmd+=['--engram-nodes',a.engram_nodes]
     if getattr(a,'paired_dummy',False) and profile!='check':cmd+=['--paired-dummy']
@@ -479,11 +480,15 @@ def main():
     p.add_argument('--trust-remote-code',action='store_true')
     p.add_argument('--diagnose',action='store_true',help='after timing, repeat greedy requests and measure graph stages')
     p.add_argument('--prepare-cpu',action='store_true',help='post-run thread CPU, page faults and scheduling during T6')
-    p.add_argument('--prepare-t6',choices=('slots','front','graph','fused','joined'),help='append independent same-engine T6 off/on requests, without rebuilding the image')
+    p.add_argument('--prepare-trace', action='store_true',
+                   help='profile the audited candidate as well as the off control, after timing')
+    p.add_argument('--prepare-t6',choices=('slots','front','graph','fused','joined','single'),help='append independent same-engine T6 off/on requests, without rebuilding the image')
     p.add_argument('--operators',action='store_true',help='after timing, capture and summarize separate rank-zero Level0 NPU traces')
     p.add_argument('--rank-trace',action='store_true',help='extend the separate operator trace to all eight ranks')
     p.add_argument('--record-routes',action='store_true',help='take untimed Top-K load samples after the benchmark')
     a=p.parse_args()
+    if a.prepare_trace and (not a.prepare_t6 or not (a.operators or a.rank_trace)):
+        p.error('--prepare-trace requires --prepare-t6 and either --operators or --rank-trace')
     if a.prepare_cpu and not a.prepare_t6:
         p.error('--prepare-cpu requires --prepare-t6')
     if a.prepare_t6 and (a.action not in ('plan','run','all') or a.paired_dummy or a.suite
@@ -631,6 +636,7 @@ def main():
         import hashlib
         plan['prepare_t6']=a.prepare_t6
         plan['prepare_cpu']=a.prepare_cpu
+        plan['prepare_trace']=a.prepare_trace
         plan['prepare_overlay']={p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in PREPARE_FILES}
     if a.engram_nodes:plan['engram_nodes']=engram_plan(a.engram_nodes)
     if a.paired_dummy:plan['paired_dummy']=True

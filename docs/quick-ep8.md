@@ -552,17 +552,18 @@ cat "$OUT/fast-qb-wo-overlap-ep/prepare.json"
 
 ### 04P 运行命令
 
-使用原 04H 的四个环境变量和一个新轮号。本段供三个模式共用。04P 设 `export PREP_MODE=graph`，04Q 设 `export PREP_MODE=fused`，04R 设 `export PREP_MODE=joined`。一次只启动所选模式，原版对照包含在同一进程内。
+使用原 04H 的四个环境变量和一个新轮号。本段供四个模式共用。04P 设 `export PREP_MODE=graph`，04Q 设 `export PREP_MODE=fused`，04R 设 `export PREP_MODE=joined`，04S 设 `export PREP_MODE=single`。一次只启动所选模式，原版对照包含在同一进程内。
 
 ```bash
 set -euo pipefail
 : "${IMG_H:?04H 已建镜像}" "${DEVICES:?原八个设备}" "${NODES:?原放置参数}"
 : "${MODEL_DIR:?1214 目录}" "${ROUND:?新轮号}"
 [[ "$ROUND" =~ ^[1-9][0-9]{0,4}$ ]]
-case "${PREP_MODE:?指定 graph、fused 或 joined}" in
+case "${PREP_MODE:?指定 graph、fused、joined 或 single}" in
   graph) OUT="runs/ep8-04p-r$ROUND" ;;
   fused) OUT="runs/ep8-04q-r$ROUND" ;;
   joined) OUT="runs/ep8-04r-r$ROUND" ;;
+  single) OUT="runs/ep8-04s-r$ROUND" ;;
   *) exit 2 ;;
 esac
 [[ ! -e "$OUT" ]]
@@ -634,7 +635,7 @@ PY
 
 ### 已有八路结果的 CPU 汇总
 
-仅需要保存过 `prepare.json` 和 `prepare-cpu.jsonl` 的组目录。04P、04Q、04R 可共用。缺少后一个文件时只汇总正式性能。
+仅需要保存过 `prepare.json` 和 `prepare-cpu.jsonl` 的组目录。04P、04Q、04R、04S 可共用。缺少后一个文件时只汇总正式性能。
 
 ```bash
 python3 -B deploy/ascend/prepare_summary.py "$D"
@@ -654,3 +655,32 @@ python3 -B deploy/ascend/prepare_summary.py "$D"
 | tail-ep | 2048 | 10.427 → 10.601 | 11.588 → 11.785 | 439.7 |
 
 两种配置在每个长度都通过了 63 步贪心检查，其中 1 步建模板、62 步核验联合回放。两个块数量缓冲区都在计时前完成捕获。8 对随机请求的输出摘要与接受计数一致。独立短输入诊断中，三段主机调用合计均值分别为 4.278 → 0.213 ms 和 4.426 → 0.215 ms。8 对中仅 1 对整步均值下降，四组 P95 均升高。保留为八路定位实验，默认关闭。
+
+## 04S 一次发射完成输入准备
+
+`export PREP_MODE=single` 后执行[共用命令](#04p-运行命令)。在 04Q 的 36 个程序分块上加入块表和槽位计算，另加 1 个分块处理输入与历史 token。37 个分块都从本步的设备进度和原始页表读取所需数据。每次传递当前的块数量缓冲区，跳过独立输入图的捕获和回放。主干图、草稿图、Engram 查表与集合通信不变。
+
+限定 1214 的 BS1、T6K5、13 个缓存组、8192 上下文和 2048 槽位。首次 T6 沿用原生输入模板，后续每个完整 T6 只有一次 `_one`。校验阶段比较输入、历史、13 份块表、完整填充区和 44 个元数据视图。确认 T6_SINGLE 日志、每 rank 的 single 与 table_checks 计数。每请求 N 个合格步，single 为 N−1，captures 始终为 0。仅校验时 table_checks 为 N−1。与 04R 一样，用同一个 rank 的 inputs、tables、metadata 之和分析主机开销。
+
+### 可选的成对轨迹
+
+仅当原镜像已包含 operators 且需要采集时，在共用命令的 `--prepare-cpu` 后追加 `--operators --rank-trace --prepare-trace`。若只采 rank 0，省略 `--rank-trace`。同一次加载，在正式计时和 CPU 诊断后，每种长度按 off、候选各采独立的 96 token 请求。请预留两组轨迹空间。单独使用 `--operators` 只采恢复后的原版。
+
+- 原版目录为 `$D/operators/<长度>/`，候选为 `$D/prepare-trace/operators/<长度>/`。
+- 两边各有 capture.json、summary.json，八路采集还会有 ranks.json。核对 prepare_mode、prepare_coverage，再对齐同一集合通信前的发射间隔与最晚到达的 rank。不要把不同长度、不同进程或不同步号的空段直接相减。
+- 只用 prepare.json 的无 profiler 区间评价加速。采集失败时保留原始结果与首个错误。
+
+### 单 DIE 复测
+
+910C 单 DIE、逻辑 EP8 裁剪 dummy、v0.35、20 Cube 网格。本次用 512 输出、种子 77–80、ABBA 两轮。两种配置在不同机器，各自同引擎配对。每个模式 L128 包含 338 个稳态区间，L2048 包含 332 个。[逐请求计时及覆盖](../results/prepare-single.jsonl)可用于复算。
+
+| 配置 | 输入 | 整步均值 off → single，ms | P95 off → single，ms | single 按 4.661 折算，tok/s |
+|---|---:|---:|---:|---:|
+| overlap-ep | 128 | 13.518 → 9.805 | 20.867 → 12.417 | 475.4 |
+| overlap-ep | 2048 | 12.215 → 10.565 | 16.128 → 11.957 | 441.2 |
+| tail-ep | 128 | 9.387 → 9.193 | 10.352 → 10.404 | 507.0 |
+| tail-ep | 2048 | 10.413 → 10.337 | 11.561 → 11.494 | 450.9 |
+
+16 对均值下降，输出摘要与接受计数一致，短长接受长度为 5.677 和 5.756。overlap-ep 的 off 明显偏慢，不能把这一组差值用于预测正常机器。tail-ep 的短输入 P95 略升。短输入独立 CPU 诊断中，三段主机调用分别从 5.262 降至 0.391 ms、从 4.221 降至 0.253 ms。
+
+另用 tail-ep、L128 采单 DIE 成对轨迹。两侧各 17 个完整设备窗口，每步记录从 1074 条降至 1042 条。其中 slot_pair 从 14 次降至 1 次，plan_lookup 从 6 次降至 1 次，原生块表与槽位计算从各 1 次降至 0 次。候选每步 1 次新核，平均 13.04 微秒。该轨迹用于验证实际执行路径。尚缺八路同口径实测和真实权重精度结论。

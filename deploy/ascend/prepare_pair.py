@@ -24,14 +24,16 @@ def check_coverage(req, mode):
         require(stats is not None and stats['eligible'] == stats['joined'] == n and n > 0
                 and stats['fallback'] == 0 and stats['slots'] == 13*n,
                 f'Incomplete prepare coverage on rank {item["rank"]}: expected {n}, got {stats}')
-        if mode in ('graph', 'check-graph','fused','check-fused','joined','check-joined'):
+        if mode in ('graph', 'check-graph','fused','check-fused','joined','check-joined','single','check-single'):
             require(stats['plans'] == n*5, 'Incomplete T6 plan coverage')
-        if mode in ('front', 'check-front','graph','check-graph','fused','check-fused','joined','check-joined'):
+        if mode in ('front', 'check-front','graph','check-graph','fused','check-fused','joined','check-joined','single','check-single'):
             require(stats['front'] == stats['history'] == n-1 > 0 and stats['warmed'] == 1
                     and stats['audited'] == (n-1 if mode.startswith('check') else 0),
                     f'Incomplete T6 inputs, rank {item["rank"]} got {stats}')
-        if mode in ('joined', 'check-joined'):
-            checking = mode == 'check-joined'
+        if mode in ('joined', 'check-joined', 'single', 'check-single'):
+            checking = mode.startswith('check')
+            if mode.endswith('single'):
+                require(stats['single'] == n-1 and stats['captures']==0, 'Incomplete T6 single launch')
             require(stats['replays'] == n-1 and stats['table_checks'] == (n-1 if checking else 0)
                     and (checking or stats['captures'] == 0), 'Incomplete T6 input graph')
         if mode.startswith('check'):
@@ -139,3 +141,18 @@ def host_details(rec):
                                switches=[sum(voluntary),sum(involuntary)])
         result.append(dict(rank=d['rank'], stats=stats, samples=samples))
     return result
+
+
+def candidate_profile(collect, llm, generate, prompt, sampling, tokenizer, args, folder):
+    """The normal crossover restores off. Reactivate only for an explicit extra trace."""
+    def switch(mode):
+        results = llm.collective_rpc('lx_prepare_t6', args=(mode,))
+        require(len(results) == 8 and all(m == mode for m in results),
+                'Incomplete profile mode switch')
+
+    try:
+        switch(args.prepare_t6)
+        collect(llm, generate, prompt, sampling, tokenizer, args, folder/'prepare-trace',
+                prepare_mode=args.prepare_t6)
+    finally:
+        switch('off')

@@ -197,7 +197,7 @@ def summarize(path):
     return data
 
 
-def collect(llm, generate, prompt, sampling, tok, args, dest):
+def collect(llm, generate, prompt, sampling, tok, args, dest, *, prepare_mode='off'):
     # Perform separate generations *after* timing and any NPU events.
     from report import measure
     for length in map(int,args.lengths.split(',')):
@@ -216,6 +216,10 @@ def collect(llm, generate, prompt, sampling, tok, args, dest):
         steady=measure(request,args.profile,args.draft)
         meta=dict(profile=args.profile,length=length,seed=args.seed,temperature=args.temperature,
                   rank=0,rank_trace=all_ranks,tokens=96,steady_intervals=len(steady[0]))
+        if getattr(args, 'prepare_trace', False):
+            from prepare_pair import check_coverage
+            meta['prepare_mode'] = prepare_mode
+            meta['prepare_coverage'] = check_coverage(request, prepare_mode)
         (folder/'capture.json').write_text(json.dumps(meta,indent=2)+'\n')
 
 
@@ -345,4 +349,7 @@ def feedback(root, plan, profiles):
 
 if __name__=='__main__':
     import sys
-    process(Path(sys.argv[1]))
+    base = Path(sys.argv[1])
+    process(base)
+    if (base/'prepare-trace'/'operators').is_dir():
+        process(base/'prepare-trace')
