@@ -408,6 +408,8 @@ def run_one(a,flags,path,profile):
         pos=cmd.index(a.image_id)
         cmd[pos:pos]=['-v',str(a.eval_prompts)+':/eval-prompts.jsonl:ro']
         cmd+=['--eval-prompts']
+        if getattr(a, 'eval_prepare_t6', None):
+            cmd+=['--eval-prepare-t6', a.eval_prepare_t6]
     width=2304 if profile.endswith('-ep') else a.tp8_w2_k
     if width is not None:cmd+=['--w2-k',str(width)]
     if a.sum_method!='native':cmd+=['--sum-method',a.sum_method]
@@ -441,6 +443,8 @@ def main():
     p.add_argument('--model',type=Path,default=os.getenv('MODEL_DIR'))
     p.add_argument('--weights',choices=('real','dummy'),default='real',
                    help='dummy mounts only text-model metadata and uses small host Engram tables')
+    p.add_argument('--eval-prepare-t6',choices=('single','fused'),
+                   help='also evaluate this audited compare arm on the same real-weight engine')
     p.add_argument('--eval-prompts',type=Path,
                    help='JSONL of pretokenized evaluation prompts to run after real-weight timing')
     p.add_argument('--devices',default=os.getenv('DEVICES','0,1,2,3,4,5,6,7'))
@@ -449,7 +453,7 @@ def main():
     p.add_argument('--docker',default='docker')
     p.add_argument('--offline',action='store_true')
     p.add_argument('--triton-cache', action=argparse.BooleanOptionalAction, default=None,
-                   help='reuse a Docker Triton volume for dummy runs (default on with --prepare-t6)')
+                   help='reuse an image-scoped Triton cache (default for dummy T6, opt-in for real T6)')
     p.add_argument('--micro-suite',choices=micro910.SUITES,help='one offline single-device test, default tail')
     p.add_argument('--micro-layers',type=int,choices=micro910.DEPTHS,help='independent target W4 layers, default 4')
     p.add_argument('--micro-samples',type=int,choices=micro910.SAMPLES,help='measured W4 graph replays, default 32')
@@ -506,8 +510,11 @@ def main():
     a=p.parse_args()
     if a.triton_cache is None:
         a.triton_cache = bool(a.prepare_t6 and a.weights == 'dummy')
-    if a.triton_cache and (a.action not in ('run','all','plan') or a.weights != 'dummy' or a.paired_dummy):
-        p.error('--triton-cache requires an independent dummy model run')
+    if a.triton_cache and (a.action not in ('run','all','plan') or a.paired_dummy
+                           or (a.weights != 'dummy' and not a.prepare_t6)):
+        p.error('--triton-cache requires an independent dummy or T6 run')
+    if a.eval_prepare_t6 and (a.weights != 'real' or not a.eval_prompts or a.prepare_t6 != 'compare'):
+        p.error('--eval-prepare-t6 requires --weights real --eval-prompts and --prepare-t6 compare')
     if a.prepare_trace and (not a.prepare_t6 or not (a.operators or a.rank_trace)):
         p.error('--prepare-trace requires --prepare-t6 and either --operators or --rank-trace')
     if a.prepare_cpu and not a.prepare_t6:
@@ -664,6 +671,7 @@ def main():
     if a.engram_nodes:plan['engram_nodes']=engram_plan(a.engram_nodes)
     if a.paired_dummy:plan['paired_dummy']=True
     if a.eval_prompts:plan['evaluation']=a.eval_spec
+    if a.eval_prepare_t6:plan['eval_prepare_t6']=a.eval_prepare_t6
     plan['hccl_mode']=a.hccl_mode
     plan['sum_method']=a.sum_method
     plan['rank_trace']=a.rank_trace

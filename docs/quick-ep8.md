@@ -599,7 +599,39 @@ PY
 
 - `plan.json` 的 `triton_cache` 标明开关。实际执行时查看 `triton_volume` 和各组 `command.txt`，仅模型容器挂载该卷。
 - 在带 `--prepare-t6` 的 `engine.log` 中查 `TRITON_CACHE` 的 start、warmup、end。记录文件数、引擎加载用时和首次预热用时。文件数只表示可见的 npubin 数量，同名文件重新编译也可能保持原数量。请把启动耗时和稳态 step 分开报告。
-- 单独的 dummy 性能测试也可显式指定 `--triton-cache`。真实权重、双组同步测试和独立算子测试不使用该卷。要保留原有临时缓存行为，在命令上加 `--no-triton-cache`。已有运行不受影响，无需为此重跑。
+- 单独的 dummy 性能测试也可显式指定 `--triton-cache`。真实权重只在指定 `--prepare-t6` 和 `--triton-cache` 时复用同一镜像的缓存。双组同步测试和独立算子测试不使用该卷。要保留原有临时缓存行为，在命令上加 `--no-triton-cache`。已有运行不受影响，无需为此重跑。
+
+## 04V 真权重同进程验收
+
+用现有 openEuler 0.35 镜像和 04U 的设备顺序、Engram 分配、通信设置。先检查 04I 的完整 1214 权重目录、主机内存与设备余量。准备同一组 200 条分词后的 8-shot chat 提示，沿用 04I 的题序与本地评分器。下面只启动一个模型进程组。旧的普通请求单独保留，正式对照读取 `prepare.json`。计时、评测均关闭 profiler。
+
+```bash
+set -euo pipefail
+umask 077
+: "${DEVICES:?04U 八个设备原顺序}" "${IMG_H:?04H 现有镜像}" "${NODES:?04U 放置参数}"
+: "${MODEL_DIR:?完整 1214 目录}" "${ROUND:?新轮号}"
+[[ "$ROUND" =~ ^[1-9][0-9]{0,4}$ ]]
+OUT="runs/ep8-04v-r$ROUND"
+[[ ! -e "$OUT" ]]
+docker image inspect --format '{{.Id}}' "$IMG_H"
+args=(--soc a2 --version 0.35 --offline --image "$IMG_H" --devices "$DEVICES"
+      --weights real --profiles fast-qb-wo-overlap-ep --kernel-cores 20
+      --engram-nodes "$NODES" --hccl-mode inherit --sum-method native --draft graph
+      --seed 77 --temperature 1 --memory 0.90 --context 8192 --lengths 128,2048
+      --tokens 512 --repeat 4 --prepare-t6 compare --triton-cache --timeout 7200)
+if [[ -n "${EVAL_IDS:-}" ]]; then
+    [[ -f "$EVAL_IDS" && $(awk 'END{print NR}' "$EVAL_IDS") == 200 ]]
+    args+=(--eval-prompts "$EVAL_IDS" --eval-prepare-t6 single)
+fi
+env -u MODEL_DIR ./bench8.sh plan "${args[@]}"
+./bench8.sh run "${args[@]}" --model "$MODEL_DIR" --output "$OUT"
+D="$OUT/fast-qb-wo-overlap-ep"
+python3 -B deploy/ascend/prepare_summary.py "$D"
+```
+
+- 核对 warmup、end 的缓存记录、权重指纹、八个 rank 的 Engram 注册状态。沿用 04U 的逐步校验及反序配对规则。按输入长度记录各组 mean、P50、P95、4661 除以平均毫秒数、decode tok/s、接受长度、同种子差值、输出和计数是否一致。每组每个长度必须有四个种子。off 是关闭准备优化的同一 overlap 引擎，与官方镜像原生基线分列。
+- `--eval-prepare-t6 single` 在同一进程内追加一次评测，候选使用已审计的 single。计时以外按相同题序对 `eval-output.jsonl`（off）和 `eval-single-output.jsonl`（single）分别评分，检查各 200 行、题号、翻转和缺失数。核验 `eval-prepare.jsonl` 有 400 行，候选每题核对八个 rank 的覆盖，单列 front 为 0 的过短题。若没有题集，可以只完成性能部分，注明精度未测。提示和生成内容均留在本机。
+- 如已有同一版本、同一参数的完整结果，直接复算。任何一组检查不符都保留实测值及差异，不发布数值等价加速比。
 
 ## 04U 在同一个引擎比较两种输入准备方法
 

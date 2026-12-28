@@ -13,7 +13,7 @@ def describe(values):
                 p95=sorted(values)[math.ceil(.95*len(values))-1], norm4661=4661/mean(values))
 
 
-def check_coverage(req, mode):
+def check_coverage(req, mode, *, allow_short=False):
     data = []
     for item in ranks(req['details']):
         stats = item.get('prepare_t6')
@@ -21,6 +21,16 @@ def check_coverage(req, mode):
             require(stats is None, 'Control ran candidate code')
             continue
         n = sum((r['t'], r['k'], r['new']) == (6, 5, 0) for r in item['rows'])
+        if allow_short and n < 2:
+            # Natural EOS may end before the first reusable decode template.
+            require(mode in ('single','fused') and stats is not None and item['rows']
+                    and stats['eligible'] == stats['joined'] == stats['warmed'] == n
+                    and stats['slots'] == n*13 and stats['plans'] == n*5
+                    and not any(stats.get(k, 0) for k in ('fallback','checked','rebuilt','front',
+                                                          'history','replays','single','audited')),
+                    'Invalid coverage for short evaluation output')
+            data.append(stats)
+            continue
         require(stats is not None and stats['eligible'] == stats['joined'] == n and n > 0
                 and stats['fallback'] == 0 and stats['slots'] == 13*n,
                 f'Incomplete prepare coverage on rank {item["rank"]}: expected {n}, got {stats}')
@@ -153,6 +163,45 @@ def run(llm, sampling, tokenizer, args, folder, generate, prompt, canary):
     finally:
         switch('off')
     (folder/'prepare.json').write_text(json.dumps(out, allow_nan=False, indent=2)+'\n')
+
+
+def evaluate_pair(llm, sampling, prompts, candidate, folder, evaluate):
+    """Keep both evaluations out of the timers. Verify each request on all ranks."""
+    require(candidate in ('single', 'fused') and prompts, 'Expected one audited compare arm')
+
+    def switch(mode):
+        reply = llm.collective_rpc('lx_prepare_t6', args=(mode,))
+        require(len(reply)==8 and all(x==mode for x in reply), 'Incomplete evaluation mode switch')
+
+    try:
+        # Discard prior post-run diagnostics before starting the first question.
+        switch('off')
+        llm.collective_rpc('lx_fetch')
+        with (folder/'eval-prepare.jsonl').open('x') as log:
+            for arm in ('off', candidate):
+                switch('off' if arm == 'off' else 'pair-' + arm)
+                covered = []
+
+                def after(i):
+                    details = llm.collective_rpc('lx_fetch')
+                    stats = check_coverage(dict(details=details), arm, allow_short=True)
+                    spans = [sum((x['t'], x['k'], x['new']) == (6, 5, 0)
+                                 for x in r['rows']) for r in ranks(details)]
+                    require(len(set(spans)) == 1 and all(r['rows'] for r in details),
+                            'Inconsistent evaluation steps across ranks')
+                    used = min((r['front'] for r in stats), default=0)
+                    require(i == len(covered), 'Evaluation request order changed')
+                    covered.append(used)
+                    log.write(json.dumps(dict(index=i, mode=arm, eligible=spans[0],
+                                              front=used, coverage=stats), allow_nan=False)+'\n')
+                    log.flush()
+
+                name = 'eval-output.jsonl' if arm == 'off' else f'eval-{arm}-output.jsonl'
+                evaluate(llm, sampling, prompts, filename=name, after=after)
+                require(len(covered) == len(prompts) and (arm == 'off' or sum(covered) > 0),
+                        'Incomplete paired evaluation or no candidate input preparation')
+    finally:
+        switch('off')
 
 
 def host_details(rec):

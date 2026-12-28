@@ -305,6 +305,78 @@ class TestPrepare(unittest.TestCase):
         with self.assertRaises(SystemExit):
             plan('--weights','real','--triton-cache')
 
+        self.assertTrue(plan('--weights','real','--prepare-t6','compare','--triton-cache')['triton_cache'])
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)/'ids.jsonl'
+            src.write_text(json.dumps({'prompt_token_ids':[7, 42]})+'\n')
+            args = ['--eval-prompts', str(src), '--eval-prepare-t6', 'single']
+            self.assertEqual(plan('--prepare-t6','compare',*args)['eval_prepare_t6'],'single')
+            with self.assertRaises(SystemExit):
+                plan('--prepare-t6','single',*args)
+            with self.assertRaises(SystemExit):
+                plan(*dummy,*args)
+            with self.assertRaises(SystemExit):
+                plan('--prepare-t6','compare','--eval-prepare-t6','fused')
+
+    def test_evaluate_pair(self):
+        import engine
+        class Mock(Engine):
+            bad = False
+            def collective_rpc(self, method, args=()):
+                if method != 'lx_fetch':
+                    return super().collective_rpc(method, args)
+                details = sample(self.mode)['details']
+                if self.mode != 'off':
+                    for r in details:
+                        r['rows'].append(dict(t=6,k=5,new=0))
+                        r['prepare_t6'].update(eligible=2,joined=2,slots=26,warmed=1,
+                                               front=1,history=1,plans=10,audited=0)
+                        if self.mode == 'pair-single':
+                            r['prepare_t6'].update(single=1,replays=1,table_checks=0,captures=0)
+                    if self.bad:
+                        details[6]['prepare_t6']['joined'] = 1
+                return details
+
+            def generate(self, req, params, use_tqdm=False):
+                self_test.assertEqual(params['temperature'],0.)
+                self_test.assertFalse(params['ignore_eos'])
+                tokens = [1] if self.mode == 'off' else [2,3]
+                return [SimpleNamespace(prompt_token_ids=req[0]['prompt_token_ids'],
+                                        outputs=[SimpleNamespace(token_ids=tokens)])]
+
+        self_test = self
+        for arm in ('single','fused'):
+            with tempfile.TemporaryDirectory() as tmp, patch.object(engine,'ROOT',Path(tmp)):
+                obj=Mock()
+                pair.evaluate_pair(obj, dict, [[9],[5,6]], arm, Path(tmp), engine.evaluate)
+                self.assertEqual(obj.mode,'off')
+                def lines(name):
+                    return list(map(json.loads,(Path(tmp)/name).read_text().splitlines()))
+                self.assertEqual([r['front'] for r in lines('eval-prepare.jsonl')],[0,0,1,1])
+                self.assertEqual(lines('eval-output.jsonl')[0]['token_ids'],[1])
+                self.assertEqual(lines('eval-'+arm+'-output.jsonl')[0]['token_ids'],[2,3])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(engine,'ROOT',Path(tmp)):
+            obj=Mock()
+            obj.bad=True
+            with self.assertRaisesRegex(ValueError, 'rank 6'):
+                pair.evaluate_pair(obj,dict,[[2]],'single',Path(tmp),engine.evaluate)
+            self.assertEqual(obj.mode,'off')
+
+    def test_short_eos_has_no_accelerated_front(self):
+        record = sample('single')
+        for r in record['details']:
+            r['prepare_t6'].update(warmed=1,front=0,history=0,plans=5,audited=0)
+        self.assertEqual(len(pair.check_coverage(record,'single',allow_short=True)),8)
+        with self.assertRaises(ValueError):
+            pair.check_coverage(record,'single')
+        for r in record['details']:
+            r['rows'].pop()
+            r['prepare_t6'].update(eligible=0,joined=0,warmed=0,slots=0,plans=0)
+        self.assertEqual(len(pair.check_coverage(record,'single',allow_short=True)),8)
+        record['details'][1]['prepare_t6']['fallback']=1
+        with self.assertRaises(ValueError):
+            pair.check_coverage(record,'single',allow_short=True)
+
     def test_cache_volume_scope(self):
         image = 'sha256:' + 'b' * 64
         vol = host.triton_volume('a2', image)

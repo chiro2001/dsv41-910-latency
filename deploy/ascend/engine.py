@@ -119,15 +119,17 @@ def eval_inputs(path, context):
                       temperature=0,max_tokens=512)
 
 
-def evaluate(llm, sampling, ids_list):
+def evaluate(llm, sampling, ids_list, *, filename='eval-output.jsonl', after=None):
     """Generate locally with the same LLM instance only after the timing stream closes."""
-    with (ROOT/'eval-output.jsonl').open('x') as out:
+    with (ROOT/filename).open('x') as out:
         for i,ids in enumerate(ids_list):
             params=sampling(temperature=0.,max_tokens=512,ignore_eos=False,detokenize=False)
             result=llm.generate([{'prompt_token_ids': ids}],params,use_tqdm=False)[0]
             require(list(result.prompt_token_ids)==ids, 'Evaluation token IDs changed')
             tokens=list(result.outputs[0].token_ids)
             require(0<len(tokens)<=512, 'Unexpected evaluation output length')
+            if after is not None:
+                after(i)
             out.write(json.dumps(dict(index=i,token_ids=tokens))+'\n')
             out.flush()
     print('Untimed evaluation outputs',len(ids_list),flush=True)
@@ -329,7 +331,10 @@ def run(a):
     if a.record_routes:
         from route_data import collect
         collect(llm, generate, prompt, SamplingParams, tokenizer, a, ROOT)
-    if a.eval_prompts:
+    if getattr(a, 'eval_prepare_t6', None):
+        from prepare_pair import evaluate_pair
+        evaluate_pair(llm, SamplingParams, a.eval_rows, a.eval_prepare_t6, ROOT, evaluate)
+    elif a.eval_prompts:
         evaluate(llm,SamplingParams,a.eval_rows)
     return dict(options=options, evaluation=getattr(a,'eval_spec',None), record_routes=a.record_routes, diagnose=a.diagnose, operators=a.operators, rank_trace=a.rank_trace, w2_k=a.w2_k, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''),
                 qb_mode=int(os.environ.get('LX_QB_ROPE', -1)), wo8=os.getenv('LX_WO8') == '1',
@@ -371,6 +376,7 @@ def main():
     p.add_argument('--paired-dummy',action='store_true',help=argparse.SUPPRESS)
     p.add_argument('--weights',choices=('real','dummy'),default='real')
     p.add_argument('--eval-prompts',action='store_true')
+    p.add_argument('--eval-prepare-t6',choices=('single','fused'))
     p.add_argument('--diagnose', action='store_true')
     p.add_argument('--rank-trace',action='store_true')
     p.add_argument('--record-routes',action='store_true')
@@ -382,6 +388,8 @@ def main():
         if a.paired_dummy or a.profile=='check':p.error('Expected an independent model run')
     if a.paired_dummy and not (a.weights=='dummy' and a.soc=='a3' and a.profile!='check'):
         p.error('Only A3 dummy measurements may use a rendezvous')
+    if a.eval_prepare_t6 and (a.weights!='real' or not a.eval_prompts or a.prepare_t6!='compare'):
+        p.error('Paired accuracy requires real weights, prompts and the compare audit')
     if a.weights=='dummy' and (a.eval_prompts or a.trust_remote_code):
         p.error('Dummy does not accept evaluation prompts or remote code')
     if a.eval_prompts:
