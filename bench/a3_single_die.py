@@ -19,6 +19,8 @@ RUNS = {
     'paired_attention': {'A': 1},
     'attention_control': {'A': 2, 'B': 2},
     'attention_6v': {'A': 2, 'B': 2},
+    'down_control': {'A': 2, 'B': 2},
+    'down_resident': {'A': 2, 'B': 2},
     'wkv3': {'A': 1},
     'wkv4': {'A': 1, 'B': 1},
     'wkv5': {'A': 1},

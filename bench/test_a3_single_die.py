@@ -17,6 +17,17 @@ class ArchiveTest(unittest.TestCase):
             steps, mean, _, tail, tps, _ = got['guard', 'pool', length]
             self.assertEqual((steps, round(mean, 4), round(tail, 4), round(tps, 1)), (count, avg, p95, norm))
 
+    def test_shared_down_pairs(self):
+        got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
+        for length, count, control, candidate, tail, norm in [
+                (128, 1012, 6.5801, 6.5619, 7.7363, 710.3),
+                (2048, 992, 6.9642, 6.9246, 8.0933, 673.1)]:
+            a = got['down_control', 'pool', length]
+            b = got['down_resident', 'pool', length]
+            self.assertEqual((a[0], b[0], round(a[1],4), round(b[1],4), round(b[3],4), round(b[4],1)),
+                             (count, count, control, candidate, tail, norm))
+            self.assertEqual(a[5], b[5])
+
     def test_attention_pairs(self):
         got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
         for length, count, control, candidate, tail, norm in [
