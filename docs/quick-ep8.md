@@ -593,6 +593,14 @@ PY
 
 读 `prepare.json` 和 `prepare.jsonl` 的 off 与所选模式配对，检查两个长度的 checked_steps、long_checked_steps、greedy_match、long_greedy_match 以及每个种子的 same_output 和 same_counters。逐步校验失败、未完整覆盖或计时中重建图会终止。贪心摘要和随机输出差异会保留，不能当作精度通过。主机调用可与前一张图的计算重叠，不能把主机缩短的时间直接算成整步收益。最终以无插桩的配对均值与 P95 为准。
 
+### 保留 Triton 编译结果
+
+`--weights dummy --prepare-t6 …` 默认复用 Docker 命名卷，直接挂载到镜像中 `env/base.sh` 设置的 `/opt/dsv41/cache/triton`。首次运行或出现新编译键时仍需编译。Docker 容器退出后，卷留在本机。相同镜像 ID 和 SoC 的后续运行复用同一个卷，切换 Python 探针时由 Triton 识别各自的编译键。请只在可信环境中复用卷，勿导入外部编译产物。此选项不缓存模型、输入数据或已捕获的执行图，不更改 vLLM 编译配置。
+
+- `plan.json` 的 `triton_cache` 标明开关。实际执行时查看 `triton_volume` 和各组 `command.txt`，仅模型容器挂载该卷。
+- 在带 `--prepare-t6` 的 `engine.log` 中查 `TRITON_CACHE` 的 start、warmup、end。记录文件数、引擎加载用时和首次预热用时。文件数只表示可见的 npubin 数量，同名文件重新编译也可能保持原数量。请把启动耗时和稳态 step 分开报告。
+- 单独的 dummy 性能测试也可显式指定 `--triton-cache`。真实权重、双组同步测试和独立算子测试不使用该卷。要保留原有临时缓存行为，在命令上加 `--no-triton-cache`。已有运行不受影响，无需为此重跑。
+
 ## 04U 在同一个引擎比较两种输入准备方法
 
 前几次启动之间，原版的提交耗时和最慢 rank 都可能变化。用 `--prepare-t6 compare` 固定同一组进程、权重、主干图和草稿图。先分别用原版核验 04S（single）和 04Q（fused）的短、长请求，再对每个长度按种子 77、78、79、80 轮流执行。奇数种子的顺序为 off → fused → single，偶数种子反向。两种候选使用相同的元数据缓冲区。fused 将输入、页表和元数据分开提交，single 合在一次发射。两者均保留原有 Engram 查表和跨卡通信。整个验证只启动一次，不改引擎默认路径。

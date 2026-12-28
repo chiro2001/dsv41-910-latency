@@ -373,6 +373,14 @@ def prepare_overlay():
     return flags
 
 
+def triton_volume(soc, image_id):
+    # Docker removes anonymous volumes with --rm. Keep this one local to the
+    # exact compiled image and SoC, independently of the Python probe overlay.
+    if soc not in ('a2','a3') or not re.fullmatch(r'sha256:[a-f0-9]{64}', image_id):
+        raise ValueError('Triton cache requires the inspected image ID and SoC')
+    return 'dsv41-triton-' + soc + '-' + image_id.split(':')[1]
+
+
 def run_one(a,flags,path,profile):
     name='dsv41-'+uuid.uuid4().hex[:12]
     cmd=[a.docker,'run','--pull=never','--rm','--name',name,'--network=host','--ipc=host',
@@ -382,6 +390,11 @@ def run_one(a,flags,path,profile):
          '--lengths',a.lengths,'--tokens',str(a.tokens),'--repeat',str(a.repeat),
          '--context',str(a.context),'--memory',str(a.memory),'--draft',a.draft,
          '--temperature',str(a.temperature),'--seed',str(a.seed)]
+    if getattr(a, 'triton_cache', False) and profile != 'check':
+        volume = triton_volume(a.soc, a.image_id)
+        pos = cmd.index(a.image_id)
+        cmd[pos:pos] = ['-v', volume + ':/opt/dsv41/cache/triton:rw',
+                        '-e', 'DSV41_TRITON_VOLUME=1']
     if getattr(a,'prepare_t6',None) and profile!='check':
         pos=cmd.index(a.image_id)
         cmd[pos:pos]=prepare_overlay()
@@ -435,6 +448,8 @@ def main():
     p.add_argument('--runtime',choices=['auto','ascend','manual'],default='auto')
     p.add_argument('--docker',default='docker')
     p.add_argument('--offline',action='store_true')
+    p.add_argument('--triton-cache', action=argparse.BooleanOptionalAction, default=None,
+                   help='reuse a Docker Triton volume for dummy runs (default on with --prepare-t6)')
     p.add_argument('--micro-suite',choices=micro910.SUITES,help='one offline single-device test, default tail')
     p.add_argument('--micro-layers',type=int,choices=micro910.DEPTHS,help='independent target W4 layers, default 4')
     p.add_argument('--micro-samples',type=int,choices=micro910.SAMPLES,help='measured W4 graph replays, default 32')
@@ -489,6 +504,10 @@ def main():
     p.add_argument('--rank-trace',action='store_true',help='extend the separate operator trace to all eight ranks')
     p.add_argument('--record-routes',action='store_true',help='take untimed Top-K load samples after the benchmark')
     a=p.parse_args()
+    if a.triton_cache is None:
+        a.triton_cache = bool(a.prepare_t6 and a.weights == 'dummy')
+    if a.triton_cache and (a.action not in ('run','all','plan') or a.weights != 'dummy' or a.paired_dummy):
+        p.error('--triton-cache requires an independent dummy model run')
     if a.prepare_trace and (not a.prepare_t6 or not (a.operators or a.rank_trace)):
         p.error('--prepare-trace requires --prepare-t6 and either --operators or --rank-trace')
     if a.prepare_cpu and not a.prepare_t6:
@@ -640,6 +659,8 @@ def main():
         plan['prepare_cpu']=a.prepare_cpu
         plan['prepare_trace']=a.prepare_trace
         plan['prepare_overlay']={p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in PREPARE_FILES}
+    if a.triton_cache or a.prepare_t6:
+        plan['triton_cache'] = a.triton_cache
     if a.engram_nodes:plan['engram_nodes']=engram_plan(a.engram_nodes)
     if a.paired_dummy:plan['paired_dummy']=True
     if a.eval_prompts:plan['evaluation']=a.eval_spec
@@ -721,6 +742,8 @@ def main():
     if a.action!='check' and needs_fast and labels.get('io.dsv41.kernels')!='1':
         raise ValueError('image was built without kernels')
     a.image_id=image['Id']
+    if a.triton_cache:
+        plan['triton_volume'] = triton_volume(a.soc, a.image_id)
     plan.update(image_id=a.image_id,image_revision=labels['org.opencontainers.image.revision'])
     plan['base_image']=labels['io.dsv41.base']
     choose_base(a.soc,plan['base_image'],a.version)

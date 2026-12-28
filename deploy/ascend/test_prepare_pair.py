@@ -287,6 +287,50 @@ class TestPrepare(unittest.TestCase):
             self.assertEqual(data['long_checked_steps'],[2]*8)
             self.assertEqual(llm.calls[:3],['check-graph','off','check-graph'])
 
+    def test_cache_policy(self):
+        import io
+        from contextlib import redirect_stdout, redirect_stderr
+        def plan(*args):
+            stream = io.StringIO()
+            argv = ['bench8', 'plan', '--soc', 'a2', '--profiles', 'fast-qb-wo-overlap-ep', *args]
+            with patch('sys.argv', argv), redirect_stdout(stream), redirect_stderr(io.StringIO()):
+                host.main()
+            return json.loads(stream.getvalue())
+        dummy = ['--weights', 'dummy', '--prepare-t6', 'compare']
+        self.assertTrue(plan(*dummy)['triton_cache'])
+        self.assertFalse(plan(*dummy, '--no-triton-cache')['triton_cache'])
+        self.assertFalse(plan('--weights','real','--prepare-t6','fused')['triton_cache'])
+        self.assertFalse(plan('--weights','dummy').get('triton_cache'))
+        self.assertTrue(plan('--weights','dummy','--triton-cache')['triton_cache'])
+        with self.assertRaises(SystemExit):
+            plan('--weights','real','--triton-cache')
+
+    def test_cache_volume_scope(self):
+        image = 'sha256:' + 'b' * 64
+        vol = host.triton_volume('a2', image)
+        self.assertNotEqual(vol, host.triton_volume('a3', image))
+        self.assertNotEqual(vol, host.triton_volume('a2', image[:-1]+'a'))
+        with self.assertRaises(ValueError):
+            host.triton_volume('a2', 'a-tag')
+        a = SimpleNamespace(soc='a2', docker='docker', model=Path('model'), image_id=image, lengths='128,2048',
+                tokens=256, repeat=4, context=8192, memory=.9, draft='graph', temperature=1., seed=77,
+                weights='dummy', eval_prompts=None, tp8_w2_k=None, sum_method='native', hccl_mode='inherit',
+                kernel_cores='20', trust_remote_code=False, diagnose=False, operators=False, rank_trace=False,
+                record_routes=False, timeout=3600, triton_cache=True, prepare_t6='compare')
+        with tempfile.TemporaryDirectory() as tmp, patch.object(host.subprocess,'Popen') as popen:
+            folder = Path(tmp)
+            (folder/'done.json').write_text('{}')
+            popen.return_value.wait.return_value = 0
+            for profile, enabled in [('check', True),('fast-qb-wo-overlap-ep',True),('fast-qb-wo-overlap-ep',False)]:
+                a.triton_cache = enabled
+                host.run_one(a, [], folder, profile)
+                cmd = popen.call_args.args[0]
+                flags = cmd[:cmd.index(image)]
+                active = enabled and profile!='check'
+                self.assertEqual((vol+':/opt/dsv41/cache/triton:rw') in flags, active)
+                self.assertEqual('DSV41_TRITON_VOLUME=1' in flags, active)
+                self.assertEqual('--prepare-t6' in cmd, profile!='check')
+
     def test_overlay(self):
         flags = host.prepare_overlay()
         self.assertEqual(flags[::2],['-v']*len(host.PREPARE_FILES))

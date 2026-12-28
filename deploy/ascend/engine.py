@@ -255,6 +255,16 @@ def configure_profile(a, prefix=''):
         os.environ['LX_PATCH']=(os.getenv('LX_PATCH','')+',routes910').lstrip(',')
 
 
+def triton_snapshot(phase):
+    """Check artifacts outside timed requests. File counts are not a hit rate."""
+    if os.getenv('DSV41_TRITON_VOLUME') != '1':
+        return
+    path = Path(os.environ['TRITON_CACHE_DIR'])
+    require(path == Path('/opt/dsv41/cache/triton') and path.is_dir(),
+            'Image does not use the mounted Triton directory')
+    print('TRITON_CACHE', phase, 'npubin', sum(1 for _ in path.glob('*/*.npubin')), flush=True)
+
+
 def run(a):
     for k in list(os.environ):
         if k.startswith('LX_'):
@@ -287,6 +297,7 @@ def run(a):
     tokenizer = llm.get_tokenizer()
     canary = generate(llm, SamplingParams, prompt(tokenizer, 128), 64, 0., a.seed)
     save(ROOT / 'canary.json', canary)
+    triton_snapshot('warmup')
     print('Warmup complete', canary['output_sha256'], flush=True)
     with (ROOT / 'requests.jsonl').open('x') as f:
         for length in map(int, a.lengths.split(',')):
@@ -387,7 +398,9 @@ def main():
     info = dict(profile=a.profile, soc=a.soc, versions=versions(), checkpoint=checkpoint,
                 hccl_mode=a.hccl_mode,hccl_env=env,sum_method=a.sum_method)
     print('Starting', info, flush=True)
+    triton_snapshot('start')
     info.update(check(a.soc, checkpoint, a.w2_k != 2304, a.sum_method) if a.profile == 'check' else run(a))
+    triton_snapshot('end')
     save(ROOT / 'done.json', info)
 
 
