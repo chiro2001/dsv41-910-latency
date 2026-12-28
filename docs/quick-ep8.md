@@ -601,6 +601,20 @@ PY
 - 在带 `--prepare-t6` 的 `engine.log` 中查 `TRITON_CACHE` 的 start、warmup、end。记录文件数、引擎加载用时和首次预热用时。文件数只表示可见的 npubin 数量，同名文件重新编译也可能保持原数量。请把启动耗时和稳态 step 分开报告。
 - 单独的 dummy 性能测试也可显式指定 `--triton-cache`。真实权重只在指定 `--prepare-t6` 和 `--triton-cache` 时复用同一镜像的缓存。双组同步测试和独立算子测试不使用该卷。要保留原有临时缓存行为，在命令上加 `--no-triton-cache`。已有运行不受影响，无需为此重跑。
 
+## 04X 普通请求与对照请求的先后顺序
+
+`engine.py` 在进入 `prepare_pair.run` 前已完成 canary 和普通请求。对照阶段还会插入校验及长输入参考请求。04W 的第一条仅为对照阶段的第一条计时记录。按实际记录复算两份已有结果，勿重建镜像或运行设备。
+
+```bash
+for run in runs/ep8-04v-r36 runs/ep8-04u-r35; do
+    python3 -B deploy/ascend/prepare_history.py "$run/fast-qb-wo-overlap-ep" || echo "请核对缺项"
+done
+```
+
+为兼容普通记录不完整的情况，先打印 `compare`，再打印 `ordinary`。**真实运行顺序是 ordinary 在前，compare 在后**。各自的 index 为独立文件内的行号。check 行只列配置。与两份日志都无关的预热、校验及参考请求不编号。按实际顺序给出两阶段的输入长度、种子、模式、输出数、均值、P50、P95 和超过 25 ms 的占比。脚本使用每条记录全部稳态步，允许不同轮数，不修改 04W 严格验收条件。若 04U 缺普通记录，仍能核对 compare 的实际配置。
+
+`compare_minus_ordinary_ms` 只比较唯一匹配的 off 请求，正值表示后一次更慢。输出和实际接受序列仍可能不同。不要单凭这个差值确定冷启动、CPU 或通信的影响。只需汇总统计，不附原始日志或模型输出。
+
 ## 04W 按请求复核短输入慢步
 
 仅需标准库和已完成的 `prepare.json`、`prepare.jsonl`。在仓库根目录运行，若保存位置不同，按实际目录调整。

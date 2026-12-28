@@ -45,3 +45,19 @@ class TestTail(unittest.TestCase):
                 analyze(meta, rows)
         with self.assertRaises(ValueError):
             analyze(meta, rows[:-1])
+
+
+class TestHistory(unittest.TestCase):
+    def test_history(self):
+        from prepare_history import compare, history
+        _, rows = fixture()
+        audit = dict(rows[0], mode='check-single')
+        early = dict(rows[0], step_ms=[10.]*4, rank_means=[10.]*8)
+        h = history([early], [audit, rows[0], rows[1], rows[-1]])
+        self.assertEqual([r['phase'] for r in h], ['ordinary'] + ['compare']*4)
+        self.assertNotIn('mean', h[1])
+        self.assertEqual(h[2]['index'], 2)
+        d = list(compare(h))
+        self.assertEqual([r['compare_minus_ordinary_ms'] for r in d], [15., None])
+        self.assertIsNone(next(compare(h + [h[0]]))['compare_minus_ordinary_ms'])
+        self.assertNotIn('step_ms', h[0])
