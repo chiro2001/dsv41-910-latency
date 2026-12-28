@@ -31,7 +31,15 @@ def summary(rows, world, soc, host_path=False, ep_chain=None):
     if host_path:
         out['host_path']=True
         # Keep archived results verifiable. Never mix protocols across ranks.
-        if rows[0].get('stage_version') in (1,2):
+        if rows[0].get('stage_version')==3:
+            from cross910 import CASES as keys, BUFFERS
+            a,b=([r[key] for r in rows] for key in ('host_node','cross_node'))
+            require(a!=b and all(type(x) is int and 0<=x<=99999 for x in a+b),
+                    'Invalid crossover node plans')
+            require(all(set(r['buffers'])==BUFFERS and 'host_register' not in r for r in rows),
+                    'Missing crossover buffer observations')
+            out.update(stage_version=3,host_nodes=a,cross_nodes=b)
+        elif rows[0].get('stage_version') in (1,2):
             out['stage_version']=rows[0]['stage_version']
             keys+=STAGE_CASES
         if out.get('stage_version')==2:
@@ -74,13 +82,18 @@ def collect(path, world, soc, host_path=False, ep_chain=None):
     return summary(ranks,world,soc,host_path,ep_chain)
 
 
-def worker(path, world, soc, host_path=False, ep_chain=None, host_nodes=None, host_register=False):
+def worker(path, world, soc, host_path=False, ep_chain=None, host_nodes=None, host_register=False, host_cross=None):
     r=int(os.environ['LOCAL_RANK'])
     require(0<=r<world and (host_path or (not host_register and host_nodes is None)),
             'Invalid host placement')
+    require(host_cross is None or (host_path and host_nodes and not host_register),
+            'Invalid crossover flags')
     if host_path:
-        from placement910 import bind_worker, node_plan
+        from placement910 import bind_worker, node_plan, node_cpus
         node=node_plan(host_nodes,world)[r]
+        if host_cross is not None:
+            other=node_plan(host_cross,world)[r]
+            cpus={'a':node_cpus(node),'b':node_cpus(other)}
         bind_worker(node)
     if ep_chain is not None:
         from comm910 import apply_mode
@@ -207,6 +220,9 @@ def worker(path, world, soc, host_path=False, ep_chain=None, host_nodes=None, ho
         if ep_chain:
             from chain910 import measure
             measure(bench,r,ep_chain)
+        elif host_cross is not None:
+            from cross910 import measure
+            buffers=measure(bench,r,cpus)
         elif host_path:
             from hostpath910 import measure
             buffers=measure(bench,r,host_register)
@@ -218,6 +234,7 @@ def worker(path, world, soc, host_path=False, ep_chain=None, host_nodes=None, ho
             reductions()
         row=dict(soc=soc,rank=r,world=world,checked=True,times=data)
         if host_path:row.update(stage_version=2,host_node=node,buffers=buffers)
+        if host_cross is not None:row.update(stage_version=3,cross_node=other)
         if host_register:row['host_register']=True
         if ep_chain:row['ep_chain']=ep_chain
         with (path/f'probe-{r}.json').open('x') as out:
@@ -233,7 +250,8 @@ if __name__=='__main__':
     p.add_argument('--dir',type=Path,default=Path('/results'))
     p.add_argument('--host-path',action='store_true')
     p.add_argument('--host-nodes')
+    p.add_argument('--host-cross')
     p.add_argument('--host-register',action='store_true')
     p.add_argument('--ep-chain',choices=CHAIN_MODES)
     a=p.parse_args()
-    worker(a.dir,a.world,a.soc,a.host_path,a.ep_chain,a.host_nodes,a.host_register)
+    worker(a.dir,a.world,a.soc,a.host_path,a.ep_chain,a.host_nodes,a.host_register,a.host_cross)

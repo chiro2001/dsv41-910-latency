@@ -164,6 +164,32 @@ host_compare a2
 
 只约束当前测试进程在导入 PyTorch 前的 CPU 亲和性。未强制内存策略，保持系统、其他进程和模型不变。查看 `buffers` 时，`scope=exact` 表示覆盖整个内存映射，`containing` 是更大映射的页统计，不能单独归给一张表，`unknown` 表示不可判断。驱动分配的内存在部分机器上没有可见页统计。只在两组重复和时序都支持时才归因，分别导出 A 和 B 的汇总，保留各自的慢 rank 及是否变化。CPU 节点号与映射详情保留在本地。若仅无模型对照改善，等待引擎阶段证据后再决定是否改变引擎。
 
+## 04F 固定图与锁页缓冲
+
+复用 04E 核实过的两套 CPU 节点列表和原有设备次序。缺少拓扑依据、允许的 CPU 交集为空或设备在用时跳过。全程无模型、无编译，不变更系统配置，不动缓存。每个 rank 的两套小表和缓冲同时存活，单次约 140 MiB 主机数据外加运行时开销。与 04E 分开跑，参数中不用再加 `--host-register`。
+
+```bash
+set -euo pipefail
+umask 077
+: "${ROOT_OUT:?本轮输出根目录}" "${DEVICES:?逻辑设备列表}" "${HOST_NODES:?04C 原节点列表}" "${SWAP_NODES:?04E 对调列表}"
+args=(--soc "${SOC:-a2}" --version 0.35 --offline --devices "$DEVICES" --timeout 600)
+if [[ -n "${BASE:-}" ]]; then args+=(--base-image "$BASE"); fi
+env -u MODEL_DIR ./bench8.sh quick-check --host-path --host-nodes "$HOST_NODES" \
+  --host-cross "$SWAP_NODES" "${args[@]}" --output "$ROOT_OUT/cross-ab"
+```
+
+每个进程在 A 方案下初始化运行时，分别在 A 和 B CPU 上请求并写入缓冲。每项图只捕获一次。调用线程在 A、B、回到 A 三个阶段重放同一张图，运行时其他线程可能仍在 A。没有强制内存放置。保留未换 CPU 的 rank 作对照。若异常仍可复现，再反转初始化顺序做第二次。
+
+```bash
+env -u MODEL_DIR ./bench8.sh quick-check --host-path --host-nodes "$SWAP_NODES" \
+  --host-cross "$HOST_NODES" "${args[@]}" --output "$ROOT_OUT/cross-ba"
+```
+
+- 每个 `quick.json` 需有 `stage_version=3`、27 项、各 32 个样本。比较慢 rank、交换对象和一个未交换 rank 的 P50、P95，单位 μs。按各自实际分配和重放顺序解释 AB 与 BA。使用 `feedback.py --quick` 时两次分别汇总。只保留逻辑 rank、时长和锁页状态，节点编号和页统计留在本地。
+- 对 `dma2m`、`dma18k`、`uva` 和 `reg`，后缀首字母表示分配和写入时请求的 CPU 位置，尾部表示重放时调用线程位置。`_a_a → _a_b → _a_again` 固定源和图，`_a_a` 对 `_b_a` 固定调用线程位置。看变化是否随换绑和恢复而出现。只有包含映射信息时，不能从分配线程推断实际物理页归属。
+- `dma2m` 和 `dma18k` 为每图 8 次锁页拷贝均摊，`local_a/b/again` 为同规模 2 MiB 设备内拷贝。`uva` 用 0.35 默认分配，`reg` 用普通 CPU 页显式注册，均每图 16 对 T6 两层查表均摊，逐值校验。18 KiB 是两层合计 BF16 行数对应的载荷，UVA 实际读取的是 int8 及其缩放。不能将大块拷贝时长直接当成每步查表时间。
+- 核对 `pin_status` 中每 rank 的 18 块缓冲。两块拷贝源看 `pinned`，16 块表另看 `registered` 与 `device_table`。若任一图校验失败或注册失败，保留失败项及错误码，停止该组。微测不证明真权重驻留情况，也不能单独证明缓存压力是慢步根因。
+
 ## 04E 交换 CPU 节点
 
 保持原设备次序、容器基础镜像和 `--host-register` 参数。复用 04C 的 `host_compare` 函数，只定义函数及配置，跳过已运行的命令。仅在按拓扑绑核能稳定复现慢 rank 时做此对照。找出一组稳定慢的 rank 和一组同样大小的正常 rank，交换这两组对应的 CPU 节点，其他 rank 不变。节点号只在本机使用。先核对 CPU 集合和剩余内存，不动系统缓存或驱动。

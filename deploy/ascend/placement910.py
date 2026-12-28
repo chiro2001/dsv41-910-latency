@@ -1,5 +1,6 @@
 """Optional rank-local CPU placement and read-only host allocation observations."""
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import re
 
@@ -15,10 +16,7 @@ def node_plan(value, world):
     return list(map(int,fields))
 
 
-def bind_worker(node, root=Path('/sys/devices/system/node')):
-    """Call before torch import. Never widen a worker's inherited cpuset."""
-    if node is None:
-        return
+def node_cpus(node, root=Path('/sys/devices/system/node')):
     cpus=set()
     for field in (root/f'node{node}'/'cpulist').read_text().strip().split(','):
         if not field:
@@ -27,6 +25,27 @@ def bind_worker(node, root=Path('/sys/devices/system/node')):
         cpus.update(range(int(lo),int(hi or lo)+1))
     cpus.intersection_update(os.sched_getaffinity(0))
     require(cpus,'No allowed CPUs for requested node')
+    return cpus
+
+
+@contextmanager
+def temporary_cpus(cpus):
+    """cpus was validated against this worker's inherited cpuset before binding."""
+    original=os.sched_getaffinity(0)
+    try:
+        os.sched_setaffinity(0,cpus)
+        require(os.sched_getaffinity(0)==cpus,'Requested CPU set is no longer available')
+        yield
+    finally:
+        os.sched_setaffinity(0,original)
+        require(os.sched_getaffinity(0)==original,'Affinity restore failed')
+
+
+def bind_worker(node, root=Path('/sys/devices/system/node')):
+    """Call before torch import. Never widen a worker's inherited cpuset."""
+    if node is None:
+        return
+    cpus=node_cpus(node,root)
     os.sched_setaffinity(0,cpus)
     require(os.sched_getaffinity(0)==cpus,'CPU affinity did not take effect')
 

@@ -97,10 +97,12 @@ def quick(dirs):
                      unit='us',replays=quick910.REPEATS)
         if host_path:current['host_path']=True
         if 'host_nodes' in expected:
+            plans=expected['host_nodes'],expected.get('cross_nodes')
             if nodes is not None:
-                require(nodes==expected['host_nodes'],'Mixed quick-check CPU node plans')
-            nodes=expected['host_nodes']
-            current['cpu_bound']=nodes[0] is not None
+                require(nodes==plans,'Mixed quick-check CPU node plans')
+            nodes=plans
+            current['cpu_bound']=nodes[0][0] is not None
+            if nodes[1] is not None:current['host_cross']=True
             # Export the pin/registration evidence, never the machine's
             # topology, VMA details, raw paths, or driver addresses.
             flags=[]

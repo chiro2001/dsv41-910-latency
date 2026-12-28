@@ -102,6 +102,7 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
            'deploy/ascend/operators.py','deploy/ascend/rank_trace.py','deploy/ascend/route_data.py','runner/routes910.py','deploy/ascend/stages910.py','deploy/ascend/comm910.py','deploy/ascend/quick910.py','runner/ranksum910.py','runner/reduce910.py']
     files.append('deploy/ascend/hostpath910.py')
     files.append('deploy/ascend/placement910.py')
+    files.append('deploy/ascend/cross910.py')
     if chain:
         files.extend(['probes/w4a8/routes.npz','deploy/ascend/chain910.py'])
     for directory,names in (
@@ -246,6 +247,7 @@ def standalone(a, base):
             parameters+=[str(a.comm_world),a.soc]
             if a.host_path:parameters.append('--host-path')
             if a.host_nodes is not None:parameters+=['--host-nodes',a.host_nodes]
+            if a.host_cross is not None:parameters+=['--host-cross',a.host_cross]
             if a.host_register:parameters.append('--host-register')
             if a.ep_chain:parameters+=['--ep-chain',a.ep_chain]
         elif a.comm_world!=8:
@@ -315,6 +317,8 @@ def standalone(a, base):
     if a.action=='quick-check':
         from quick910 import collect
         out=collect(dest,a.comm_world,a.soc,a.host_path,a.ep_chain)
+        if out.get('cross_nodes')!=(node_plan(a.host_cross,a.comm_world) if a.host_cross else None):
+            raise ValueError('Worker crossover differs from requested plan')
         if out.get('host_register',False)!=a.host_register:
             raise ValueError('Missing host registration result')
         if a.host_path and (a.host_nodes is not None or 'host_nodes' in out):
@@ -420,6 +424,7 @@ def main():
     p.add_argument('--host-path',action='store_true',
                    help='quick-check only: compare pinned copies and the two T6 Engram lookups on UVA and HBM')
     p.add_argument('--host-nodes',help='--host-path only: CPU NUMA node per logical rank, comma-separated')
+    p.add_argument('--host-cross',help='--host-path with --host-nodes: second CPU node plan for a fixed-graph crossover')
     p.add_argument('--host-register',action='store_true',
                    help='--host-path only: compare explicitly registered ordinary CPU pages')
     p.add_argument('--comm-world',type=int,choices=WORLDS,
@@ -480,6 +485,13 @@ def main():
     if a.host_nodes is not None:
         if not a.host_path:p.error('--host-nodes requires quick-check --host-path')
         try:node_plan(a.host_nodes,a.comm_world)
+        except ValueError as e:p.error(str(e))
+    if a.host_cross is not None:
+        if a.host_nodes is None or a.host_register:
+            p.error('--host-cross needs --host-path --host-nodes and includes its own registration')
+        try:
+            if node_plan(a.host_cross,a.comm_world)==node_plan(a.host_nodes,a.comm_world):
+                p.error('Use two different CPU node plans')
         except ValueError as e:p.error(str(e))
     if a.ep_chain and (a.action!='quick-check' or a.host_path or a.comm_world not in (2,8)):
         p.error('--ep-chain requires quick-check on two or eight devices without --host-path')
