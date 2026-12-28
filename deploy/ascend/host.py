@@ -363,6 +363,7 @@ def run_one(a,flags,path,profile):
          '--context',str(a.context),'--memory',str(a.memory),'--draft',a.draft,
          '--temperature',str(a.temperature),'--seed',str(a.seed)]
     if a.weights=='dummy':cmd+=['--weights','dummy']
+    if getattr(a,'paired_dummy',False) and profile!='check':cmd+=['--paired-dummy']
     if a.eval_prompts and profile!='check':
         pos=cmd.index(a.image_id)
         cmd[pos:pos]=['-v',str(a.eval_prompts)+':/eval-prompts.jsonl:ro']
@@ -403,6 +404,7 @@ def main():
     p.add_argument('--eval-prompts',type=Path,
                    help='JSONL of pretokenized evaluation prompts to run after real-weight timing')
     p.add_argument('--devices',default=os.getenv('DEVICES','0,1,2,3,4,5,6,7'))
+    p.add_argument('--paired-dummy',action='store_true',help=argparse.SUPPRESS)
     p.add_argument('--runtime',choices=['auto','ascend','manual'],default='auto')
     p.add_argument('--docker',default='docker')
     p.add_argument('--offline',action='store_true')
@@ -455,6 +457,9 @@ def main():
     p.add_argument('--rank-trace',action='store_true',help='extend the separate operator trace to all eight ranks')
     p.add_argument('--record-routes',action='store_true',help='take untimed Top-K load samples after the benchmark')
     a=p.parse_args()
+    if a.paired_dummy and not (a.action in ('plan','run') and a.weights=='dummy' and a.soc=='a3'
+                               and a.profiles in (OVERLAP_EP,TAIL_EP)):
+        p.error('Rendezvous is only for a paired A3 dummy screen')
     if a.weights=='dummy':
         if a.action not in ('plan','check','all','run','build') or a.trust_remote_code:
             p.error('Dummy is a model performance run using only local metadata, without remote code')
@@ -582,6 +587,7 @@ def main():
               lengths=lens,tokens=a.tokens,repeat=a.repeat,context=a.context,seed=a.seed,
               temperature=a.temperature,draft=a.draft,memory=a.memory,trust_remote_code=a.trust_remote_code,diagnose=a.diagnose,operators=a.operators)
     plan['weights']=a.weights
+    if a.paired_dummy:plan['paired_dummy']=True
     if a.eval_prompts:plan['evaluation']=a.eval_spec
     plan['hccl_mode']=a.hccl_mode
     plan['sum_method']=a.sum_method

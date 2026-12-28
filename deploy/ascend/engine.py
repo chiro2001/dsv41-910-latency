@@ -9,7 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-from time import perf_counter
+from time import perf_counter, monotonic_ns, sleep
 
 from board import classify
 from report import (AUX_PROFILES, W8_PROFILES, WKV_PROFILES, BOUNDARY_PROFILES, PAGED_PROFILES, SPARSE_PROFILES, DUAL_PROFILES, INVERSE_PROFILES, ADD_PROFILES, PROFILES,
@@ -131,6 +131,18 @@ def evaluate(llm, sampling, ids_list):
             out.write(json.dumps(dict(index=i,token_ids=tokens))+'\n')
             out.flush()
     print('Untimed evaluation outputs',len(ids_list),flush=True)
+
+
+def paired_start(folder, length, repeat, timeout=300):
+    """Wait for the host controller before each dummy request, outside generate."""
+    stem = f'pair-{length}-{repeat}'
+    (folder/(stem+'.ready')).touch(exist_ok=False)
+    deadline = perf_counter()+timeout
+    while not (folder/(stem+'.go')).exists():
+        require(not (folder/'pair.abort').exists() and perf_counter()<deadline,
+                'Paired dummy peer failed or timed out')
+        sleep(.005)
+    return folder/(stem+'.json')
 
 
 def generate(llm, sampling, ids, n, temperature, seed):
@@ -275,7 +287,12 @@ def run(a):
         for length in map(int, a.lengths.split(',')):
             ids = prompt(tokenizer, length)
             for i in range(a.repeat):
+                if a.paired_dummy:
+                    stamp = paired_start(ROOT,length,i)
+                    begin = monotonic_ns()
                 request = generate(llm, SamplingParams, ids, a.tokens, a.temperature, a.seed + i)
+                if a.paired_dummy:
+                    stamp.write_text(json.dumps([begin,monotonic_ns()]))
                 f.write(json.dumps(request, allow_nan=False) + '\n')
                 f.flush()
                 spans = measure(request, a.profile, a.draft)
@@ -324,6 +341,7 @@ def main():
         p.add_argument('--' + name, type=float, required=True)
     p.add_argument('--draft', choices=['graph', 'eager'], required=True)
     p.add_argument('--trust-remote-code', action='store_true')
+    p.add_argument('--paired-dummy',action='store_true',help=argparse.SUPPRESS)
     p.add_argument('--weights',choices=('real','dummy'),default='real')
     p.add_argument('--eval-prompts',action='store_true')
     p.add_argument('--diagnose', action='store_true')
@@ -331,6 +349,8 @@ def main():
     p.add_argument('--record-routes',action='store_true')
     p.add_argument('--operators', action='store_true')
     a = p.parse_args()
+    if a.paired_dummy and not (a.weights=='dummy' and a.soc=='a3' and a.profile!='check'):
+        p.error('Only A3 dummy measurements may use a rendezvous')
     if a.weights=='dummy' and (a.eval_prompts or a.trust_remote_code):
         p.error('Dummy does not accept evaluation prompts or remote code')
     if a.eval_prompts:
