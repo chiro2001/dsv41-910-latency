@@ -35,6 +35,35 @@ def cpu_summary(rows):
                 slowest_rank_counts=dict(sorted(winners.items())))
 
 
+def trace_details(folder, prompt, mode):
+    path = folder/'operators'/str(prompt)
+    data = json.loads((path/'summary.json').read_text())
+    if data['prepare_mode'] != mode or str(data['length']) != str(prompt):
+        raise ValueError('T6 trace mode or length does not match the crossover')
+    tasks = ('slot_pair', 'plan_lookup', 'gather_block_tables', 'compute_slot_mappings',
+             'input6', 'prepare_slots', 'metadata', 'one')
+    ops = {x['op']: x for x in data['by_name'] if x['op'] in tasks}
+    out = dict(mode=mode, profiled_cycles=data['cycles'],
+               rank0_records_per_cycle=data['records_per_cycle'],
+               rank0_calls={k: round(x['calls_per_step'],2) for k,x in ops.items()},
+               rank0_us_per_cycle={k: round(x['mean_us_per_step'],2) for k,x in ops.items()})
+    if data.get('rank_trace'):
+        ranks = json.loads((path/'ranks.json').read_text())
+        if ranks['world'] != 8 or ranks['cycles'] != data['cycles']-1:
+            raise ValueError('Unaligned T6 rank profile')
+        out['boundaries'] = {}
+        for idx in (80,87):
+            row = ranks['intervals'][idx]
+            if (row['index'] != idx or len(row['mean_gap_us']) != 8
+                    or len(row['mean_reduce_us']) != 8):
+                raise ValueError('Incomplete T6 rank intervals')
+            out['boundaries'][idx] = dict(
+                mean_of_max_gap_us=round(row['max_gap_us'],1),
+                mean_gap_by_rank_us=[round(t,1) for t in row['mean_gap_us']],
+                mean_reduce_by_rank_us=[round(t,1) for t in row['mean_reduce_us']])
+    return out
+
+
 def summarize(folder):
     result = json.loads((folder/'prepare.json').read_text())
     mode = result['candidate']
@@ -47,6 +76,12 @@ def summarize(folder):
                   'norm', round(d['norm4661'],1), 'accept', round(d['accept'],3))
         print('paired savings ms', [round(x,3) for x in data['paired_ms_saved']],
               'outputs', data['same_output'], 'counters', data['same_counters'])
+        if (folder/'prepare-trace').is_dir():
+            for root, m in [(folder,'off'), (folder/'prepare-trace',mode)]:
+                if (root/'operators'/prompt/'summary.json').is_file():
+                    print('profile',prompt,trace_details(root,prompt,m))
+                else:
+                    print('profile incomplete',prompt,m)
     cpu = folder/'prepare-cpu.jsonl'
     if cpu.exists():
         for line in cpu.read_text().splitlines():

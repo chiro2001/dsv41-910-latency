@@ -667,7 +667,7 @@ python3 -B deploy/ascend/prepare_summary.py "$D"
 仅当原镜像已包含 operators 且需要采集时，在共用命令的 `--prepare-cpu` 后追加 `--operators --rank-trace --prepare-trace`。若只采 rank 0，省略 `--rank-trace`。同一次加载，在正式计时和 CPU 诊断后，每种长度按 off、候选各采独立的 96 token 请求。请预留两组轨迹空间。单独使用 `--operators` 只采恢复后的原版。
 
 - 原版目录为 `$D/operators/<长度>/`，候选为 `$D/prepare-trace/operators/<长度>/`。
-- 两边各有 capture.json、summary.json，八路采集还会有 ranks.json。核对 prepare_mode、prepare_coverage，再对齐同一集合通信前的发射间隔与最晚到达的 rank。不要把不同长度、不同进程或不同步号的空段直接相减。
+- 两边各有 capture.json、summary.json，八路采集还会有 ranks.json。CPU 汇总脚本同时读取两组轨迹，打印每步的核调用次数和累计设备时间，八路额外打印第 80、87 处归约前的逐 rank 时长及归约耗时。第 87 处的 gap 覆盖前一处归约结束到本次归约开始之间的工作，包含其他计算和通信。核对 prepare_mode、prepare_coverage，再对齐同一集合通信前的发射间隔与最晚到达的 rank。不要把不同长度、不同进程或不同步号的空段直接相减。
 - 只用 prepare.json 的无 profiler 区间评价加速。采集失败时保留原始结果与首个错误。
 
 ### 单 DIE 复测

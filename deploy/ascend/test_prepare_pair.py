@@ -264,3 +264,22 @@ class TestPrepare(unittest.TestCase):
                 collect(engine, lambda *_: sample('off'), lambda *_: [11], None, None, args,
                         root/'second', prepare_mode='slots')
             self.assertEqual(engine.paths[-1],'')
+
+    def test_paired_trace_details(self):
+        from prepare_summary import trace_details
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            path = root/'operators/128'
+            path.mkdir(parents=True)
+            summary = dict(prepare_mode='single',length=128,cycles=9,records_per_cycle=1000,
+                           by_name=[dict(op='one',calls_per_step=1,mean_us_per_step=12.5)],
+                           rank_trace=True)
+            (path/'summary.json').write_text(json.dumps(summary))
+            intervals = [dict(index=i,mean_gap_us=[100]*8,mean_reduce_us=[50]*8,max_gap_us=101)
+                         for i in range(88)]
+            (path/'ranks.json').write_text(json.dumps(dict(world=8,cycles=8,intervals=intervals)))
+            data = trace_details(root,128,'single')
+            self.assertEqual(data['boundaries'][87]['mean_of_max_gap_us'],101)
+            self.assertEqual(data['rank0_us_per_cycle'],{'one':12.5})
+            with self.assertRaisesRegex(ValueError,'mode or length'):
+                trace_details(root,128,'off')
