@@ -16,6 +16,7 @@ import build910
 from comm910 import WORLDS
 import micro910
 from quick910 import CHAIN_MODES
+from placement910 import node_plan
 from weights import dummy_snapshot, validate
 from report import (PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES, ADD_TP, ADD_DQ, ADD_EP,
                     REUSE_DQ, CORE_DQ, CORE_EP, OVERLAP_EP, OVERLAP_DQ, TAIL_EP, TAIL_DQ, TAIL_PROFILES,
@@ -100,6 +101,7 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
            'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py','deploy/ascend/diagnostics.py',
            'deploy/ascend/operators.py','deploy/ascend/rank_trace.py','deploy/ascend/route_data.py','runner/routes910.py','deploy/ascend/stages910.py','deploy/ascend/comm910.py','deploy/ascend/quick910.py','runner/ranksum910.py','runner/reduce910.py']
     files.append('deploy/ascend/hostpath910.py')
+    files.append('deploy/ascend/placement910.py')
     if chain:
         files.extend(['probes/w4a8/routes.npz','deploy/ascend/chain910.py'])
     for directory,names in (
@@ -243,6 +245,8 @@ def standalone(a, base):
         if a.action=='quick-check':
             parameters+=[str(a.comm_world),a.soc]
             if a.host_path:parameters.append('--host-path')
+            if a.host_nodes is not None:parameters+=['--host-nodes',a.host_nodes]
+            if a.host_register:parameters.append('--host-register')
             if a.ep_chain:parameters+=['--ep-chain',a.ep_chain]
         elif a.comm_world!=8:
             parameters.append(str(a.comm_world))
@@ -311,6 +315,11 @@ def standalone(a, base):
     if a.action=='quick-check':
         from quick910 import collect
         out=collect(dest,a.comm_world,a.soc,a.host_path,a.ep_chain)
+        if out.get('host_register',False)!=a.host_register:
+            raise ValueError('Missing host registration result')
+        if a.host_path and (a.host_nodes is not None or 'host_nodes' in out):
+            if out.get('host_nodes')!=node_plan(a.host_nodes,a.comm_world):
+                raise ValueError('Worker placement differs from requested plan')
         out['revision']=revision()
         with (dest/'quick.json').open('x') as f:
             json.dump(out,f,indent=2,allow_nan=False)
@@ -410,6 +419,9 @@ def main():
                    help='quick-check only: W4A8 projection and reduction chain on two or eight ranks')
     p.add_argument('--host-path',action='store_true',
                    help='quick-check only: compare pinned copies and the two T6 Engram lookups on UVA and HBM')
+    p.add_argument('--host-nodes',help='--host-path only: CPU NUMA node per logical rank, comma-separated')
+    p.add_argument('--host-register',action='store_true',
+                   help='--host-path only: compare explicitly registered ordinary CPU pages')
     p.add_argument('--comm-world',type=int,choices=WORLDS,
                    help='comm-check and quick-check: match the number of assigned devices (default 8)')
     p.add_argument('--comm-precision',action='store_true',
@@ -464,6 +476,11 @@ def main():
     if a.comm_world is not None and a.action not in ('comm-check','quick-check'):
         p.error('--comm-world is only valid for comm-check or quick-check')
     a.comm_world=a.comm_world or 8
+    if a.host_register and not a.host_path:p.error('--host-register requires quick-check --host-path')
+    if a.host_nodes is not None:
+        if not a.host_path:p.error('--host-nodes requires quick-check --host-path')
+        try:node_plan(a.host_nodes,a.comm_world)
+        except ValueError as e:p.error(str(e))
     if a.ep_chain and (a.action!='quick-check' or a.host_path or a.comm_world not in (2,8)):
         p.error('--ep-chain requires quick-check on two or eight devices without --host-path')
     if a.comm_world!=8 and (a.comm_precision or a.hccl_mode!='inherit'):

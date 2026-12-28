@@ -20,6 +20,8 @@ CASES = ('copy128m', 'h2d2m', 'wo_b', 'w1_6', 'w2_6', 'reduce88')
 HOST_CASES = ('h2d2m', 'submit2m', 'graph2m', 'hbm_pair', 'uva_pair', 'uva_hot_pair')
 STAGE_CASES = ('wall_copy', 'wall_hbm', 'wall_uva', 'wall_stage', 'wall_roundtrip',
                'flow_hbm', 'flow_uva', 'flow_stage')
+PLACEMENT_CASES = ('local2m', 'graph2m_end')
+REGISTER_CASES = ('registered_pair','uva_recheck')
 
 
 def summary(rows, world, soc, host_path=False, ep_chain=None):
@@ -29,9 +31,24 @@ def summary(rows, world, soc, host_path=False, ep_chain=None):
     if host_path:
         out['host_path']=True
         # Keep archived results verifiable. Never mix protocols across ranks.
-        if rows[0].get('stage_version')==1:
-            out['stage_version']=1
+        if rows[0].get('stage_version') in (1,2):
+            out['stage_version']=rows[0]['stage_version']
             keys+=STAGE_CASES
+        if out.get('stage_version')==2:
+            keys+=PLACEMENT_CASES
+            plan=[r['host_node'] for r in rows]
+            require(all(x is None for x in plan) or
+                    all(type(x) is int and 0<=x<=99999 for x in plan),'Inconsistent CPU node plan')
+            out['host_nodes']=plan
+            names={'h2d','slots','codes0','scales0','codes1','scales1','cpu'}
+            if rows[0].get('host_register') is True:
+                keys+=REGISTER_CASES
+                out['host_register']=True
+                names.update({'alt_codes0','alt_scales0','alt_codes1','alt_scales1'})
+            for r in rows:
+                require(r.get('host_register') is out.get('host_register') and
+                        set(r['buffers'])==names,
+                        'Missing host buffer observations')
     if ep_chain is not None:
         require(not host_path and world in (2,8) and ep_chain in CHAIN_MODES,
                 'Invalid projection chain mode')
@@ -57,7 +74,14 @@ def collect(path, world, soc, host_path=False, ep_chain=None):
     return summary(ranks,world,soc,host_path,ep_chain)
 
 
-def worker(path, world, soc, host_path=False, ep_chain=None):
+def worker(path, world, soc, host_path=False, ep_chain=None, host_nodes=None, host_register=False):
+    r=int(os.environ['LOCAL_RANK'])
+    require(0<=r<world and (host_path or (not host_register and host_nodes is None)),
+            'Invalid host placement')
+    if host_path:
+        from placement910 import bind_worker, node_plan
+        node=node_plan(host_nodes,world)[r]
+        bind_worker(node)
     if ep_chain is not None:
         from comm910 import apply_mode
         require(not host_path and world in (2,8) and ep_chain in CHAIN_MODES,
@@ -67,7 +91,6 @@ def worker(path, world, soc, host_path=False, ep_chain=None):
     import torch_npu
     import torch.distributed as dist
 
-    r=int(os.environ['LOCAL_RANK'])
     torch.set_num_threads(1)
     torch.npu.set_device(r)
     require(classify(torch.npu.get_device_name(r))==soc, 'Different SoC than requested')
@@ -186,7 +209,7 @@ def worker(path, world, soc, host_path=False, ep_chain=None):
             measure(bench,r,ep_chain)
         elif host_path:
             from hostpath910 import measure
-            measure(bench,r)
+            buffers=measure(bench,r,host_register)
         else:
             copies()
             projection()
@@ -194,7 +217,8 @@ def worker(path, world, soc, host_path=False, ep_chain=None):
             grouped('w2_6',2304,5120)
             reductions()
         row=dict(soc=soc,rank=r,world=world,checked=True,times=data)
-        if host_path:row['stage_version']=1
+        if host_path:row.update(stage_version=2,host_node=node,buffers=buffers)
+        if host_register:row['host_register']=True
         if ep_chain:row['ep_chain']=ep_chain
         with (path/f'probe-{r}.json').open('x') as out:
             json.dump(row,out,allow_nan=False)
@@ -208,6 +232,8 @@ if __name__=='__main__':
     p.add_argument('--world',choices=[2,4,8],type=int,required=True)
     p.add_argument('--dir',type=Path,default=Path('/results'))
     p.add_argument('--host-path',action='store_true')
+    p.add_argument('--host-nodes')
+    p.add_argument('--host-register',action='store_true')
     p.add_argument('--ep-chain',choices=CHAIN_MODES)
     a=p.parse_args()
-    worker(a.dir,a.world,a.soc,a.host_path,a.ep_chain)
+    worker(a.dir,a.world,a.soc,a.host_path,a.ep_chain,a.host_nodes,a.host_register)

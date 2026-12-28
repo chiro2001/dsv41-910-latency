@@ -79,7 +79,9 @@ def quick(dirs):
     require(1<=len(dirs)<=4,'Choose one to four quick-check directories')
     require(len({p.resolve() for p in dirs})==len(dirs),'Repeated quick-check directory')
     header=None
+    nodes=None
     passes=[]
+    checks=[]
     for p in dirs:
         row=json.loads((p/'quick.json').read_text())
         rev=row.pop('revision')
@@ -94,11 +96,31 @@ def quick(dirs):
         current=dict(kind='quick',soc=row['soc'],world=world,revision=rev,
                      unit='us',replays=quick910.REPEATS)
         if host_path:current['host_path']=True
+        if 'host_nodes' in expected:
+            if nodes is not None:
+                require(nodes==expected['host_nodes'],'Mixed quick-check CPU node plans')
+            nodes=expected['host_nodes']
+            current['cpu_bound']=nodes[0] is not None
+            # Export the pin/registration evidence, never the machine's
+            # topology, VMA details, raw paths, or driver addresses.
+            flags=[]
+            for i in range(world):
+                buffers=json.loads((p/f'probe-{i}.json').read_text())['buffers']
+                fields={}
+                for label,info in buffers.items():
+                    obs={k:info[k] for k in ('pinned','registered','device_table') if k in info}
+                    require(all(v is None or type(v) is bool for v in obs.values()),
+                            'Invalid buffer flag')
+                    fields[label]=obs
+                flags.append(fields)
+            checks.append(flags)
+        if expected.get('host_register'):current['host_register']=True
         if 'stage_version' in expected:current['stage_version']=expected['stage_version']
         if mode:current['ep_chain']=mode
         require(header is None or current==header,'Mixed quick-check runs')
         header=current
         passes.append(numbers(expected['cases']))
+    if checks:header['pin_status']=checks
     return dict(header,passes=passes)
 
 

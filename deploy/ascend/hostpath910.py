@@ -1,5 +1,7 @@
 """Isolate pinned DMA, host enqueue and the two 0.35 Engram lookups on T6."""
 from contextlib import ExitStack
+import ctypes
+from types import SimpleNamespace
 
 from weights import require
 
@@ -7,8 +9,47 @@ PAIRS=16
 HEAD_ROWS=131072
 
 
-def measure(bench, rank):
+def ordinary_like(tensor, align):
     import torch
+    extra=(65536//tensor.element_size()) if align else 0
+    raw=torch.empty(tensor.numel()+extra,dtype=tensor.dtype,device='cpu',pin_memory=False)
+    begin=(-raw.data_ptr()%65536)//tensor.element_size() if align else 0
+    return raw.narrow(0,begin,tensor.numel()).view_as(tensor).copy_(tensor)
+
+
+def registered_range(tensor,device,cleanup):
+    """Use 0.35's mapping ABI on a separately owned, already populated CPU range."""
+    import torch
+    from vllm_ascend.device.device_op import DeviceOperator
+    from vllm_ascend.models.deepseek_v41.engram.npu import CHUNK_ROWS, _host_library
+
+    lib=_host_library()
+    size=tensor.numel()*tensor.element_size()
+    rows=tensor.shape[0]
+    ptr=ctypes.c_void_p(tensor.data_ptr())
+    require(tensor.is_contiguous() and ptr.value%65536==size%65536==0 and
+            tensor.device.type=='cpu' and not tensor.is_pinned(),'Expected aligned ordinary CPU range')
+    block=SimpleNamespace(tensor=tensor,ptrs=None,_registered=False)
+    def close():
+        torch.npu.synchronize()
+        rc=lib.aclrtHostUnregister(ptr)
+        require(rc==0,f'Host unregister failed rc={rc}')
+        block._registered=False
+    rc=lib.aclrtHostRegisterV2(ptr,size,DeviceOperator.host_register_flags())
+    require(rc==0,f'Ordinary CPU registration failed rc={rc}')
+    block._registered=True
+    cleanup.callback(close)
+    addr=ctypes.c_void_p()
+    rc=lib.aclrtHostGetDevicePointer(ptr,ctypes.byref(addr),0)
+    require(rc==0 and addr.value,f'Mapping CPU range failed rc={rc}')
+    block.ptrs=torch.tensor([addr.value+i*(size//rows) for i in range(0,rows,CHUNK_ROWS)],
+                            dtype=torch.int64,device=device)
+    return block
+
+
+def measure(bench, rank, register=False):
+    import torch
+    from placement910 import observe
     from vllm_ascend.models.deepseek_v41.engram.npu import (
         HostUvaBuffer, gather_dequantize_engram_int8, gather_dequantize_host_uva)
 
@@ -28,6 +69,12 @@ def measure(bench, rank):
     bench('h2d2m',lambda:d.copy_(s,non_blocking=True),lambda:check_copy(1),capture=False,
           reset=d.zero_,submit='submit2m')
     bench('graph2m',copy_all,lambda:check_copy(8),calls=8,reset=dst.zero_)
+    local_src=dst.clone()
+    local_pairs=list(zip(dst.unbind(),local_src.unbind()))
+    def copy_local():
+        for destination,source in local_pairs:
+            destination.copy_(source,non_blocking=True)
+    bench('local2m',copy_local,lambda:check_copy(8),calls=8,reset=dst.zero_)
 
     # One logical TP8 shard per participating rank, even for a two-device check.
     # The physical table is smaller, but the two INT8/FP32 launches use the
@@ -58,14 +105,14 @@ def measure(bench, rank):
             host.append((codes,scales))
             local.append((codes.tensor.to(device),scales.tensor.to(device)))
 
-        def call(use_host, count=PAIRS):
+        def call(use_host, count=PAIRS, tables=host):
             for i in range(count):
                 for layer in range(2):
                     spec=dict(head_start=start,local_heads=3,pad_heads=3,
                               vocab_start=first,vocab_end=first+rows,output=out[i,layer])
                     hashes=ids[i,:,layer,:]
                     if use_host:
-                        gather_dequantize_host_uva(*host[layer],hashes,**spec)
+                        gather_dequantize_host_uva(*tables[layer],hashes,**spec)
                     else:
                         gather_dequantize_engram_int8(*local[layer],hashes,256,**spec)
 
@@ -91,8 +138,7 @@ def measure(bench, rank):
 
         # Ordinary host tables, two slots of selected BF16 rows per layer.
         # Keep the mapped table as a separate, independent reference.
-        cpu=[tuple(torch.empty(t.tensor.shape,dtype=t.tensor.dtype,device='cpu',
-                               pin_memory=False).copy_(t.tensor) for t in pair)
+        cpu=[tuple(ordinary_like(t.tensor,register) for t in pair)
              for pair in host]
         slots=torch.empty((2,2,18,256),dtype=out.dtype,device='cpu',pin_memory=True)
         require(slots.is_pinned() and all(not t.is_pinned() for pair in cpu for t in pair),
@@ -139,3 +185,23 @@ def measure(bench, rank):
                                ('flow_stage',lambda:stage(PAIRS),False)):
             cursor=-1
             bench(key,fn,check,calls=PAIRS,reset=reset,capture=capture,wall=True)
+        # Keep both the source allocation and the eight copy destinations.
+        bench('graph2m_end',copy_all,lambda:check_copy(8),calls=8,reset=dst.zero_)
+        buffers=[('h2d',pinned,None),('slots',slots,None)]
+        for layer,pair in enumerate(host):
+            for name,block in zip(('codes','scales'),pair):
+                buffers.append((f'{name}{layer}',block.tensor,block))
+        buffers.append(('cpu',cpu[0][0],None))
+        notes=observe(buffers)
+        if register:
+            # All staging work has finished. Only now register those same four
+            # ordinary buffers. The baseline tensors remain the CPU oracle.
+            alt=[tuple(registered_range(t,device,cleanup) for t in pair) for pair in cpu]
+            cursor=-1
+            bench('registered_pair',lambda:call(True,tables=alt),check,calls=PAIRS,reset=reset)
+            cursor=-1
+            bench('uva_recheck',lambda:call(True),check,calls=PAIRS,reset=reset)
+            notes.update(observe([(f'alt_{name}{i}',b.tensor,b)
+                                  for i,pair in enumerate(alt)
+                                  for name,b in zip(('codes','scales'),pair)]))
+        return notes

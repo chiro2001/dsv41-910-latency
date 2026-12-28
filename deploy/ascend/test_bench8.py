@@ -169,6 +169,79 @@ class HostTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Rank evidence mismatch'):
                 quick910.collect(new,2,'a3',True)
 
+    def test_host_placement(self):
+        import placement910 as plc
+        self.assertEqual(plc.node_plan(None,2),[None,None])
+        self.assertEqual(plc.node_plan('3,3',2),[3,3])
+        for invalid in ('-1,1','2','0,','0,1,2','0,0 1','00,4'):
+            with self.assertRaises(ValueError):plc.node_plan(invalid,2)
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/'node1').mkdir()
+            (root/'node1/cpulist').write_text('0-4,7\n')
+            with patch.object(os,'sched_getaffinity',side_effect=[{3,6,7},{3,7},{10}]), \
+                 patch.object(os,'sched_setaffinity') as set_aff:
+                plc.bind_worker(None,root)
+                plc.bind_worker(1,root)
+                with self.assertRaisesRegex(ValueError,'No allowed'):
+                    plc.bind_worker(1,root)
+                set_aff.assert_called_once_with(0,{3,7})
+            tensor=NS(numel=lambda:8192,element_size=lambda:1,
+                      data_ptr=lambda:0x3000,is_pinned=lambda:True)
+            buf=[('h2d',tensor,None)]
+            self.assertEqual(plc.observe(buf,root)['h2d']['scope'],'unknown')
+            (root/'maps').write_text('3000-5000 rw-p 0 0:0 0 /private/test\n')
+            (root/'numa_maps').write_text('3000 default N1=1 N3=1 kernelpagesize_kB=4\n')
+            sample=plc.observe(buf,root)['h2d']
+            self.assertEqual(sample,dict(scope='exact',vma_bytes=8192,bytes=8192,
+                                         pinned=True,pages={'1':1,'3':1}))
+            tensor.numel=lambda:2048
+            self.assertEqual(plc.observe(buf,root)['h2d']['scope'],'containing')
+            tensor.numel=lambda:16384
+            self.assertEqual(plc.observe(buf,root)['h2d']['scope'],'unknown')
+
+    def test_registered_host_path(self):
+        import feedback
+        import quick910 as q
+        with TemporaryDirectory() as tmp:
+            dirs=[]
+            def fake(cmd,**kwargs):
+                self.assertTrue(cmd[-1].endswith('--host-path --host-nodes '+plan+' --host-register'))
+                src=next(Path(x.split(':')[0]) for x in cmd if x.endswith(':/source:ro'))
+                self.assertTrue((src/'deploy/ascend/placement910.py').exists())
+                for rank,node in enumerate(plan.split(',')):
+                    times={k:[1.]*q.REPEATS for k in
+                           q.HOST_CASES+q.STAGE_CASES+q.PLACEMENT_CASES+q.REGISTER_CASES}
+                    buffers={k:{'scope':'unknown','pinned':True,'pages':{'9':777}} for k in (
+                        'h2d','slots','cpu','codes0','scales0','codes1','scales1',
+                        'alt_codes0','alt_codes1','alt_scales0','alt_scales1')}
+                    row=dict(rank=rank,soc='a2',world=2,checked=True,times=times,
+                             host_node=int(node),stage_version=2,host_register=True,buffers=buffers)
+                    (dest/f'probe-{rank}.json').write_text(json.dumps(row))
+            for plan in ('1,0','0,1'):
+                dest=Path(tmp)/plan
+                args=['host.py','quick-check','--host-path','--comm-world','2','--devices','0,1',
+                      '--host-nodes',plan,'--host-register','--soc','a2','--runtime','ascend',
+                      '--offline','--output',str(dest)]
+                with patch.object(sys,'argv',args),patch.object(host.subprocess,'run',side_effect=fake), \
+                     patch.object(host,'revision',return_value='b'*40),redirect_stdout(io.StringIO()):
+                    host.main()
+                data=feedback.quick([dest])
+                self.assertTrue(data['cpu_bound'] and data['host_register'])
+                self.assertNotIn('buffers',json.dumps(data))
+                self.assertNotIn('host_nodes',json.dumps(data))
+                self.assertNotIn('pages',json.dumps(data))
+                self.assertEqual(data['pin_status'][0][1]['alt_codes0'],{'pinned':True})
+                self.assertEqual(data['passes'][0]['registered_pair']['p50_us'],[1.,1.])
+                dirs.append(dest)
+            with self.assertRaisesRegex(ValueError,'Mixed quick-check'):
+                feedback.quick(dirs)
+            row=json.loads((dest/"probe-1.json").read_text())
+            del row['buffers']['alt_scales0']
+            (dest/'probe-1.json').write_text(json.dumps(row))
+            with self.assertRaisesRegex(ValueError,'Missing host'):
+                q.collect(dest,2,'a2',True)
+
     def test_chain_routes(self):
         from chain910 import groups
         ids=[0,0,1,2,3,8,18,18]

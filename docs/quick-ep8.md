@@ -130,6 +130,40 @@ python3 -B deploy/ascend/feedback.py --quick "$ROOT_OUT/host-1" "$ROOT_OUT/host-
 - 仅主机查表稳定慢于卡上表，优先看主存、NUMA 和设备链路。若每对差距只有几十微秒，缩表上的查表差异无法解释几十毫秒的整步退化。若静态和变动索引差异大，后续再验证大表或真实路由。
 - 卡上表也慢时，按设备和时间段检查限频、功耗、其他负载。若 04B 同样异常，先结合设备事件确认退化发生在 T6、T5 或图外。未取得阶段数据时，只补较慢一组的 dummy 诊断。
 
+## 04C 锁页与 CPU 亲和性
+
+若两次的慢 rank 不同，或 `graph2m` 也很慢，先完成已经启动的诊断，卡空闲后用以下方法检查。沿用同一批逻辑设备、同一 0.35 基础镜像，不加 profiler。合成表占每 rank 数百 MiB 主存。旧结果仍有效，新版使用 `stage_version=2`。汇总的 `pin_status[轮次][逻辑 rank]` 保留三项状态，未观测到的项为缺失或 null。
+
+```bash
+set -euo pipefail
+umask 077
+: "${ROOT_OUT:?本轮输出根目录}" "${DEVICES:?沿用 04A 的设备顺序}"
+common=(--soc "${SOC:-a2}" --version 0.35 --offline --devices "$DEVICES" --timeout 600)
+if [[ -n "${BASE:-}" ]]; then common+=(--base-image "$BASE"); fi
+host_compare() {
+  local trial=$1
+  shift
+  env -u MODEL_DIR ./bench8.sh quick-check --host-path --host-register "${common[@]}" \
+    --output "$ROOT_OUT/place-$trial" "$@"
+}
+host_compare a1
+```
+
+先看 `place-a1/quick.json`，每个逻辑 rank 对照两层的 `uva_pair → registered_pair → uva_recheck`。前、后都用 0.35 默认分配的同一张表。中间使用先前 CPU 查表用的普通内存，在该项开始前做一次显式注册。四个范围总共 216 MiB/rank，沿用同一个 UVA 查表算子、索引序列和 BF16 对照。注册和释放均在计时外。记录 `probe-*.json` 的默认、普通和重注册表各自的 `pinned`、`registered`、`device_table`。注册失败则保留错误码，停在此项，不要通过驱动修改强行继续。
+
+同时看 `graph2m → local2m → graph2m_end` 的 P50 和 P95。前后都用同一块锁页缓冲，居中为同尺寸卡内拷贝，三项均为 8 次图内拷贝均摊。卡内也慢时要检查设备等待。只有开头慢时先看时间漂移。每步 Engram 查表的数据量远小于 2 MiB。
+
+若设备与 CPU 的亲和关系已从本机拓扑查清，按当前逻辑 rank 顺序设置 `HOST_NODES`，值为用逗号分隔的 8 个 CPU NUMA 节点号，可重复。确认可用 CPU 与节点有交集。无法确认时保留 A1 的分配对照即可，不猜近端。
+
+```bash
+: "${HOST_NODES:?按逻辑设备顺序核对的节点列表}"
+host_compare b1 --host-nodes "$HOST_NODES"
+host_compare b2 --host-nodes "$HOST_NODES"
+host_compare a2
+```
+
+只约束当前测试进程在导入 PyTorch 前的 CPU 亲和性。未强制内存策略，保持系统、其他进程和模型不变。查看 `buffers` 时，`scope=exact` 表示覆盖整个内存映射，`containing` 是更大映射的页统计，不能单独归给一张表，`unknown` 表示不可判断。驱动分配的内存在部分机器上没有可见页统计。只在两组重复和时序都支持时才归因，分别导出 A 和 B 的汇总，保留各自的慢 rank 及是否变化。CPU 节点号与映射详情保留在本地。若仅无模型对照改善，等待引擎阶段证据后再决定是否改变引擎。
+
 ## 04C 本地 profiler 分析
 
 先记录当前运行的权重类型、版本、组别和已完成内容，勿中断正在跑的任务。分开判断长输入开头的停顿和去首尾后的稳态退化。
