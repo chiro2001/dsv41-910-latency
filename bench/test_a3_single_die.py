@@ -28,6 +28,20 @@ class ArchiveTest(unittest.TestCase):
                              (count, count, control, candidate, tail, norm))
             self.assertEqual(a[5], b[5])
 
+    def test_projection_and_split(self):
+        got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
+        for base, trial, length, avg, tail in [
+                ('up_control', 'up_grouped', 128, 6.7013, 8.4466),
+                ('up_control', 'up_grouped', 2048, 7.0264, 8.3669),
+                ('split_control', 'split_21_3', 128, 6.7176, 8.6246),
+                ('split_control', 'split_21_3', 2048, 6.9481, 8.0878)]:
+            x = got[base, 'pool', length]
+            y = got[trial, 'pool', length]
+            self.assertEqual(x[0], y[0])
+            self.assertEqual(y[0], 1012 if length == 128 else 992)
+            self.assertEqual((round(y[1], 4), round(y[3], 4)), (avg, tail))
+            self.assertEqual(x[5], y[5])
+
     def test_attention_pairs(self):
         got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
         for length, count, control, candidate, tail, norm in [
