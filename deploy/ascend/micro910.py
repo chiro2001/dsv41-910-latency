@@ -14,7 +14,9 @@ from time import monotonic
 import build910
 from weights import require
 
-SUITES=('tail','shared','sharepair','ep','tp')
+EP_SUITES=('ep','eppair')
+ROUTED=(*EP_SUITES,'tp')
+SUITES=('tail','shared','sharepair',*ROUTED)
 DEPTHS=(4,40)
 SAMPLES=(16,32,64,96)
 OWNERS=('busy',*map(str,range(8)))
@@ -100,6 +102,13 @@ def share_modes(grid):
             ('both',new_up,new_down)]
 
 
+def ep_modes(grid):
+    # EP8 uses (1,1) even in overlap. Only TP8 overrides it in share8._forward.
+    modes={name:(u,d) for name,u,d in share_modes(grid)}
+    return dict(overlap=(1,1),cann_side=(0,0),limited=modes['current'],
+                down=modes['down'],both=modes['both'],resident=(17,4) if grid==24 else (1,4))
+
+
 def share_pair(rows,grid):
     modes=share_modes(grid)
     require([(r['path'],r['up'],r['down']) for r in rows]==modes,'Incomplete shared projection plans')
@@ -138,8 +147,9 @@ def qualify(summary,criterion):
 
 
 def experts(rows,config):
-    ep=config['suite']=='ep'
-    require([r['tokens'] for r in rows]==[6,5],'Missing target or draft expert result')
+    ep=config['suite'] in EP_SUITES
+    paired=config['suite']=='eppair'
+    require([r['tokens'] for r in rows]==([6] if paired else [6,5]),'Missing target or draft expert result')
     owner=config['owner']
     count=config['samples']
     require(config['layers'] in DEPTHS and count in SAMPLES and config['length'] in (128,2048) and
@@ -164,9 +174,18 @@ def experts(rows,config):
             expected_bytes=moe_bytes(t)
             require(r.get('packing_checked_bytes')==expected_bytes,'Missing first-layer INT4 packing check')
         pairs=[('cann','routed'),('cann_shared','serial'),('cann_shared','overlap'),('serial','overlap')]
+        if paired:
+            modes=ep_modes(config['grid'])
+            require(config.get('packing_check') and config.get('all_layers') and config.get('route_source') and
+                    'reused_draft' not in config and r.get('calls')==40 and
+                    r.get('side_modes')=={k:list(v) for k,v in modes.items()} and
+                    r.get('joins')=={k:calls for k in modes},'Incomplete EP8 dual-stream comparison')
+            pairs=[('cann_shared','overlap')]+[('overlap',m) for m in modes if m!='overlap']
         out[f't{t}']=dict(layers=layers,peak_bytes=r['peak_bytes'],**pack(r['us'],pairs,count,checked))
         if config.get('all_layers'):
             out[f't{t}']['calls']=calls
+        if paired:
+            out['t6'].update(side_modes={k:list(v) for k,v in modes.items()},joins_per_capture=calls)
     return out
 
 
@@ -198,15 +217,15 @@ def summarize(raw):
         fields+=['owner','length','layers','samples']
         summary=experts(raw['rows'],c)
     if 'route_source' in c:
-        require(c['route_source'] in ('builtin','bench8') and c['suite'] in ('ep','tp'),'Invalid route source')
+        require(c['route_source'] in ('builtin','bench8') and c['suite'] in ROUTED,'Invalid route source')
         fields.append('route_source')
     if 'all_layers' in c:
-        require(c['all_layers'] is True and c['suite'] in ('ep','tp'),'Invalid layer replay')
+        require(c['all_layers'] is True and c['suite'] in ROUTED,'Invalid layer replay')
         fields.append('all_layers')
     if 'packing_check' in c:
-        require(c['packing_check'] is True and c['suite'] in ('ep','tp'),'Invalid packing check')
+        require(c['packing_check'] is True and c['suite'] in ROUTED,'Invalid packing check')
         fields.append('packing_check')
-        for t in (5,6):
+        for t in ((6,) if c['suite']=='eppair' else (5,6)):
             summary[f't{t}']['packing_checked_bytes']=moe_bytes(t)
     if 'reused_draft' in c:
         require(type(c['reused_draft']) is bool and c['layers']==40 and raw['elapsed_s']['build']==0,
@@ -260,8 +279,8 @@ def run(a):
     grid=res['grid'] if a.grid=='auto' else int(a.grid)
     c=dict(soc=device,suite=a.suite,revision=a.revision,request=a.grid,build_jobs=a.jobs,**res)
     c['grid']=grid
-    if a.suite in ('ep','tp'):
-        c.update(layers=a.layers,length=a.length,owner=a.owner if a.suite=='ep' else 'all',
+    if a.suite in ROUTED:
+        c.update(layers=a.layers,length=a.length,owner=a.owner if a.suite in EP_SUITES else 'all',
                  samples=a.samples,packing_check=True,all_layers=True,
                  route_source='bench8' if a.routes else 'builtin')
     print('MICRO_CONFIG',json.dumps(c),flush=True)
@@ -282,7 +301,8 @@ def run(a):
         os.environ.update(LX_KERNEL_CORES=a.grid,MICRO_OWNER=c['owner'],MICRO_LENGTH=str(a.length),
                           MICRO_ROUTE_SOURCE=c['route_source'])
         rows=[]
-        for t,n in ((6,a.layers),(5,3)):
+        shapes=((6,a.layers),) if a.suite=='eppair' else ((6,a.layers),(5,3))
+        for t,n in shapes:
             rows.extend(capture(['probes/w4a8/micro_experts.py',a.suite,str(t),str(n),str(a.samples)]))
     result=store(a.output,c,rows,built-begin,monotonic()-built)
     if a.promote:

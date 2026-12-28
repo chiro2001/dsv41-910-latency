@@ -332,6 +332,51 @@ class MicroTests(unittest.TestCase):
             self.assertIn('-micro-sharepair-',result.name)
             self.assertNotIn('rows',packet['micro'])
 
+    def test_ep_pair(self):
+        for grid,name in ((20,'eppair20'),(24,'eppair')):
+            path=DATA.parent/'micro'/(name+'.json')
+            trial=json.loads(path.read_bytes())
+            info=micro910.read(path)['results']['t6']
+            self.assertEqual(info['checked_per_path'],39321600)
+            self.assertEqual(info['joins_per_capture'],40)
+            self.assertEqual(info['side_modes']['overlap'],[1,1])
+            self.assertEqual(info['side_modes']['both'],[12,4] if grid==20 else [7,10])
+            self.assertEqual(info['comparisons']['both_vs_overlap']['samples'],32)
+            row,=trial['rows']
+            for d,k,val in [(row['joins'],'overlap',39),(row['side_modes'],'overlap',[15,7]),
+                            (row['us'],'both',[]),(row,'calls',4),(row,'checked_per_path',10),
+                            (row,'packing_checked_bytes',None),(trial['config'],'route_source',None)]:
+                with self.subTest(grid=grid,field=k),patch.dict(d,{k:val}),self.assertRaises(ValueError):
+                    micro910.summarize(trial)
+            self.assertIn('pair-link',build910.graph(micro='eppair',grid=grid))
+
+    def test_ep_pair_container(self):
+        with TemporaryDirectory() as tmp:
+            dest=Path(tmp)/'result'
+            archive=DATA.parent/'micro'/'eppair20.json'
+            args=['host','micro','--soc','a3','--devices','5','--runtime','ascend','--offline',
+                  '--micro-suite','eppair','--build-jobs','4','--micro-owner','busy',
+                  '--kernel-cores','20','--output',str(dest)]
+            def fake(cmd,**kw):
+                self.assertIn('--network=none',cmd)
+                self.assertNotIn('/weights',' '.join(cmd))
+                self.assertIn('inside.sh micro --suite eppair',cmd[-1])
+                self.assertIn('--grid 20 --owner busy --layers 4',cmd[-1])
+                source=Path(next(x.split(':')[0] for x in cmd if x.endswith(':/source:ro')))
+                for f in ('runner/share8.py','runner/ep8910.py','probes/w4a8/micro_experts.py',
+                          'probes/engine8/shared_down/up.asc','probes/w4a8/routes.npz'):
+                    self.assertTrue((source/f).is_file())
+                (dest/'micro.json').write_bytes(archive.read_bytes())
+            with patch.object(sys,'argv',args),patch.object(host,'revision',return_value='3da9d06-dirty'), \
+                    patch.object(host.subprocess,'run',side_effect=fake),redirect_stdout(io.StringIO()):
+                host.main()
+                packet=feedback.micro(dest/'micro.json')
+                result=feedback.write(packet,Path(tmp)/'packet',11,'observe')
+                self.assertIn('-micro-eppair-l4-',result.name)
+            with patch.object(sys,'argv',args+['--micro-promote','overlap']), \
+                    redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+                host.main()
+
     def test_device_runs(self):
         for key in micro910.SUITES:
             packet=feedback.micro(DATA.parent/'micro'/(key+'.json'))
@@ -353,7 +398,7 @@ class MicroTests(unittest.TestCase):
         for suite in micro910.SUITES:
             with TemporaryDirectory() as tmp:
                 files=host.context(Path(tmp),micro=suite,share8=suite!='tail',
-                                   stream_ep=suite=='ep',nz8=suite=='tp')
+                                   stream_ep=suite in micro910.EP_SUITES,nz8=suite=='tp')
                 self.assertIn('deploy/ascend/micro910.py',files)
                 self.assertFalse(any(f.endswith(('.safetensors','.so','.log')) for f in files))
                 for grid in (20,24):
@@ -361,7 +406,7 @@ class MicroTests(unittest.TestCase):
                         self.assertIn(job.command[0],files)
                 if suite=='tp':
                     self.assertIn('probes/w4a8/nz_resident.asc',files)
-                if suite not in ('tp','ep'):
+                if suite not in micro910.ROUTED:
                     self.assertNotIn('probes/w4a8/routes.npz',files)
 
 

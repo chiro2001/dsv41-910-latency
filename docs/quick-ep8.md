@@ -466,3 +466,19 @@ python3 -B deploy/ascend/gather_steps.py --run "${LAYOUT_RUN:?02F 已有运行�
 - `uva` 代表该调用前已经出现的 Engram 主存查表次数。先看首次查表之前的调用，再比较两次查表之后的调用。AivKernel 单列，其名称无法证明通信类型。
 - `gap` 为从前一调用结束到本次开始的平均时间，第一行从区间起点算起。hole 为这段中所有流均未覆盖的部分。call 为此次调用平均持续时间，p50 和 peak 是所有入选样本的中位数和峰值。end 是最后一段。各行 gap 与 call 的总和应与 04L 同口径的 window 一致。
 - `min_call` 先按步取各 rank 的最短调用时长，再求均值。slow_gap、slow_hole 和 slow_call 每步都取本次调用前本地间隔最长的那个 rank，再分别求均值。若 slow_gap 大、slow_call 小，优先排查其调用前的额外工作和等待。若所有 rank 的调用都长，复查相同消息尺寸和调用顺序的通信。上一调用结束时刻也会影响结果。仅凭这些数字不能证明数据传输或 NUMA 是原因。
+
+## 04N EP8 双流
+
+只在 A2 用一个空闲逻辑设备，安排在已授权的八路诊断之后。使用本机 0.35 openEuler 基础镜像。测试 [EP8 共享分支双流](micro-910.md#ep8-共享分支双流)，无需真实权重或新的整模镜像。设 `DEVICE` 为获分配的设备编号，`ROUND` 为新的整数轮号。
+
+```bash
+set -eo pipefail
+: "${DEVICE:?}" "${ROUND:?}"
+OUT="runs/ep8-04n-r$ROUND"
+env -u MODEL_DIR ./bench8.sh micro --soc a2 --version 0.35 --offline --devices "$DEVICE" \
+  --micro-suite eppair --micro-owner busy --micro-length 128 --micro-layers 4 \
+  --micro-samples 32 --build-jobs 6 --output "$OUT"
+python3 -B deploy/ascend/feedback.py --micro "$OUT/micro.json" --round "$ROUND"
+```
+
+确认 `t6.calls` 和 `joins_per_capture` 均为 40，每组 `checked_per_path` 为 39,321,600。记录实际资源、网格、七组均值与 P95，特别是 `limited_vs_overlap`、`both_vs_overlap`、`resident_vs_overlap` 的配对胜数与区间。40 层中复用四套路由权重。不要把这个结果作为真实 40 套权重或整步结果。首轮到此结束。

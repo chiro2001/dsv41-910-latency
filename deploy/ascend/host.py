@@ -158,12 +158,12 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
             files.extend(['moe/__init__.py','moe/fast_moe.py'])
         if micro=='shared':
             files.append('probes/w4a8/share_limited.py')
-        if micro=='sharepair':
+        if micro in ('sharepair','eppair'):
             files.extend('probes/engine8/shared_down/'+name for name in
                          ('pair.py','up.asc','down.asc','binding.cpp','pair_build.sh'))
-        if micro in ('tp','ep'):
+        if micro in micro910.ROUTED:
             files.extend(['probes/w4a8/micro_experts.py','probes/w4a8/routes.npz'])
-            if micro=='ep':
+            if micro in micro910.EP_SUITES:
                 files.extend(['probes/w4a8/check_epworker.py','probes/w4a8/ep_rank.py'])
             else:
                 files.extend('probes/w4a8/'+name for name in
@@ -278,7 +278,7 @@ def standalone(a, base):
             extra+=['-e','DSV41_COMM_COMPARE=deterministic']
     with tempfile.TemporaryDirectory(prefix='dsv41-probe-') as tmp:
         context(Path(tmp),paged=a.action=='paged-check',micro=micro,chain=bool(a.ep_chain),
-                share8=micro in ('shared','sharepair','ep','tp'),stream_ep=micro=='ep',nz8=micro=='tp')
+                share8=micro in ('shared','sharepair',*micro910.ROUTED),stream_ep=micro in micro910.EP_SUITES,nz8=micro=='tp')
         if labels is not None:
             (Path(tmp)/'probes/w4a8/replay.json').write_text(json.dumps(labels,separators=(',',':')))
         cmd = [a.docker, 'run', '--rm', '--name', name, *extra, '--init',
@@ -299,10 +299,10 @@ def standalone(a, base):
             raise ValueError('Microbenchmark build concurrency differs from request')
         if (c['soc'],c['suite'],c['revision'],c['request'])!=(a.soc,micro,rev,a.kernel_cores):
             raise ValueError('Microbenchmark differs from the requested plan')
-        if micro in ('ep','tp') and c.get('route_source','builtin')!=('bench8' if labels else 'builtin'):
+        if micro in micro910.ROUTED and c.get('route_source','builtin')!=('bench8' if labels else 'builtin'):
             raise ValueError('Unexpected route source')
-        if micro in ('ep','tp') and (c['layers'],c['samples'],c['length'],c['owner'])!=(
-                a.micro_layers,a.micro_samples,a.micro_length,a.micro_owner if micro=='ep' else 'all'):
+        if micro in micro910.ROUTED and (c['layers'],c['samples'],c['length'],c['owner'])!=(
+                a.micro_layers,a.micro_samples,a.micro_length,a.micro_owner if micro in micro910.EP_SUITES else 'all'):
             raise ValueError('Unexpected routed expert sample')
         print('Verified',dest/'micro.json')
         deeper=dest/'micro40.json'
@@ -521,10 +521,12 @@ def main():
         p.error('Use --micro-* only with the micro action')
     if a.action=='micro':
         a.micro_suite=a.micro_suite or 'tail'
-        if a.micro_suite not in ('tp','ep') and (any(x is not None for x in expert_options) or a.kernel_cores!='auto'):
-            p.error('Only ep and tp support expert grid, layer and sample options')
-        if a.micro_owner is not None and a.micro_suite!='ep':
-            p.error('--micro-owner requires --micro-suite ep')
+        if a.micro_suite not in micro910.ROUTED and (any(x is not None for x in expert_options) or a.kernel_cores!='auto'):
+            p.error('Only ep, eppair and tp support expert grid, layer and sample options')
+        if a.micro_owner is not None and a.micro_suite not in micro910.EP_SUITES:
+            p.error('--micro-owner requires --micro-suite ep or eppair')
+        if a.micro_suite=='eppair' and a.micro_promote:
+            p.error('eppair tests T6 only. Select four or forty banks explicitly')
         if a.diagnose or a.operators:
             p.error('The micro action collects its own timings')
         a.micro_owner=a.micro_owner or 'busy'
