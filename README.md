@@ -6,7 +6,7 @@
 
 本项目研究如何降低昇腾 A2 和 A3 上 DeepSeek V4.1 Flash 的单请求解码时延。目标配置为八路 TP8、BS=1、DSpark K=5，路由专家分别验证 EP8 与纯 TP8。仓库包含 Ascend C 算子、vLLM-Ascend worker 插件、路由回放和可离线复核的测量数据。
 
-**[A3 单 DIE 最新实测](docs/a3-single-die.md)**　单请求、DSpark K=5、真实拒绝采样。模拟 EP8 的一个分片，在两台 910C 上各独立启动两次，L128 / L2048 合并投影和注意力后稳态均值 **6.431 / 6.829 ms**，叠加 W2 重排后 **6.396 / 6.788 ms**。重排权重跨专家预取实测 **6.395 / 6.785 ms**，与同轮对照配对仅 2/4、3/4 组启动更快。保留预填充原权重会多占 10,800 MiB，八路默认关闭。使用裁剪模型和 dummy 权重，不含八卡通信。可[离线复算](bench/a3_single_die.py)、[单测投影和注意力](probes/engine8/qa_attention/README.md)、[单测共享下投影](probes/engine8/shared_down/README.md)、[单测 6V 注意力](probes/engine8/attention6/README.md)、[单测 W2](probes/engine8/w2_layout/README.md)、[单测 W1](probes/engine8/w1_stagger/README.md)或[单测 Engram WKV](probes/engine8/engram_wkv/README.md)。
+**[A3 单 DIE 最新实测](docs/a3-single-die.md)**　单请求、DSpark K=5、真实拒绝采样。模拟 EP8 的一个分片，在两台 910C 上各独立启动两次，L128 / L2048 合并投影和注意力后稳态均值 **6.431 / 6.829 ms**，叠加 W2 重排后 **6.396 / 6.788 ms**。在重排基础上调整 [Wo_B 与门控调度](probes/engine8/wo_gate/README.md)后实测 **6.3745 / 6.7662 ms**，两个长度各有 3/4 组启动快于同轮对照。保留预填充原权重会多占 10,800 MiB，八路默认关闭。使用裁剪模型和 dummy 权重，不含八卡通信。可[离线复算](bench/a3_single_die.py)、[单测投影和注意力](probes/engine8/qa_attention/README.md)、[单测共享下投影](probes/engine8/shared_down/README.md)、[单测 6V 注意力](probes/engine8/attention6/README.md)、[单测 W2](probes/engine8/w2_layout/README.md)、[单测 W1](probes/engine8/w1_stagger/README.md)或[单测 Engram WKV](probes/engine8/engram_wkv/README.md)。
 
 **[多层 SuperKernel 调度设计与两层验证](docs/superkernel-schedule.md)**　对比 20C/40V 与 24C/48V 的资源分配，说明 W2 在何时等待共享专家，并列出两层实测、跨构建回退和 64 GiB 显存限制。
 

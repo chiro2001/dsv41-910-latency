@@ -29,6 +29,8 @@ RUNS = {
     'qa_packed_joined': {'A': 2, 'B': 2},
     'prefetch_control': {'A': 2, 'B': 2},
     'prefetch_next': {'A': 2, 'B': 2},
+    'wo_gate_control': {'A': 2, 'B': 2},
+    'wo_gate_next': {'A': 2, 'B': 2},
     'up_control': {'A': 2, 'B': 2},
     'up_grouped': {'A': 2, 'B': 2},
     'split_control': {'A': 2, 'B': 2},
