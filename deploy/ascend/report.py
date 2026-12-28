@@ -750,6 +750,10 @@ def report(root, requested=None, *, audit=False):
             failed.append(key)
             print(f'SKIP {key} due to a greedy measured-output mismatch')
             continue
+        if plan.get('suite') == 'first-ep' and not diagnosed:
+            comp['greedy_replay_match'] = None
+            print(f'{key} observation only. Greedy replay has not been measured.')
+            continue
         for n in plan['lengths']:
             a, b = (out['profiles'][k][n] for k in (native, fast))
             comp[n] = dict(step_reduction_pct=100 * (1 - b['mean_ms'] / a['mean_ms']),

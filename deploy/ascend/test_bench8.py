@@ -1339,6 +1339,48 @@ class FlowTests(unittest.TestCase):
             self.assertEqual((row['w1_blocks'],row['w2_blocks'],row['shared_up_blocks'],
                               row['shared_down_blocks']),(18,24,6,5))
 
+    def test_first_ep_candidate_before_baseline(self):
+        name = report.OVERLAP_EP
+        launched = []
+        original = host.run_one
+
+        def launch(a, flags, path, profile):
+            launched.append(profile)
+            if profile == 'native-ep':
+                early = json.loads((self.root/f'summary-{name}.json').read_text())
+                self.assertEqual(list(early['profiles']), [name])
+                self.assertEqual(early['comparisons'][name], {'greedy_match': None})
+                self.assertEqual([row['grid'] for row in early['expert_grids'][name]], [20]*8)
+                self.assertEqual(set(early['profiles'][name]), {'128', '2048'})
+            original(a, flags, path, profile)
+
+        with patch.object(host, 'run_one', launch):
+            self.launch('--suite','first-ep','--kernel-cores','20','--lengths','128,2048',
+                        '--repeat','3','--tokens','512')
+        self.assertEqual(launched, ['check',name,'native-ep'])
+        plan = json.loads((self.root/'plan.json').read_text())
+        self.assertEqual((plan['hccl_mode'],plan['sum_method']), ('inherit','native'))
+        self.assertFalse(any(plan[k] for k in ('operators','rank_trace','diagnose','record_routes')))
+        result = json.loads((self.root/'summary.json').read_text())
+        self.assertIsNone(result['tp8_w2_k'])
+        self.assertEqual(result['comparisons'][name], dict(greedy_match=True,greedy_replay_match=None))
+        # A failed canary still rejects the observation even without a replay.
+        path = self.root/name/'canary.json'
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), output_sha256='different')))
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError,'Greedy canary mismatch'):
+            report.report(self.root)
+
+    def test_first_ep_diagnostics(self):
+        self.launch('--suite','first-ep','--kernel-cores','20','--diagnose','--rank-trace')
+        name = report.OVERLAP_EP
+        self.assertFalse((self.root/f'summary-{name}.json').exists())
+        result = json.loads((self.root/'summary.json').read_text())
+        self.assertTrue(result['comparisons'][name]['greedy_replay_match'])
+        self.assertIn('step_reduction_pct',result['comparisons'][name]['128'])
+        for profile in (name,'native-ep'):
+            trace = json.loads((self.root/profile/'operators/128/ranks.json').read_text())
+            self.assertEqual((trace['world'],trace['sections']['all']['boundaries']), (8,88))
+
     def test_overlap_ep(self):
         self.launch('--suite','overlap-ep')
         result=json.loads((self.root/'summary.json').read_text())

@@ -26,13 +26,15 @@ ROOT=Path(__file__).resolve().parents[2]
 VERSION='v0.35.0rc1'
 
 
-SUITES = ('ep8','tp8','both','core','core-ep','adaptive','overlap-ep','overlap-tp','tail','tail-ep','tail-tp','layout')
+SUITES = ('ep8','tp8','both','core','core-ep','adaptive','overlap-ep','overlap-tp','tail','tail-ep','tail-tp','layout','first-ep')
 
 
 def suite_profiles(suite, k=None):
     """Build with dual quantization available, then select by the real W2 probe."""
     if k not in (None, 288, 320) or suite not in SUITES:
         raise ValueError('Invalid suite or W2 width')
+    if suite=='first-ep':
+        return [OVERLAP_EP,'native-ep']
     if suite=='layout':
         # Two observations only. K288 cannot run the K320 dual-quant kernels.
         return [ADD_TP if k==288 else TAIL_DQ,TAIL_EP]
@@ -611,11 +613,15 @@ def main():
         elif a.dual and a.tp8_w2_k!=320:
             raise ValueError('Dual quantization requires TP8 W2 physical K=320. Use fast-qb-wo-paged for K=288.')
     if a.action!='check':
+        from report import report
         for profile in profiles:
             folder=dest/profile
             folder.mkdir()
             run_one(a,flags,folder,profile)
-        from report import report
+            if a.suite=='first-ep' and profile==OVERLAP_EP and not a.diagnose:
+                # Retain a standalone result before the second checkpoint load.
+                report(dest,[profile])
+                print('FIRST_EP observation only. Native comparison pending.',flush=True)
         report(dest)
 
 

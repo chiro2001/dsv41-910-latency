@@ -169,7 +169,7 @@ def brief(packet):
         dst['metrics']={}
         for n,row in src['metrics'].items():
             item=dst['metrics'][n]=fields(row,(
-                'samples','mean_ms','p95_ms','decode_tps','mean_tokens_per_step','normalized_tps',
+                'samples','mean_ms','p50_ms','p95_ms','decode_tps','mean_tokens_per_step','normalized_tps',
                 'accepted','drafts','slow_rank','peak_gib'))
             for key,reduce in (('min_sampled_device_free_gib',min),('peak_reserved_gib',max)):
                 if all(key in r for r in row['memory_by_rank']):
