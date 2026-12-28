@@ -118,9 +118,12 @@ class Front:
                 x.fill_(True if x.dtype == torch.bool else -777)
             m.lookback_token_ids.fill_(-777)
         cu = r.input_buffers.query_start_loc
-        _input6[(1,)](s.num_computed_tokens.gpu, s.all_token_ids.gpu, s.last_sampled_tokens,
-                      s.draft_tokens, b.input_ids, b.positions, b.seq_lens, b.is_padding,
-                      cu, m.lookback_token_ids, cu.numel())
+        if not check and hasattr(self.batch, 'packet'):
+            self.batch.packet.run(b)
+        else:
+            _input6[(1,)](s.num_computed_tokens.gpu, s.all_token_ids.gpu, s.last_sampled_tokens,
+                          s.draft_tokens, b.input_ids, b.positions, b.seq_lens, b.is_padding,
+                          cu, m.lookback_token_ids, cu.numel())
         if check:
             for i, (x, y) in enumerate(zip(outputs(b)+constants(b), expected)):
                 if x.dtype != y.dtype or not torch.equal(x, y):

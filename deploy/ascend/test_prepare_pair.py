@@ -49,16 +49,22 @@ class TestPrepare(unittest.TestCase):
             pair.check_coverage(dict(details=sample('check')['details'][:-1]),'check')
 
     def test_front_audit(self):
-        for mode in ('front','check-front','graph','check-graph','fused','check-fused'):
+        for mode in ('front','check-front','graph','check-graph','fused','check-fused','joined','check-joined'):
             req = sample(mode)
             for d in req['details']:
                 d['rows'].append(dict(t=6,k=5,new=0))
                 d['prepare_t6'].update(eligible=2, joined=2, slots=26, warmed=1,
                      front=1, history=1, plans=10, audited=int(mode.startswith('check')), checked=2*int(mode.startswith('check')))
+                if 'joined' in mode:
+                    d['prepare_t6'].update(replays=1, table_checks=int(mode=='check-joined'), captures=0)
             self.assertEqual(len(pair.check_coverage(req,mode)),8)
             fields = ['slots','warmed','history','front']
-            if 'graph' in mode or 'fused' in mode:
+            if 'graph' in mode or 'fused' in mode or 'joined' in mode:
                 fields.append('plans')
+            if 'joined' in mode:
+                fields.extend(('replays','table_checks'))
+                if mode == 'joined':
+                    fields.append('captures')
             for key in fields:
                 stats = req['details'][-1]['prepare_t6']
                 stats[key] -= 1
@@ -178,6 +184,7 @@ class TestPrepare(unittest.TestCase):
             launch.return_value.wait.return_value = 0
             (Path(name)/'done.json').write_text('{}')
             for profile, mode in [('fast-qb-wo-overlap-ep','graph'),('check','graph'),
+                                  ('fast-qb-wo-overlap-ep','joined'),('check','joined'),
                                   ('fast-qb-wo-overlap-ep',None)]:
                 a.prepare_t6 = mode
                 host.run_one(a,[],Path(name),profile)
@@ -186,8 +193,29 @@ class TestPrepare(unittest.TestCase):
                 if mode and profile != 'check':
                     self.assertEqual(args[i-len(host.prepare_overlay()):i],host.prepare_overlay())
                     self.assertIn('--prepare-cpu',args[i:])
+                    self.assertTrue(any(x.endswith(':/opt/dsv41/runner/prepare_joined910.py:ro') for x in args[:i]))
                     self.assertEqual(args[args.index('--prepare-t6')+1],mode)
                 else:
                     self.assertNotIn('--prepare-cpu',args)
                     self.assertNotIn('--prepare-t6',args)
                     self.assertNotIn(host.prepare_overlay()[1],args)
+
+    def test_cpu_summary_uses_one_rank_per_step(self):
+        from prepare_summary import cpu_summary
+        def request(rank):
+            samples = []
+            for i in range(8):
+                samples.append({'inputs': [10000 if rank==i else 0],
+                                'tables': [8000 if rank==(i+1)%8 else 0],
+                                'metadata': [1000], 'engram': [90000]})
+            return dict(rank=rank, samples=samples)
+        rows = [request(i) for i in reversed(range(8))]
+        totals = cpu_summary(rows)
+        self.assertEqual(totals['pre_engram_max_p95_us'],11)
+        self.assertEqual(totals['max_minus_median_p95_us'],10)
+        self.assertEqual(totals['slowest_rank_counts'],dict.fromkeys(range(8),1))
+        with self.assertRaises(ValueError):
+            cpu_summary(rows[:7])
+        rows[0]['samples'].pop()
+        with self.assertRaises(ValueError):
+            cpu_summary(rows)

@@ -100,7 +100,7 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
            'probes/w4a8/wogen.py','attention/woa910.asc','deploy/ascend/Dockerfile','deploy/ascend/inside.sh','deploy/ascend/build910.py',
            'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py','deploy/ascend/diagnostics.py',
            'deploy/ascend/operators.py','deploy/ascend/rank_trace.py','deploy/ascend/route_data.py','runner/routes910.py','deploy/ascend/stages910.py','deploy/ascend/comm910.py','deploy/ascend/quick910.py','runner/ranksum910.py','runner/reduce910.py']
-    files.extend(['runner/prepare910.py','runner/prepare_input910.py','runner/prepare_graph910.py','runner/prepare_fused910.py','deploy/ascend/prepare_pair.py'])
+    files.extend(['runner/prepare910.py','runner/prepare_input910.py','runner/prepare_graph910.py','runner/prepare_fused910.py','runner/prepare_joined910.py','deploy/ascend/prepare_pair.py'])
     files.append('deploy/ascend/hostpath910.py')
     files.append('deploy/ascend/placement910.py')
     files.append('deploy/ascend/cross910.py')
@@ -357,7 +357,7 @@ def standalone(a, base):
                 raise ValueError('Communication summary differs from rank data')
 
 
-PREPARE_FILES = ('runner/trace910.py', 'runner/prepare910.py','runner/prepare_input910.py','runner/prepare_graph910.py','runner/prepare_fused910.py',
+PREPARE_FILES = ('runner/trace910.py', 'runner/prepare910.py','runner/prepare_input910.py','runner/prepare_graph910.py','runner/prepare_fused910.py','runner/prepare_joined910.py',
                  'deploy/ascend/engine.py', 'deploy/ascend/prepare_pair.py')
 
 
@@ -479,7 +479,7 @@ def main():
     p.add_argument('--trust-remote-code',action='store_true')
     p.add_argument('--diagnose',action='store_true',help='after timing, repeat greedy requests and measure graph stages')
     p.add_argument('--prepare-cpu',action='store_true',help='post-run thread CPU, page faults and scheduling during T6')
-    p.add_argument('--prepare-t6',choices=('slots','front','graph','fused'),help='append independent same-engine T6 off/on requests, without rebuilding the image')
+    p.add_argument('--prepare-t6',choices=('slots','front','graph','fused','joined'),help='append independent same-engine T6 off/on requests, without rebuilding the image')
     p.add_argument('--operators',action='store_true',help='after timing, capture and summarize separate rank-zero Level0 NPU traces')
     p.add_argument('--rank-trace',action='store_true',help='extend the separate operator trace to all eight ranks')
     p.add_argument('--record-routes',action='store_true',help='take untimed Top-K load samples after the benchmark')

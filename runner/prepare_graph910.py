@@ -101,13 +101,22 @@ class Graph:
         if self.check:
             if refs.keys()!=self.views.keys():
                 raise RuntimeError(('T6 metadata outputs moved', [refs[i][0] for i in refs.keys()-self.views.keys()]))
+        def poison():
             for name,x in self.views.values():
                 if name != 'state_pad':
                     if x.dtype == torch.bool:
                         x.logical_not_()
                     else:
                         x.fill_(-777)
-        self.graph.replay()
+        if hasattr(self, 'packet') and self.front.active is b:
+            if self.check:
+                self.packet.verify(b, tables, slots, poison)
+            else:
+                self.packet.consume(b)
+        else:
+            if self.check:
+                poison()
+            self.graph.replay()
         if self.check:
             for p, (name,x) in self.views.items():
                 if not torch.equal(x, expected[p]):

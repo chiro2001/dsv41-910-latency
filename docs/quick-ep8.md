@@ -552,16 +552,17 @@ cat "$OUT/fast-qb-wo-overlap-ep/prepare.json"
 
 ### 04P 运行命令
 
-使用原 04H 的四个环境变量和一个新轮号。本段同时供 04P 和 04Q 使用。04P 设 `export PREP_MODE=graph`，04Q 设 `export PREP_MODE=fused`。一次只启动所选模式，原版对照包含在同一进程内。
+使用原 04H 的四个环境变量和一个新轮号。本段供三个模式共用。04P 设 `export PREP_MODE=graph`，04Q 设 `export PREP_MODE=fused`，04R 设 `export PREP_MODE=joined`。一次只启动所选模式，原版对照包含在同一进程内。
 
 ```bash
 set -euo pipefail
 : "${IMG_H:?04H 已建镜像}" "${DEVICES:?原八个设备}" "${NODES:?原放置参数}"
 : "${MODEL_DIR:?1214 目录}" "${ROUND:?新轮号}"
 [[ "$ROUND" =~ ^[1-9][0-9]{0,4}$ ]]
-case "${PREP_MODE:?指定 graph 或 fused}" in
+case "${PREP_MODE:?指定 graph、fused 或 joined}" in
   graph) OUT="runs/ep8-04p-r$ROUND" ;;
   fused) OUT="runs/ep8-04q-r$ROUND" ;;
+  joined) OUT="runs/ep8-04r-r$ROUND" ;;
   *) exit 2 ;;
 esac
 [[ ! -e "$OUT" ]]
@@ -573,7 +574,7 @@ docker image inspect --format '{{.Id}}' "$IMG_H"
   --temperature 1 --memory 0.90 --context 8192 --lengths 128,2048 \
   --tokens 256 --repeat 2 --prepare-t6 "$PREP_MODE" --prepare-cpu --output "$OUT"
 D="$OUT/fast-qb-wo-overlap-ep"
-cat "$D/prepare.json"
+python3 -B deploy/ascend/prepare_summary.py "$D"
 python3 - "$D/prepare-cpu.jsonl" <<'PY'
 import json, sys
 for line in open(sys.argv[1]):
@@ -615,3 +616,41 @@ PY
 | fused | tail-ep | 9.178 → 9.148 | 10.424 → 10.366 | 10.350 / 11.550 | 509 / 450 | 3.363 → 0.098 |
 
 初测比较 40 个元数据视图，复测和直接合并额外检查 4 个 RoPE 视图。在两种配置上，两个模式的两种长度都通过各 63 步的贪心校验，同种子输出与接受计数也一致。直接合并的 8 次配对均值均下降，4 组 P95 有 3 组上升。最差的一组 P95 从 11.629 升至 11.974 ms。两种模式都显著缩短了元数据的主机调用，独立图在这批单 DIE 测试里增加了整步时间。结果仅用于筛选下一步候选。不能由此推算八路加速或真实权重精度。
+
+## 04R 输入和元数据联合回放
+
+在 04Q 的基础上，把下面四项放入同一个本地 NPU 图，每个完整 T6 步只提交一次这段工作。
+
+1. 根据设备上的真实进度更新采样和草稿 token、位置、长度、填充以及 Engram 的 3 个历史 token。
+2. 使用 vLLM 的块表收集逻辑，保留滑动窗口中已释放页的屏蔽。
+3. 使用原始槽位计算逻辑，包括填充区和禁用写入的组。
+4. 调用 04Q 的融合核，写入目标图使用的 DSA 元数据。
+
+每个请求的首个 T6 用原生输入初始化模板。仅支持单请求、行号 0、T6K5、13 个缓存组。请求自己的行号映射仍供后续模块使用。图外保留主机状态更新、Engram 查表及跨卡收集、拒绝采样、T5 和预填充。该开关只影响同引擎配对测试。
+
+首次审计遍历块数量缓冲池。每个槽位先等原读取完成，再用相同块数量重新提交，在该地址上捕获图并核对输出。审计结束必须回到原槽位。计时阶段按实时地址选图，任何未审计的地址、重建或漏跑都终止该组测试。不要移除失败检查。按 `PREPARE_CHECK`、`PREPARE_CHECK_LONG`、`T6_JOINED_CAPTURE` 和 `prepare.jsonl` 中的逐 rank 记录排查。每请求有 N 个合格步时，replays 应为 N−1。审计阶段 table_checks 为 N−1，计时阶段 table_checks 和 captures 都为 0。
+
+设 `export PREP_MODE=joined`，再执行[共用命令](#04p-运行命令)。复用原镜像，Python 源码只读挂载。无需重新构建、加载真实权重或启动 profiler。先比较各自引擎内 off 和候选的均值、P95、逐对差值及接受长度，再跨实验比较。
+
+### 已有八路结果的 CPU 汇总
+
+仅需要保存过 `prepare.json` 和 `prepare-cpu.jsonl` 的组目录。04P、04Q、04R 可共用。缺少后一个文件时只汇总正式性能。
+
+```bash
+python3 -B deploy/ascend/prepare_summary.py "$D"
+```
+
+联合回放的主机提交计入 inputs，不能只比较 metadata。汇总按同一步、同一个 rank 相加 inputs、tables、metadata，再取八个 rank 中最大的耗时。输出其均值、P95、与同一步中位数的差距及最慢 rank 分布。它衡量主机调用耗时，各 rank 进入该步的时间可能不同。它不能直接度量集合通信的到达时间差，不能与设备等待相加。
+
+### 联合回放的单 DIE 验证
+
+910C 单 DIE 裁剪 dummy、逻辑 EP8、20 Cube 网格，沿用上面的 v0.35 兼容性配置。每行来自同一个引擎内两对请求，两个方向各一次，每个模式 78 个稳态区间。[逐请求区间与覆盖记录](../results/prepare-joined.jsonl)保留了计时样本及配对检查结果。
+
+| 配置 | 输入 | 整步均值 off → joined，ms | P95 off → joined，ms | joined 按 4.661 折算，tok/s |
+|---|---:|---:|---:|---:|
+| overlap-ep | 128 | 9.310 → 9.549 | 10.402 → 10.805 | 488.1 |
+| overlap-ep | 2048 | 10.640 → 10.752 | 11.795 → 11.919 | 433.5 |
+| tail-ep | 128 | 9.519 → 9.405 | 9.694 → 10.648 | 495.6 |
+| tail-ep | 2048 | 10.427 → 10.601 | 11.588 → 11.785 | 439.7 |
+
+两种配置在每个长度都通过了 63 步贪心检查，其中 1 步建模板、62 步核验联合回放。两个块数量缓冲区都在计时前完成捕获。8 对随机请求的输出摘要与接受计数一致。独立短输入诊断中，三段主机调用合计均值分别为 4.278 → 0.213 ms 和 4.426 → 0.215 ms。8 对中仅 1 对整步均值下降，四组 P95 均升高。保留为八路定位实验，默认关闭。

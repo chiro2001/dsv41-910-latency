@@ -161,10 +161,11 @@ def attach(r, check=False):
 def switch(worker, mode):
     if mode in ("cpu-on", "cpu-off"):
         return host_timing(worker, mode == "cpu-on")
-    if mode not in ('off', 'slots', 'check', 'front','check-front','graph','check-graph','fused','check-fused'):
+    if mode not in ('off', 'slots', 'check', 'front','check-front','graph','check-graph','fused','check-fused','joined','check-joined'):
         raise ValueError('Unknown T6 preparation mode')
     check = mode.startswith('check')
-    fused = mode in ('fused', 'check-fused')
+    joined = mode in ('joined', 'check-joined')
+    fused = joined or mode in ('fused', 'check-fused')
     graph = fused or mode in ('graph','check-graph')
     front = graph or mode in ('front','check-front')
     r = worker.model_runner
@@ -183,15 +184,20 @@ def switch(worker, mode):
         if front:
             from prepare_input910 import Front
             batch.front = Front(r, batch)
-        batch.variant = (front, graph, fused)
+        if joined:
+            from prepare_joined910 import Joined
+            batch.packet = Joined(r, batch)
+        batch.variant = (front, graph, fused, joined)
         session = r._lx_t6_session = (batch, native, state.prepare_attn)
     if session is not None:
         batch, native, prepare = session
-        if mode != 'off' and batch.variant != (front, graph, fused):
+        if mode != 'off' and batch.variant != (front, graph, fused, joined):
             raise RuntimeError('T6 variant changed within one session')
         state.prepare_attn = native if mode == 'off' else prepare
         if hasattr(batch, 'front'):
             batch.front.reset(front)
+        if hasattr(batch, 'packet'):
+            batch.packet.reset(joined)
         batch.check = check
         batch.report()
         r._lx_t6_batch = batch if mode != 'off' else None
