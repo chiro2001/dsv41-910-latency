@@ -438,3 +438,17 @@ python3 -B deploy/ascend/rank_skew.py --run "${LAYOUT_RUN:?02F 已有运行目�
 - `fixed` 是本组固定一个 rank 的最大平均间隔合计减去 gap。`fixed_rank` 是对应的逻辑编号。若多个组都由同一 rank 拉长，优先检查该路主存访问和调度。
 - `position` 是按归约位置分别选平均最慢 rank 后再多出的时间。`step` 是进一步允许每个位置在每一步选择不同 rank 后多出的时间。若 EP 的主干 FFN 两项明显高于同轮 TP，优先查路由负载随层和步的变化。
 - 三项相加等于该组原有 spread。各组独立选最大值，分组的 fixed 不一定能加成 all 的 fixed。上次归约的结束时刻也会影响下一段。不能把 spread 叠加到 reduce 上，也不能由两者相减断定纯传输成本。对比同时保留 TP 的补零、布局和内核差异。所有数字取自独立诊断请求，正式 step 另列。
+
+## 04L 模型切换区间
+
+沿用 04K 的 02F 目录，检查 04K 中 `other` 的两个归约前间隔。只读原有 JSON 和已有的 kernel_details.csv。无需 Docker 或 NPU。若缺 CSV，仍可从已有 JSON 计算两个间隔的均值。若没有结果目录则跳过。不要补跑模型或重新导出原始 trace。
+
+```bash
+python3 -B deploy/ascend/rank_edges.py --run "${LAYOUT_RUN:?02F 已有运行目录}"
+```
+
+保留命令的数字表，注明缺项。先看 EP 短输入，然后核对 TP 和长输入。无需原始轨迹或请求。对外只保留固定标签与数字。
+
+- `cycle` 等于 04K 整步的 gap 加 reduce，按独立诊断窗口算。两个 `saved_gap` 之和等于 04K 的 other 行 gap，不含两次 embedding 归约本身。80 从主干最后一次 FFN 归约结束到草稿 embedding 归约开始，87 从草稿最后一次 FFN 归约结束到下次主干 embedding 归约开始。两段都可能跨越图内和图外。
+- `full` 与 04K 同一批区间。各 rank 各段均值需要和保存的结果对上。另列 `interior`，只保留落在去掉首尾各三个 prepare 间隔后完整覆盖的窗口。每路次数列为 count_per_rank，window 为均值，p50 和 peak 在所有 rank 与所有入选窗口上计算。两段的 interior 可能有不同样本数。
+- 单位为 ms。uncovered 是 CSV 全部流的任务并集未覆盖的时间。gather 仅统计标明 hcom_allGather 的区间，aiv 单列 AivKernel，uva 仅指 Engram 主存查表，mm 为算子名称包含 matmul 的任务，sample 为采样与拒绝相关任务。各列按截断后的并集计算，可能重叠，也未穷举所有算子。不要将这些列相加或将 uncovered 全部归因为主机空闲。缺 CSV 的配置注明 unavailable 即可。
