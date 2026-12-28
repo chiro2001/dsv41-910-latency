@@ -105,6 +105,8 @@ def worker(path, world, soc, host_path=False, ep_chain=None, host_nodes=None, ho
     import torch.distributed as dist
 
     torch.set_num_threads(1)
+    if world==8:
+        require(torch.npu.device_count()==8, 'Eight-rank probe needs exactly eight visible devices')
     torch.npu.set_device(r)
     require(classify(torch.npu.get_device_name(r))==soc, 'Different SoC than requested')
     torch.npu.config.allow_internal_format=True
