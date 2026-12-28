@@ -1,6 +1,6 @@
 # 当前任务 · A2 与 A3 各测八个设备
 
-**A2 接下来只做 04Z 四个普通请求，A3 八路仍暂停。** 已完成的测试无需因仓库更新而重跑。
+**A2 只做 04Z2 现有日志复核，设备保持空闲，A3 八路仍暂停。** 已完成的测试无需因仓库更新而重跑。
 
 ## A3 · 任务 05
 
@@ -8,9 +8,28 @@
 
 ## A2 · 任务 04
 
-1. 已收到 04Y 补充复算。执行 [04Z 四个普通请求](quick-ep8.md#04z-四个普通请求)。使用新轮号。仅执行该节新版 control、one 两组，不运行旧版 observe/static 长流程。
-2. 复用 04H，八路 dummy，两组都关闭编译回调，不带 prepare-t6。原 600 秒容器和 60 秒编译上限不变，任意失败即停。记录每个请求与编译核验结果后等待。不运行真实权重。
-3. 04Y 正式慢步没有 Triton 编译回调。04U 与 04Y 的耗时差不能直接归给监听器。Triton 缓存命中也不能证明 CANN 的 DynamicQuant 采用了静态内核。
+已收到 04Z。**04Z2 仅离线复算这轮 control 和 one，完成后等待。** 不重建、不加载权重、不启动容器、不占用 NPU、不编译，不延长超时。下方历史任务和轨迹检查都不触发重跑。
+
+1. 分别查两组 `fast-qb-wo-overlap-ep/engine.log` 中所有 `LX_COMPILE` 事件。汇总 compiler 的 rank、status、seconds，以及 reselected、sample_equal、installed 各自的 rank 集合和重复次数。缺失事件如实记录。若 one 没有 compiler 事件，不能判定已经进入编译。
+2. 各组按同一时区整理进程启动、首个 worker、模型初始化开始与完成、首末编译事件、草稿模型、图捕获、首个请求和最后日志。报告相对启动的秒数和最长的两段日志间隔。没有时间戳的事件可以用前后日志界定区间，标明估算。核对容器限时从何时起算以及从最后日志到退出经历多久。找不到证据的阶段记为未知。
+3. 如已有异常，报告首条错误类型及所在阶段。不要将最后一条日志当成卡点，或将两次独立运行的差异归因于监听器。仅汇总脱敏数字与判断，标为 04Z2。若日志缺失，说明缺失项后停止。
+
+可用以下命令逐组提取编译事件的行号和字段。将 `LOG` 指向相应的 engine.log。
+
+```bash
+python3 -B - "$LOG" <<'PY'
+import json, sys
+with open(sys.argv[1], errors='replace') as f:
+    for line_no, line in enumerate(f, 1):
+        for part in line.split("LX_COMPILE ")[1:]:
+            try:
+                x, _ = json.JSONDecoder().raw_decode(part.lstrip())
+            except ValueError:
+                print(line_no, "incomplete")
+                continue
+            print(line_no, *(x.get(k) for k in ("mode", "rank", "event", "status", "seconds")))
+PY
+```
 
 ### 已有轨迹的补充核对
 
