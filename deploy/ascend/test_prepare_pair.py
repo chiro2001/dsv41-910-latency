@@ -49,14 +49,16 @@ class TestPrepare(unittest.TestCase):
             pair.check_coverage(dict(details=sample('check')['details'][:-1]),'check')
 
     def test_front_audit(self):
-        for mode in ('front','check-front','graph','check-graph','fused','check-fused','joined','check-joined','single','check-single'):
+        for mode in ('front','check-front','graph','check-graph','fused','check-fused','joined','check-joined','single','check-single','lookup','check-lookup'):
             req = sample(mode)
             for d in req['details']:
                 d['rows'].append(dict(t=6,k=5,new=0))
                 d['prepare_t6'].update(eligible=2, joined=2, slots=26, warmed=1,
                      front=1, history=1, plans=10, audited=int(mode.startswith('check')), checked=2*int(mode.startswith('check')))
-                if 'single' in mode:
-                    d['prepare_t6'].update(replays=1,table_checks=int(mode=='check-single'),captures=0,single=1)
+                if 'single' in mode or 'lookup' in mode:
+                    d['prepare_t6'].update(replays=1,table_checks=int(mode.startswith('check-')),captures=0,single=1)
+                if 'lookup' in mode:
+                    d['prepare_t6'].update(lookups=1,lookup_checks=int(mode.startswith('check-')))
                 if 'joined' in mode:
                     d['prepare_t6'].update(replays=1, table_checks=int(mode=='check-joined'), captures=0)
             self.assertEqual(len(pair.check_coverage(req,mode)),8)
@@ -67,8 +69,10 @@ class TestPrepare(unittest.TestCase):
                 fields.extend(('replays','table_checks'))
                 if mode == 'joined':
                     fields.append('captures')
-            if 'single' in mode:
+            if 'single' in mode or 'lookup' in mode:
                 fields.extend(('replays', 'single', 'table_checks','captures'))
+            if 'lookup' in mode:
+                fields.extend(('lookups','lookup_checks'))
             for key in fields:
                 stats = req['details'][-1]['prepare_t6']
                 stats[key] -= 1
@@ -95,6 +99,51 @@ class TestPrepare(unittest.TestCase):
             self.assertEqual(result['lengths']['128']['slots']['accept'],5.0)
             rows = [json.loads(s) for s in (root/'prepare.jsonl').read_text().splitlines()]
             self.assertEqual([x['seed'] for x in rows],[77]+[77,77,78,78]*2)
+
+    def test_lookup_isolated_crossover(self):
+        args = SimpleNamespace(prepare_t6='lookup', profile='fast-qb-wo-overlap-ep', weights='dummy',
+                               draft='graph', seed=77, tokens=256, repeat=2, lengths='128,2048', temperature=1.)
+        def generate(engine,*unused):
+            audit = engine.mode=='check-lookup'
+            look = engine.mode in ('lookup','check-lookup')
+            req = sample(engine.mode)
+            for item in req['details']:
+                item['rows'].append(dict(t=6,k=5,new=0))
+                if engine.mode!='off':
+                    item['prepare_t6'].update(eligible=2, joined=2, slots=26, warmed=1,
+                        front=1, history=1, plans=10, audited=int(audit), checked=2*int(audit),
+                        replays=1, table_checks=int(audit), captures=0, single=1,
+                        lookups=int(look), lookup_checks=int(audit))
+            if engine.mode=='single':
+                req['output_sha256']='different'
+            return req
+        engine = Engine()
+        def measure(*unused):
+            return [[dict(off=20,single=17,lookup=16)[engine.mode]]]*8
+        with tempfile.TemporaryDirectory() as name, patch.object(pair,'measure',side_effect=measure):
+            root = Path(name)
+            pair.run(engine,None,None,args,root,generate,lambda _,n:n,sample('off'))
+            result = json.loads((root/'prepare.json').read_text())
+            self.assertEqual(engine.calls, ['check-lookup','off','check-lookup'] +
+                             ['off','single','lookup','lookup','single','off']*2 + ['off'])
+            for data in result['lengths'].values():
+                self.assertEqual(data['paired_ms_saved'],[4,4])
+                self.assertEqual(data['same_output'],[True,True])
+                self.assertEqual(data['vs_single']['paired_ms_saved'],[1,1])
+                self.assertEqual(data['vs_single']['same_output'],[False,False])
+
+    def test_lookup_host_details(self):
+        from prepare_summary import cpu_summary
+        rec = sample('off')
+        for d in rec['details']:
+            d['rows'] = [dict(t=6,k=5,new=0,prepare_cpu={
+                k:(2000,1500,3,1,2,0) for k in ('inputs','tables','metadata','engram','lookup')})
+                for _ in range(10)]
+        info = pair.host_details(rec)
+        self.assertEqual(cpu_summary(info)['lookup_max_p95_us'],2)
+        del info[7]['samples'][2]['lookup']
+        with self.assertRaises(ValueError):
+            cpu_summary(info)
 
     def test_restores_on_failure(self):
         with tempfile.TemporaryDirectory() as name:
@@ -190,6 +239,7 @@ class TestPrepare(unittest.TestCase):
             for profile, mode in [('fast-qb-wo-overlap-ep','graph'),('check','graph'),
                                   ('fast-qb-wo-overlap-ep','joined'),('check','joined'),
                                   ('fast-qb-wo-overlap-ep','single'),('check','single'),
+                                  ('fast-qb-wo-overlap-ep','lookup'),('check','lookup'),
                                   ('fast-qb-wo-overlap-ep',None)]:
                 a.prepare_t6 = mode
                 a.prepare_trace = a.operators = mode=='single'
@@ -200,6 +250,7 @@ class TestPrepare(unittest.TestCase):
                     self.assertEqual(args[i-len(host.prepare_overlay()):i],host.prepare_overlay())
                     self.assertIn('--prepare-cpu',args[i:])
                     self.assertEqual('--prepare-trace' in args[i:], mode=='single')
+                    self.assertTrue(any(x.endswith(':/opt/dsv41/runner/prepare_lookup910.py:ro') for x in args[:i]))
                     self.assertTrue(any(x.endswith(':/opt/dsv41/runner/prepare_single910.py:ro') for x in args[:i]))
                     self.assertTrue(any(x.endswith(':/opt/dsv41/runner/prepare_joined910.py:ro') for x in args[:i]))
                     self.assertEqual(args[args.index('--prepare-t6')+1],mode)

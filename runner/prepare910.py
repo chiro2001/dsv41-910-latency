@@ -161,10 +161,11 @@ def attach(r, check=False):
 def switch(worker, mode):
     if mode in ("cpu-on", "cpu-off"):
         return host_timing(worker, mode == "cpu-on")
-    if mode not in ('off', 'slots', 'check', 'front','check-front','graph','check-graph','fused','check-fused','joined','check-joined','single','check-single'):
+    if mode not in ('off', 'slots', 'check', 'front','check-front','graph','check-graph','fused','check-fused','joined','check-joined','single','check-single','lookup','check-lookup'):
         raise ValueError('Unknown T6 preparation mode')
     check = mode.startswith('check')
-    single = mode in ('single', 'check-single')
+    lookup = mode in ('lookup', 'check-lookup')
+    single = lookup or mode in ('single', 'check-single')
     joined = single or mode in ('joined', 'check-joined')
     fused = joined or mode in ('fused', 'check-fused')
     graph = fused or mode in ('graph','check-graph')
@@ -191,6 +192,9 @@ def switch(worker, mode):
         elif joined:
             from prepare_joined910 import Joined
             batch.packet = Joined(r, batch)
+        if lookup:
+            from prepare_lookup910 import Lookup
+            batch.lookup = Lookup(batch.front)
         batch.variant = (front, graph, fused, joined, single)
         session = r._lx_t6_session = (batch, native, state.prepare_attn)
     if session is not None:
@@ -202,6 +206,10 @@ def switch(worker, mode):
             batch.front.reset(front)
         if hasattr(batch, 'packet'):
             batch.packet.reset(joined)
+        if hasattr(batch, 'lookup'):
+            batch.lookup.reset(lookup)
+        elif lookup:
+            raise RuntimeError('T6 lookup requires its own initial audit')
         batch.check = check
         batch.report()
         r._lx_t6_batch = batch if mode != 'off' else None
@@ -243,8 +251,12 @@ def host_timing(worker, enabled):
                            after.ru_nivcsw-before.ru_nivcsw)
             return result
         return run
-    for obj, attr, name in ((r,'prepare_inputs','inputs'), (r,'prepare_attn','tables'),
-                            (state,'prepare_attn','metadata'), (state,'prepare_engram_inputs','engram')):
+    phases = [(r,'prepare_inputs','inputs'), (r,'prepare_attn','tables'),
+              (state,'prepare_attn','metadata'), (state,'prepare_engram_inputs','engram')]
+    # ModelState defers the actual hash/UVA/gather until the forward context.
+    if hasattr(state, 'prepare_engram'):
+        phases.append((state,'prepare_engram','lookup'))
+    for obj, attr, name in phases:
         fn = getattr(obj, attr)
         r._lx_prepare_cpu.append((obj, attr, fn))
         setattr(obj, attr, timed(fn, name))

@@ -552,18 +552,19 @@ cat "$OUT/fast-qb-wo-overlap-ep/prepare.json"
 
 ### 04P 运行命令
 
-使用原 04H 的四个环境变量和一个新轮号。本段供四个模式共用。04P 设 `export PREP_MODE=graph`，04Q 设 `export PREP_MODE=fused`，04R 设 `export PREP_MODE=joined`，04S 设 `export PREP_MODE=single`。一次只启动所选模式，原版对照包含在同一进程内。
+使用原 04H 的四个环境变量和一个新轮号。本段供五个模式共用。04P 设 `export PREP_MODE=graph`，04Q 设 `export PREP_MODE=fused`，04R 设 `export PREP_MODE=joined`，04S 设 `export PREP_MODE=single`，04T 设 `export PREP_MODE=lookup`。一次只启动所选模式，原版对照包含在同一进程内。
 
 ```bash
 set -euo pipefail
 : "${IMG_H:?04H 已建镜像}" "${DEVICES:?原八个设备}" "${NODES:?原放置参数}"
 : "${MODEL_DIR:?1214 目录}" "${ROUND:?新轮号}"
 [[ "$ROUND" =~ ^[1-9][0-9]{0,4}$ ]]
-case "${PREP_MODE:?指定 graph、fused、joined 或 single}" in
+case "${PREP_MODE:?指定 graph、fused、joined、single 或 lookup}" in
   graph) OUT="runs/ep8-04p-r$ROUND" ;;
   fused) OUT="runs/ep8-04q-r$ROUND" ;;
   joined) OUT="runs/ep8-04r-r$ROUND" ;;
   single) OUT="runs/ep8-04s-r$ROUND" ;;
+  lookup) OUT="runs/ep8-04t-r$ROUND" ;;
   *) exit 2 ;;
 esac
 [[ ! -e "$OUT" ]]
@@ -581,7 +582,7 @@ import json, sys
 for line in open(sys.argv[1]):
     rec = json.loads(line)
     print(rec['mode'], rec['repeat'], 'greedy', rec['greedy_match'])
-    for phase in ('inputs','tables','metadata','engram'):
+    for phase in rec['ranks'][0]['stats']:
         rows = [(x['rank'], x['stats'][phase]) for x in rec['ranks']]
         rank, slow = max(rows, key=lambda x:x[1]['wall_us'])
         print(phase, 'wall_us', [round(s['wall_us']) for _,s in rows], 'slowest', rank, slow)
@@ -635,13 +636,13 @@ PY
 
 ### 已有八路结果的 CPU 汇总
 
-仅需要保存过 `prepare.json` 和 `prepare-cpu.jsonl` 的组目录。04P、04Q、04R、04S 可共用。缺少后一个文件时只汇总正式性能。
+仅需要保存过 `prepare.json` 和 `prepare-cpu.jsonl` 的组目录。04P 至 04T 可共用。缺少后一个文件时只汇总正式性能。
 
 ```bash
 python3 -B deploy/ascend/prepare_summary.py "$D"
 ```
 
-联合回放的主机提交计入 inputs，不能只比较 metadata。汇总按同一步、同一个 rank 相加 inputs、tables、metadata，再取八个 rank 中最大的耗时。输出其均值、P95、与同一步中位数的差距及最慢 rank 分布。它衡量主机调用耗时，各 rank 进入该步的时间可能不同。它不能直接度量集合通信的到达时间差，不能与设备等待相加。
+联合回放的主机提交计入 inputs，不能只比较 metadata。汇总按同一步、同一个 rank 相加 inputs、tables、metadata，再取八个 rank 中最大的耗时。输出其均值、P95、与同一步中位数的差距及最慢 rank 分布。它衡量主机调用耗时，各 rank 进入该步的时间可能不同。它不能直接度量集合通信的到达时间差，不能与设备等待相加。新版还单列 lookup，表示 forward 前实际触发的 Engram 查询和集合通信的主机提交耗时。较早的 engram 字段只覆盖历史 token 与请求参数的准备。
 
 ### 联合回放的单 DIE 验证
 
@@ -684,3 +685,33 @@ python3 -B deploy/ascend/prepare_summary.py "$D"
 16 对均值下降，输出摘要与接受计数一致，短长接受长度为 5.677 和 5.756。overlap-ep 的 off 明显偏慢，不能把这一组差值用于预测正常机器。tail-ep 的短输入 P95 略升。短输入独立 CPU 诊断中，三段主机调用分别从 5.262 降至 0.391 ms、从 4.221 降至 0.253 ms。
 
 另用 tail-ep、L128 采单 DIE 成对轨迹。两侧各 17 个完整设备窗口，每步记录从 1074 条降至 1042 条。其中 slot_pair 从 14 次降至 1 次，plan_lookup 从 6 次降至 1 次，原生块表与槽位计算从各 1 次降至 0 次。候选每步 1 次新核，平均 13.04 微秒。该轨迹用于验证实际执行路径。尚缺八路同口径实测和真实权重精度结论。
+
+
+## 04T 合并两层 Engram 查表
+
+`export PREP_MODE=lookup` 后执行[共用命令](#04p-运行命令)。只需一个已有的 04H 镜像和一次 dummy 引擎启动。对两种长度分别按相同种子做三组对照，奇偶轮顺序相反。普通 `requests.jsonl` 仍是原版，三组对照单独保存在 `prepare.jsonl` 与 `prepare.json`。
+
+| 组别 | 输入准备 | Engram |
+|---|---|---|
+| off | 原版 | 原版 |
+| single | 04S 单核 | 原版 |
+| lookup | 04S 单核 | 36 行一起查两层，一次 TP8 AllGather，再按头重排到两个常驻缓冲 |
+
+每个完整请求首次 T6 仍用原版建立模板。后续每步的每个 rank 处理 2 层 × 6 个 token × 3 个本地头，每行 256 个 BF16 值。一次收集发出 18 KiB，原先两次各 9 KiB。总数据量不变。原有隐藏状态的 88 次规约也不变。仅支持同步的 TP8、DP1、无槽缓存的主机表。保留登记过的主机内存和原始表指针，沿用模型流，避免引入额外的跨流等待。T5、预填充和其他批量走原逻辑。
+
+- 先看两个长度的 `checked_steps`、`long_checked_steps`、贪心配对、每个种子的输出和计数。每次审计在所有 rank 比对本地头的索引、掩码及收集后两层全部 BF16 位。每个请求有 N 个完整 T6 时，lookup 组应有 N−1 次 `lookups`，其中 `lookup_checks` 只在审计时为 N−1。single 对照两项均为 0。捕获期、表布局或输出不符即停，保留首个错误。
+- 用 `python3 -B deploy/ascend/prepare_summary.py "$D"` 查看均值、P95、接受长度、逐种子差值和主机用时。以 `vs_single.paired_ms_saved` 的正值判断合并查表本身是否缩短整步。顶层 `paired_ms_saved` 同时包含输入准备的影响。若主机缩短但整步持平，继续保留 single。两次独立 CPU 诊断和可选轨迹不参与性能均值。
+- 单设备无需模型也可以检查各 rank 的查表分区和收集后的排列。在同一 v0.35 环境中选用一个空闲的可见设备，运行 `PYTHONPATH="$PWD/runner:${PYTHONPATH:-}" python3 -B probes/engine8/prepare_lookup_test.py`。该检查使用合成表，覆盖不同大小的分块、跨页和历史 token。它不测试主机带宽或多机通信。
+
+### 910C 裁剪引擎对照
+
+下表用 20 Cube 网格、逻辑 EP8、BS=1、DSpark K=5，真实拒绝采样，512 输出，种子 77 至 80。每个物理配置各用一个引擎，按 4 对请求的全部稳态区间计算。三个模式的两个长度贪心、逐种子输出与计数均相同。[可复算的逐请求区间与覆盖计数](../results/prepare-lookup.jsonl)区分单 DIE 和双 DIE。双 DIE 只在两个实际进程间收集，按逻辑八路重复分片。此处没有物理八路及真实权重的结论。
+
+| 物理 DIE | 输入 | off 均值 / P95，ms | single 均值 / P95，ms | lookup 均值 / P95，ms | lookup 按 4.661 折算，tok/s |
+|---|---:|---:|---:|---:|---:|
+| 1 | 128 | 9.862 / 11.103 | 9.749 / 10.923 | 9.772 / 10.930 | 477.0 |
+| 1 | 2048 | 10.935 / 12.078 | 10.819 / 11.941 | 10.841 / 11.983 | 429.9 |
+| 2 | 128 | 11.259 / 12.726 | 11.101 / 12.309 | 11.102 / 12.330 | 419.8 |
+| 2 | 2048 | 12.369 / 13.412 | 12.247 / 13.278 | 12.261 / 13.306 | 380.1 |
+
+独立的短输入诊断中，逐步取最慢 rank 的 lookup 主机耗时后求平均，单 DIE 从 719 降到 168 μs，双 DIE 从 1190 降到 405 μs。整步相对 single 持平或稍慢。该候选只用于排查八路主机提交和到达偏差，默认仍关闭。

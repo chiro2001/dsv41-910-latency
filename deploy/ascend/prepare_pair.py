@@ -24,15 +24,20 @@ def check_coverage(req, mode):
         require(stats is not None and stats['eligible'] == stats['joined'] == n and n > 0
                 and stats['fallback'] == 0 and stats['slots'] == 13*n,
                 f'Incomplete prepare coverage on rank {item["rank"]}: expected {n}, got {stats}')
-        if mode in ('graph', 'check-graph','fused','check-fused','joined','check-joined','single','check-single'):
+        plan = mode.removeprefix('check-')
+        if plan in ('graph', 'fused', 'joined', 'single', 'lookup'):
             require(stats['plans'] == n*5, 'Incomplete T6 plan coverage')
-        if mode in ('front', 'check-front','graph','check-graph','fused','check-fused','joined','check-joined','single','check-single'):
+        if plan in ('front', 'graph', 'fused', 'joined', 'single', 'lookup'):
             require(stats['front'] == stats['history'] == n-1 > 0 and stats['warmed'] == 1
                     and stats['audited'] == (n-1 if mode.startswith('check') else 0),
                     f'Incomplete T6 inputs, rank {item["rank"]} got {stats}')
-        if mode in ('joined', 'check-joined', 'single', 'check-single'):
+        if plan in ('joined', 'single', 'lookup'):
             checking = mode.startswith('check')
-            if mode.endswith('single'):
+            lookups = n-1 if plan=='lookup' else 0
+            require(stats.get('lookups', 0)==lookups
+                    and stats.get('lookup_checks', 0)==(lookups if checking else 0),
+                    'Missing or unexpected T6 Engram lookup')
+            if plan in ('single', 'lookup'):
                 require(stats['single'] == n-1 and stats['captures']==0, 'Incomplete T6 single launch')
             require(stats['replays'] == n-1 and stats['table_checks'] == (n-1 if checking else 0)
                     and (checking or stats['captures'] == 0), 'Incomplete T6 input graph')
@@ -66,6 +71,7 @@ def run(llm, sampling, tokenizer, args, folder, generate, prompt, canary):
         file.write(json.dumps(row, allow_nan=False)+'\n')
         file.flush()
 
+    modes = ('off', 'single', 'lookup') if args.prepare_t6=='lookup' else ('off', args.prepare_t6)
     out = dict(profile=args.profile, weights=args.weights, candidate=args.prepare_t6,
                observed_only=True, lengths={})
     try:
@@ -85,7 +91,6 @@ def run(llm, sampling, tokenizer, args, folder, generate, prompt, canary):
                 out['long_checked_steps'] = [x['checked'] for x in long_audit['coverage']]
                 print('PREPARE_CHECK_LONG', out['long_checked_steps'], out['long_greedy_match'], flush=True)
             for n in map(int, args.lengths.split(',')):
-                modes = ('off', args.prepare_t6)
                 rows = {m: [] for m in modes}
                 for i in range(args.repeat):
                     for m in modes[::1 if i%2==0 else -1]:
@@ -99,14 +104,16 @@ def run(llm, sampling, tokenizer, args, folder, generate, prompt, canary):
                     result[m] = dict(**describe([v for x in xs for v in x['step_ms']]),
                         decode_tps=mean(x['decode_tps'] for x in xs),
                         accept=1+sum(x['counters'][ACCEPTED] for x in xs)/sum(x['counters'][DRAFTS] for x in xs))
-                pairs = list(zip(rows['off'],rows[args.prepare_t6]))
-                result['same_output'] = [x['sha256']==y['sha256'] for x,y in pairs]
-                result['same_counters'] = [x['counters']==y['counters'] for x,y in pairs]
-                result['paired_ms_saved'] = [mean(x['step_ms'])-mean(y['step_ms']) for x,y in pairs]
+                for control in modes[:-1]:
+                    pairs = list(zip(rows[control],rows[args.prepare_t6]))
+                    diff = result if control=='off' else result.setdefault('vs_single', {})
+                    diff['same_output'] = [x['sha256']==y['sha256'] for x,y in pairs]
+                    diff['same_counters'] = [x['counters']==y['counters'] for x,y in pairs]
+                    diff['paired_ms_saved'] = [mean(x['step_ms'])-mean(y['step_ms']) for x,y in pairs]
                 print('PREPARE_RESULT', n, json.dumps(result, allow_nan=False), flush=True)
         if getattr(args, 'prepare_cpu', False):
             with (folder/'prepare-cpu.jsonl').open('x') as file:
-                for mode in ('off', args.prepare_t6):
+                for mode in modes:
                     switch(mode)
                     try:
                         switch('cpu-on')
@@ -131,10 +138,11 @@ def host_details(rec):
     for d in ranks(rec['details']):
         steps = [r for r in d['rows'] if (r['t'],r['k'],r['new']) == (6,5,0)]
         samples = [r.get('prepare_cpu',{}) for r in steps[3:-3]]
-        require(samples and all(set(x)==set(phases) for x in samples),
+        expected = phases+('lookup',) if samples and 'lookup' in samples[0] else phases
+        require(samples and all(set(x)==set(expected) for x in samples),
                 f'Incomplete T6 host stages on rank {d["rank"]}')
         stats = {}
-        for name in phases:
+        for name in expected:
             wall, cpu, minor, major, voluntary, involuntary = zip(*(x[name] for x in samples))
             stats[name] = dict(wall_us=mean(wall)/1e3, cpu_us=mean(cpu)/1e3,
                                minor=sum(minor), major=sum(major),

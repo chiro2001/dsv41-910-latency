@@ -154,6 +154,8 @@ class Front:
             self.module._gather_lookback_kernel = self.gather
         if self.batch.stats['history'] != before+1:
             raise RuntimeError('Missing T6 Engram history')
+        if hasattr(self.batch,'lookup') and self.batch.lookup.enabled:
+            self.batch.lookup.mark(input_batch)
         return result
 
     def __getitem__(self, grid):

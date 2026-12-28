@@ -18,10 +18,13 @@ def cpu_summary(rows):
     n = len(steps[0])
     if not n or any(len(s) != n for s in steps):
         raise ValueError('Unaligned T6 diagnostic requests')
-    front, spread, winners = [], [], Counter()
+    phases = PHASES+('lookup',) if 'lookup' in steps[0][0] else PHASES
+    front, spread, lookup, winners = [], [], [], Counter()
     for step in zip(*steps):
-        if any(set(s) != set(PHASES) for s in step):
+        if any(set(s) != set(phases) for s in step):
             raise ValueError('Missing T6 phase')
+        if 'lookup' in phases:
+            lookup.append(max(s['lookup'][0]/1000 for s in step))
         costs = [sum(s[p][0] for p in PHASES[:3])/1000 for s in step]
         winner = max(range(8), key=costs.__getitem__)
         winners[winner] += 1
@@ -29,10 +32,13 @@ def cpu_summary(rows):
         spread.append(costs[winner]-median(costs))
     def p95(v):
         return sorted(v)[math.ceil(.95*len(v))-1]
-    return dict(steps=n, pre_engram_max_mean_us=round(mean(front),1),
+    out = dict(steps=n, pre_engram_max_mean_us=round(mean(front),1),
                 pre_engram_max_p95_us=round(p95(front),1),
                 max_minus_median_p95_us=round(p95(spread),1),
                 slowest_rank_counts=dict(sorted(winners.items())))
+    if lookup:
+        out.update(lookup_max_mean_us=round(mean(lookup),1), lookup_max_p95_us=round(p95(lookup),1))
+    return out
 
 
 def trace_details(folder, prompt, mode):
@@ -41,7 +47,7 @@ def trace_details(folder, prompt, mode):
     if data['prepare_mode'] != mode or str(data['length']) != str(prompt):
         raise ValueError('T6 trace mode or length does not match the crossover')
     tasks = ('slot_pair', 'plan_lookup', 'gather_block_tables', 'compute_slot_mappings',
-             'input6', 'prepare_slots', 'metadata', 'one')
+             'input6', 'prepare_slots', 'metadata', 'one', 'look', 'publish_pair', 'hcom_allGather')
     ops = {x['op']: x for x in data['by_name'] if x['op'] in tasks}
     out = dict(mode=mode, profiled_cycles=data['cycles'],
                rank0_records_per_cycle=data['records_per_cycle'],
@@ -69,13 +75,18 @@ def summarize(folder):
     mode = result['candidate']
     print(result['profile'], result['weights'], mode,
           'greedy', result['greedy_match'], result.get('long_greedy_match'))
+    print('checked', result.get('checked_steps'), result.get('long_checked_steps'))
     for prompt, data in result['lengths'].items():
-        for m in ('off', mode):
+        for m in (('off', 'single', mode) if mode=='lookup' else ('off', mode)):
             d = data[m]
             print(prompt, m, 'ms', round(d['mean'],3), 'P95', round(d['p95'],3),
                   'norm', round(d['norm4661'],1), 'accept', round(d['accept'],3))
         print('paired savings ms', [round(x,3) for x in data['paired_ms_saved']],
               'outputs', data['same_output'], 'counters', data['same_counters'])
+        if mode=='lookup':
+            pair = data['vs_single']
+            print('lookup vs single ms', [round(x,3) for x in pair['paired_ms_saved']],
+                  'outputs', pair['same_output'], 'counters', pair['same_counters'])
         if (folder/'prepare-trace').is_dir():
             for root, m in [(folder,'off'), (folder/'prepare-trace',mode)]:
                 if (root/'operators'/prompt/'summary.json').is_file():
