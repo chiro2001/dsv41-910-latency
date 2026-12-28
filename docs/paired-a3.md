@@ -99,9 +99,9 @@ screen=("${pair[@]}" screen --layout "$LAYOUT" "${parallel[@]}")
 
 ```bash
 : "${BEST8:?首选八设备}" "${GRID:?网格}"
-engine=("${common[@]}" --model "$MODEL_DIR" --image "$IMAGE_A3" --lengths 128,2048
+engine=("${common[@]}" --image "$IMAGE_A3" --lengths 128,2048
         --memory 0.90 --context 8192 --draft graph --temperature 1.0 --seed 77)
-short=("${engine[@]}" --weights dummy --tokens 256 --repeat 2 --kernel-cores "$GRID")
+short=("${engine[@]}" --model "$MODEL_DIR" --weights dummy --tokens 256 --repeat 2 --kernel-cores "$GRID")
 ./bench8.sh run "${short[@]}" --profiles "$EP_WIN" --devices "$BEST8" --output "$A3_OUT/solo-first"
 if [[ -n "${OTHER8:-}" ]]; then
   ./bench8.sh run "${short[@]}" --profiles "$EP_WIN" --devices "$OTHER8" --output "$A3_OUT/solo-other"
@@ -140,20 +140,30 @@ esac
 grid_arg=(--kernel-cores "$GRID")
 if [[ "$WINNER" == fast-qb-wo-add ]]; then grid_arg=(); fi
 final=("${engine[@]}" --devices "$BEST8" --profiles "$WINNER,$native" "${grid_arg[@]}"
-       --tokens 512 --repeat 3 --diagnose --hccl-mode inherit --sum-method native)
-./bench8.sh run "${final[@]}" --weights dummy --output "$A3_OUT/final-dummy"
+       --tokens 512 --repeat 3 --diagnose)
+./bench8.sh run "${final[@]}" --model "$MODEL_DIR" --weights dummy --output "$A3_OUT/final-dummy"
 ```
 
 有异常时优先复算已有数据。只为定位未解释的差距，给单个 dummy 候选另开目录加 `--rank-trace`，在正式请求后单独采八路数据。比较 T6、T5、图间和图外、worker 入口偏斜、88 处通信及慢 rank。归约计时可能包含等待，阶段与算子不可直接相加。
 
 ## 05F 真权重验收
 
-确认独占 dummy 已通过运行和覆盖检查，完整 1214 W4A8、主存和磁盘就绪后执行。确认 `MODEL_DIR` 指向完整模型，若此前为元数据目录须更新上述 `engine` 和 `final` 数组中的模型路径。两组真权重按序加载，禁止并发。优先同一镜像一次跑完候选和原生。若另一个通信配置在独占对照里确实更快，只为该配置另开目录验证，有配对时注明通信条件。缺分片时停在 dummy 并记录缺项。
+确认独占 dummy 已通过运行和覆盖检查，完整 1214 W4A8、主存和磁盘就绪后执行。确认 `MODEL_DIR` 指向完整模型，若此前为元数据目录，单独设置 `REAL_MODEL_DIR`。两组真权重按序加载，禁止并发。优先同一镜像一次跑完候选和原生。若另一个通信配置在独占对照里确实更快，只为该配置另开目录验证，有配对时注明通信条件。缺分片时停在 dummy 并记录缺项。
 
 ```bash
 evaluation=()
 if [[ -n "${EVAL_IDS:-}" ]]; then evaluation=(--eval-prompts "$EVAL_IDS"); fi
-./bench8.sh run "${final[@]}" --weights real "${evaluation[@]}" --output "$A3_OUT/final-real"
+real=("${final[@]}" --model "${REAL_MODEL_DIR:-$MODEL_DIR}" --weights real "${evaluation[@]}")
+./bench8.sh run "${real[@]}" --output "$A3_OUT/final-real"
+```
+
+仅在 05D 的 AIV 加 gather 组合有独占整步收益、通信和数值检查通过且拓扑支持时，对胜出的 EP 配置补做以下两项。先验证 dummy 的候选与原生，再用同一对做真实验收。一次 run 内两个 profile 的归约设置相同。不同通信设置间的差异单列，保留默认通信的 native 结果。未达到条件时跳过这两项。
+
+```bash
+[[ "$WINNER" == "$EP_WIN" ]]
+alt=(--hccl-mode aiv --sum-method gather)
+./bench8.sh run "${final[@]}" "${alt[@]}" --model "$MODEL_DIR" --weights dummy --output "$A3_OUT/final-dummy-gather"
+./bench8.sh run "${real[@]}" "${alt[@]}" --output "$A3_OUT/final-real-gather"
 ```
 
 评测输入按 [04D](quick-ep8.md) 的本地固定 GSM8K-200，所有计时结束后复用引擎。没有输入则精度待测。明确区分 canary、贪心重放、GSM8K 逐题翻转、解析失败和随机接受长度。只要有拒绝项，保留结果并标为观测。命令因数值拒绝返回非零时单独执行下列审计，缺组加 `--profiles` 指定已完成组。每阶段都可将 `RUN` 设为一个具体的引擎输出目录，分别保留简报。

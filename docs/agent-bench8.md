@@ -2,7 +2,7 @@
 
 有 16 个可用逻辑设备的 A3 先按[双组八设备任务 05](paired-a3.md)执行。A2 沿用[当前任务 04](agent-next.md)。每个实例仍为八个 rank。
 
-**当前入口**　请先读[任务 04](quick-ep8.md)。`quick-check` 与 `micro` 不加载模型。八卡性能筛选显式使用 `--weights dummy`。本文其余命令默认使用真实权重，按任务选择组别。
+**当前入口**　请先读[分平台任务队列](agent-next.md)。`quick-check` 与 `micro` 不加载模型。八卡性能筛选显式使用 `--weights dummy`。本文其余命令默认使用真实权重，按任务选择组别。
 
 本指南给持有模型和设备权限的内网 Agent。目标是在**单机八个逻辑设备**上测 DeepSeek V4.1 Flash 的真实解码速度，分别报告平均 step、P95、实际输出 TPS、接受长度和固定 4.661 的折算 TPS。入口为仓库根目录下的 [bench8.sh](../bench8.sh)。
 
