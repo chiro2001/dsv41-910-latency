@@ -552,19 +552,21 @@ cat "$OUT/fast-qb-wo-overlap-ep/prepare.json"
 
 ### 04P 运行命令
 
-使用原 04H 的四个环境变量和一个新轮号。本段供五个模式共用。04P 设 `export PREP_MODE=graph`，04Q 设 `export PREP_MODE=fused`，04R 设 `export PREP_MODE=joined`，04S 设 `export PREP_MODE=single`，04T 设 `export PREP_MODE=lookup`。一次只启动所选模式，原版对照包含在同一进程内。
+使用原 04H 的四个环境变量和一个新轮号。本段供六个模式共用。04P 设 `export PREP_MODE=graph`，04Q 设 `export PREP_MODE=fused`，04R 设 `export PREP_MODE=joined`，04S 设 `export PREP_MODE=single`，04T 设 `export PREP_MODE=lookup`，04U 设 `export PREP_MODE=compare`。一次只启动所选实验，原版对照包含在同一进程内。
 
 ```bash
 set -euo pipefail
 : "${IMG_H:?04H 已建镜像}" "${DEVICES:?原八个设备}" "${NODES:?原放置参数}"
 : "${MODEL_DIR:?1214 目录}" "${ROUND:?新轮号}"
 [[ "$ROUND" =~ ^[1-9][0-9]{0,4}$ ]]
-case "${PREP_MODE:?指定 graph、fused、joined、single 或 lookup}" in
+REPEATS=2
+case "${PREP_MODE:?指定 graph、fused、joined、single、lookup 或 compare}" in
   graph) OUT="runs/ep8-04p-r$ROUND" ;;
   fused) OUT="runs/ep8-04q-r$ROUND" ;;
   joined) OUT="runs/ep8-04r-r$ROUND" ;;
   single) OUT="runs/ep8-04s-r$ROUND" ;;
   lookup) OUT="runs/ep8-04t-r$ROUND" ;;
+  compare) OUT="runs/ep8-04u-r$ROUND"; REPEATS=4 ;;
   *) exit 2 ;;
 esac
 [[ ! -e "$OUT" ]]
@@ -574,7 +576,7 @@ docker image inspect --format '{{.Id}}' "$IMG_H"
   --profiles fast-qb-wo-overlap-ep --kernel-cores 20 --engram-nodes "$NODES" \
   --hccl-mode inherit --sum-method native --draft graph --seed 77 \
   --temperature 1 --memory 0.90 --context 8192 --lengths 128,2048 \
-  --tokens 256 --repeat 2 --prepare-t6 "$PREP_MODE" --prepare-cpu --output "$OUT"
+  --tokens 256 --repeat "$REPEATS" --prepare-t6 "$PREP_MODE" --prepare-cpu --output "$OUT"
 D="$OUT/fast-qb-wo-overlap-ep"
 python3 -B deploy/ascend/prepare_summary.py "$D"
 python3 - "$D/prepare-cpu.jsonl" <<'PY'
@@ -590,6 +592,14 @@ PY
 ```
 
 读 `prepare.json` 和 `prepare.jsonl` 的 off 与所选模式配对，检查两个长度的 checked_steps、long_checked_steps、greedy_match、long_greedy_match 以及每个种子的 same_output 和 same_counters。逐步校验失败、未完整覆盖或计时中重建图会终止。贪心摘要和随机输出差异会保留，不能当作精度通过。主机调用可与前一张图的计算重叠，不能把主机缩短的时间直接算成整步收益。最终以无插桩的配对均值与 P95 为准。
+
+## 04U 在同一个引擎比较两种输入准备方法
+
+前几次启动之间，原版的提交耗时和最慢 rank 都可能变化。用 `--prepare-t6 compare` 固定同一组进程、权重、主干图和草稿图。先分别用原版核验 04S（single）和 04Q（fused）的短、长请求，再对每个长度按种子 77、78、79、80 轮流执行。奇数种子的顺序为 off → fused → single，偶数种子反向。两种候选使用相同的元数据缓冲区。fused 将输入、页表和元数据分开提交，single 合在一次发射。两者均保留原有 Engram 查表和跨卡通信。整个验证只启动一次，不改引擎默认路径。
+
+- 用上方命令末尾的 `prepare_summary.py` 打印结果。先核验 `prepare.json` 顶层的 single 和 `fused_audit` 的 fused。两者分别要有短长两组八个 rank 的有效校验计数和贪心比对结果。
+- `lengths` 下每个长度有三组统计。顶层差值为 off 减 single，`fused_vs_off` 为 off 减 fused，**重点看 `vs_fused.paired_ms_saved`**，每个元素是同种子 fused 减 single 的平均毫秒数。正值表示 single 更快。分别报告两长度、四个差值、P95 和两种顺序的方向。若候选只在一种顺序获益，保留观察结果。
+- 查看三种配对的 `same_output`、`same_counters`，及各组接受长度。任一项不一致需保留记录，不能据此宣称等价加速。原版明显变慢时仍保留每一对样本，勿用跨进程绝对值排序。主机计时只在正式请求结束后运行，不能直接折算为整步节省。
 
 ## 04Q 直接合并元数据
 
@@ -636,7 +646,7 @@ PY
 
 ### 已有八路结果的 CPU 汇总
 
-仅需要保存过 `prepare.json` 和 `prepare-cpu.jsonl` 的组目录。04P 至 04T 可共用。缺少后一个文件时只汇总正式性能。
+仅需要保存过 `prepare.json` 和 `prepare-cpu.jsonl` 的组目录。04P 至 04U 可共用。缺少后一个文件时只汇总正式性能。
 
 ```bash
 python3 -B deploy/ascend/prepare_summary.py "$D"

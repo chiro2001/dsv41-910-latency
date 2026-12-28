@@ -31,6 +31,9 @@ def check_coverage(req, mode):
             require(stats['front'] == stats['history'] == n-1 > 0 and stats['warmed'] == 1
                     and stats['audited'] == (n-1 if mode.startswith('check') else 0),
                     f'Incomplete T6 inputs, rank {item["rank"]} got {stats}')
+        if plan == 'fused':
+            require(not any(stats.get(k, 0) for k in ('single','replays','lookups','table_checks')),
+                    'Separate fused arm ran the single-call path')
         if plan in ('joined', 'single', 'lookup'):
             checking = mode.startswith('check')
             lookups = n-1 if plan=='lookup' else 0
@@ -51,7 +54,10 @@ def check_coverage(req, mode):
 
 
 def run(llm, sampling, tokenizer, args, folder, generate, prompt, canary):
+    compare = args.prepare_t6 == 'compare'
     def switch(mode):
+        if compare and mode not in ('off', 'cpu-on', 'cpu-off'):
+            mode = 'pair-' + mode
         result = llm.collective_rpc('lx_prepare_t6', args=(mode,))
         require(len(result)==8 and all(x==mode for x in result), 'Incomplete mode switch')
 
@@ -71,25 +77,37 @@ def run(llm, sampling, tokenizer, args, folder, generate, prompt, canary):
         file.write(json.dumps(row, allow_nan=False)+'\n')
         file.flush()
 
-    modes = ('off', 'single', 'lookup') if args.prepare_t6=='lookup' else ('off', args.prepare_t6)
+    if compare:
+        modes = ('off', 'fused', 'single')
+    elif args.prepare_t6 == 'lookup':
+        modes = ('off', 'single', 'lookup')
+    else:
+        modes = ('off', args.prepare_t6)
     out = dict(profile=args.profile, weights=args.weights, candidate=args.prepare_t6,
                observed_only=True, lengths={})
     try:
         with (folder/'prepare.jsonl').open('x') as f:
-            audit = request('check' if args.prepare_t6 == 'slots' else 'check-'+args.prepare_t6, 128, 64, 0., args.seed)
-            out['greedy_match'] = audit['sha256']==canary['output_sha256']
-            out['checked_steps'] = [x['checked'] for x in audit['coverage']]
-            append(f, audit)
-            print('PREPARE_CHECK', out['checked_steps'], out['greedy_match'], flush=True)
+            def audit_arm(arm, length, reference, fields):
+                prefix = 'long_' if length == 2048 else ''
+                mode = 'check' if arm == 'slots' else 'check-' + arm
+                audit = request(mode, length, 64, 0., args.seed)
+                same = audit['sha256'] == reference['output_sha256']
+                checked = [x['checked'] for x in audit['coverage']]
+                fields[prefix + 'greedy_match'] = same
+                fields[prefix + 'checked_steps'] = checked
+                append(f, audit)
+                print('PREPARE_CHECK_LONG' if prefix else 'PREPARE_CHECK',
+                      checked, same, arm, flush=True)
+
+            arms = (modes[-1], 'fused') if compare else (modes[-1],)
+            for arm in arms:
+                audit_arm(arm, 128, canary, out if arm == modes[-1] else out.setdefault('fused_audit', {}))
             if args.prepare_t6 != 'slots' and '2048' in args.lengths.split(','):
                 switch('off')
                 long_ref = generate(llm, sampling, prompt(tokenizer, 2048), 64, 0., args.seed)
                 check_coverage(long_ref, 'off')
-                long_audit = request('check-'+args.prepare_t6, 2048, 64, 0., args.seed)
-                append(f, long_audit)
-                out['long_greedy_match'] = long_audit['sha256'] == long_ref['output_sha256']
-                out['long_checked_steps'] = [x['checked'] for x in long_audit['coverage']]
-                print('PREPARE_CHECK_LONG', out['long_checked_steps'], out['long_greedy_match'], flush=True)
+                for arm in arms:
+                    audit_arm(arm, 2048, long_ref, out if arm == modes[-1] else out['fused_audit'])
             for n in map(int, args.lengths.split(',')):
                 rows = {m: [] for m in modes}
                 for i in range(args.repeat):
@@ -104,9 +122,14 @@ def run(llm, sampling, tokenizer, args, folder, generate, prompt, canary):
                     result[m] = dict(**describe([v for x in xs for v in x['step_ms']]),
                         decode_tps=mean(x['decode_tps'] for x in xs),
                         accept=1+sum(x['counters'][ACCEPTED] for x in xs)/sum(x['counters'][DRAFTS] for x in xs))
-                for control in modes[:-1]:
-                    pairs = list(zip(rows[control],rows[args.prepare_t6]))
-                    diff = result if control=='off' else result.setdefault('vs_single', {})
+                comparisons = [(m, modes[-1], None if m == 'off' else 'vs_' + m)
+                               for m in modes[:-1]]
+                if compare:
+                    comparisons.append(('off', 'fused', 'fused_vs_off'))
+                for control, trial, name in comparisons:
+                    pairs = list(zip(rows[control], rows[trial]))
+                    require(all(x['seed'] == y['seed'] for x,y in pairs), 'Unpaired T6 seeds')
+                    diff = result if name is None else result.setdefault(name, {})
                     diff['same_output'] = [x['sha256']==y['sha256'] for x,y in pairs]
                     diff['same_counters'] = [x['counters']==y['counters'] for x,y in pairs]
                     diff['paired_ms_saved'] = [mean(x['step_ms'])-mean(y['step_ms']) for x,y in pairs]
@@ -159,8 +182,11 @@ def candidate_profile(collect, llm, generate, prompt, sampling, tokenizer, args,
                 'Incomplete profile mode switch')
 
     try:
-        switch(args.prepare_t6)
-        collect(llm, generate, prompt, sampling, tokenizer, args, folder/'prepare-trace',
-                prepare_mode=args.prepare_t6)
+        compare = args.prepare_t6 == 'compare'
+        for mode in (('fused', 'single') if compare else (args.prepare_t6,)):
+            switch('pair-' + mode if compare else mode)
+            dest = folder/'prepare-trace'
+            collect(llm, generate, prompt, sampling, tokenizer, args,
+                    dest/mode if compare else dest, prepare_mode=mode)
     finally:
         switch('off')

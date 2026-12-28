@@ -356,7 +356,7 @@ def main():
     p.add_argument('--prepare-cpu',action='store_true',help='post-run thread CPU, page faults and scheduling during T6')
     p.add_argument('--prepare-trace', action='store_true',
                    help='profile the audited candidate as well as the off control, after timing')
-    p.add_argument('--prepare-t6', choices=('slots','front','graph','fused','joined','single','lookup'))
+    p.add_argument('--prepare-t6', choices=('slots','front','graph','fused','joined','single','lookup','compare'))
     p.add_argument('--paired-dummy',action='store_true',help=argparse.SUPPRESS)
     p.add_argument('--weights',choices=('real','dummy'),default='real')
     p.add_argument('--eval-prompts',action='store_true')

@@ -100,6 +100,102 @@ class TestPrepare(unittest.TestCase):
             rows = [json.loads(s) for s in (root/'prepare.jsonl').read_text().splitlines()]
             self.assertEqual([x['seed'] for x in rows],[77]+[77,77,78,78]*2)
 
+    def test_same_session_fused_single(self):
+        import prepare_summary
+        args = SimpleNamespace(prepare_t6='compare', profile='fast-qb-wo-overlap-ep', weights='dummy',
+                               draft='graph', seed=77, tokens=256, repeat=2, lengths='128,2048', temperature=1.)
+
+        def generate(engine, *unused):
+            mode = engine.mode.removeprefix('pair-')
+            rec = sample(mode)
+            checked = int(mode.startswith('check-'))
+            for rank in rec['details']:
+                rank['rows'].append(dict(t=6, k=5, new=0))
+                if mode != 'off':
+                    rank['prepare_t6'].update(eligible=2, joined=2, slots=26, warmed=1, checked=2*checked,
+                                             audited=checked, front=1, history=1, plans=10)
+                    if mode.endswith('single'):
+                        rank['prepare_t6'].update(replays=1, single=1, captures=0, table_checks=checked)
+            if mode == 'fused':
+                rec['output_sha256'] = 'different'
+            return rec
+
+        def measure(*unused):
+            return [[{'off': 70, 'pair-fused': 16, 'pair-single': 17}[llm.mode]]]*8
+
+        llm = Engine()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pair, 'measure', side_effect=measure):
+            folder = Path(tmp)
+            pair.run(llm, None, None, args, folder, generate, lambda _, n:n, sample('off'))
+            result = json.loads((folder/'prepare.json').read_text())
+            self.assertEqual(llm.calls[:5], ['pair-check-single', 'pair-check-fused', 'off',
+                                             'pair-check-single', 'pair-check-fused'])
+            order = ['off', 'pair-fused', 'pair-single']
+            self.assertEqual(llm.calls[5:], (order + order[::-1])*2 + ['off'])
+            for audit in [result, result['fused_audit']]:
+                self.assertEqual(audit['checked_steps'], [2]*8)
+                self.assertEqual(audit['long_checked_steps'], [2]*8)
+            for data in result['lengths'].values():
+                self.assertEqual(data['paired_ms_saved'], [53,53])
+                self.assertEqual(data['fused_vs_off']['paired_ms_saved'], [54,54])
+                self.assertEqual(data['vs_fused']['paired_ms_saved'], [-1,-1])
+                self.assertEqual(data['vs_fused']['same_output'], [False,False])
+                self.assertEqual(data['same_output'], [True,True])
+            prepare_summary.summarize(folder)
+            seen = []
+            def collect(*items, prepare_mode):
+                seen.append((llm.mode, items[-1], prepare_mode))
+            pair.candidate_profile(collect, llm, None, None, None, None, args, folder)
+            self.assertEqual(seen, [('pair-' + m, folder/'prepare-trace'/m, m) for m in ('fused', 'single')])
+            self.assertEqual(llm.mode, 'off')
+            bad = generate(SimpleNamespace(mode='pair-fused'))
+            bad['details'][1]['prepare_t6']['single'] = 1
+            with self.assertRaisesRegex(ValueError, 'Separate fused'):
+                pair.check_coverage(bad, 'fused')
+
+    def test_pair_worker_restores_tables(self):
+        import importlib.util
+        import sys
+        class Hook:
+            def __init__(self, runner, batch):
+                self.enabled = False
+            def reset(self, enabled):
+                self.enabled = enabled
+        class Batch:
+            def __init__(self, runner, check, fused):
+                self.native = runner.model_state.prepare_attn
+            def prepare(self):
+                pass
+            def report(self):
+                pass
+        path = host.ROOT/'runner/prepare910.py'
+        spec = importlib.util.spec_from_file_location('prepare_test_worker', path)
+        mod = importlib.util.module_from_spec(spec)
+        triton = SimpleNamespace(jit=lambda f:f, language=SimpleNamespace(constexpr=int))
+        mocks = {'torch': SimpleNamespace(), 'triton':triton, 'triton.language':triton.language,
+                 'prepare_input910':SimpleNamespace(Front=Hook),
+                 'prepare_graph910':SimpleNamespace(Graph=Batch),
+                 'prepare_single910':SimpleNamespace(Single=Hook)}
+        old = object()
+        state = SimpleNamespace(prepare_attn=old)
+        worker = SimpleNamespace(model_runner=SimpleNamespace(model_state=state))
+        with patch.dict(sys.modules, mocks):
+            spec.loader.exec_module(mod)
+            with self.assertRaises(RuntimeError):
+                mod.switch(worker, 'pair-check-fused')
+            mod.switch(worker, 'pair-check-single')
+            batch = worker.model_runner._lx_t6_batch
+            with self.assertRaises(RuntimeError):
+                mod.switch(worker, 'pair-single')
+            for mode in ['pair-check-fused','pair-fused','pair-single','off','pair-fused','off']:
+                self.assertEqual(mod.switch(worker, mode), mode)
+                self.assertEqual(batch.packet.enabled, mode.endswith('single'))
+                self.assertEqual(batch.packet_active, mode.endswith('single'))
+                self.assertEqual(batch.front.enabled, mode != 'off')
+                self.assertEqual(state.prepare_attn is old, mode == 'off')
+            with self.assertRaises(RuntimeError):
+                mod.switch(worker, 'single')
+
     def test_lookup_isolated_crossover(self):
         args = SimpleNamespace(prepare_t6='lookup', profile='fast-qb-wo-overlap-ep', weights='dummy',
                                draft='graph', seed=77, tokens=256, repeat=2, lengths='128,2048', temperature=1.)

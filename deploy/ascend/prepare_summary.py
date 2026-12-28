@@ -76,8 +76,12 @@ def summarize(folder):
     print(result['profile'], result['weights'], mode,
           'greedy', result['greedy_match'], result.get('long_greedy_match'))
     print('checked', result.get('checked_steps'), result.get('long_checked_steps'))
+    modes = {'lookup': ('off', 'single', 'lookup'),
+             'compare': ('off', 'fused', 'single')}.get(mode, ('off', mode))
+    if mode == 'compare':
+        print('single vs off above, fused vs off audit', result['fused_audit'])
     for prompt, data in result['lengths'].items():
-        for m in (('off', 'single', mode) if mode=='lookup' else ('off', mode)):
+        for m in modes:
             d = data[m]
             print(prompt, m, 'ms', round(d['mean'],3), 'P95', round(d['p95'],3),
                   'norm', round(d['norm4661'],1), 'accept', round(d['accept'],3))
@@ -87,8 +91,15 @@ def summarize(folder):
             pair = data['vs_single']
             print('lookup vs single ms', [round(x,3) for x in pair['paired_ms_saved']],
                   'outputs', pair['same_output'], 'counters', pair['same_counters'])
+        if mode == 'compare':
+            for key, label in [('vs_fused','single vs fused'),('fused_vs_off','fused vs off')]:
+                pair = data[key]
+                print(label, 'ms saved', [round(x,3) for x in pair['paired_ms_saved']],
+                      'outputs', pair['same_output'], 'counters', pair['same_counters'])
         if (folder/'prepare-trace').is_dir():
-            for root, m in [(folder,'off'), (folder/'prepare-trace',mode)]:
+            dest = folder/'prepare-trace'
+            arms = [(dest/m, m) for m in modes[1:]] if mode == 'compare' else [(dest,mode)]
+            for root, m in [(folder,'off'), *arms]:
                 if (root/'operators'/prompt/'summary.json').is_file():
                     print('profile',prompt,trace_details(root,prompt,m))
                 else:

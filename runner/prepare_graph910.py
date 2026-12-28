@@ -108,7 +108,7 @@ class Graph:
                         x.logical_not_()
                     else:
                         x.fill_(-777)
-        if hasattr(self, 'packet') and self.front.active is b:
+        if getattr(self, 'packet_active', False) and self.front.active is b:
             if self.check:
                 self.packet.verify(b, tables, slots, poison)
             else:

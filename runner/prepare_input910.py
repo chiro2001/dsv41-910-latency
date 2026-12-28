@@ -118,7 +118,7 @@ class Front:
                 x.fill_(True if x.dtype == torch.bool else -777)
             m.lookback_token_ids.fill_(-777)
         cu = r.input_buffers.query_start_loc
-        if not check and hasattr(self.batch, 'packet'):
+        if not check and getattr(self.batch, 'packet_active', False):
             self.batch.packet.run(b)
         else:
             _input6[(1,)](s.num_computed_tokens.gpu, s.all_token_ids.gpu, s.last_sampled_tokens,

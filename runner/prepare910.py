@@ -161,6 +161,14 @@ def attach(r, check=False):
 def switch(worker, mode):
     if mode in ("cpu-on", "cpu-off"):
         return host_timing(worker, mode == "cpu-on")
+    # A paired session shares the audited Fused metadata addresses. Only the
+    # front end and live table reads switch between separate and single issue.
+    requested = mode
+    paired = mode.startswith('pair-')
+    if paired:
+        mode = mode.removeprefix('pair-')
+        if mode not in ('check-single', 'check-fused', 'single', 'fused'):
+            raise ValueError('Unexpected paired T6 mode')
     if mode not in ('off', 'slots', 'check', 'front','check-front','graph','check-graph','fused','check-fused','joined','check-joined','single','check-single','lookup','check-lookup'):
         raise ValueError('Unknown T6 preparation mode')
     check = mode.startswith('check')
@@ -176,6 +184,8 @@ def switch(worker, mode):
     if session is None and mode != 'off':
         if not check:
             raise RuntimeError('T6 preparation requires an audit before timing')
+        if paired and mode != 'check-single':
+            raise RuntimeError('Paired T6 preparation starts with the single audit')
         if graph:
             from prepare_graph910 import Graph
             batch = Graph(r, check, fused=fused)
@@ -196,16 +206,26 @@ def switch(worker, mode):
             from prepare_lookup910 import Lookup
             batch.lookup = Lookup(batch.front)
         batch.variant = (front, graph, fused, joined, single)
+        batch.paired = paired
+        batch.audits = set()
         session = r._lx_t6_session = (batch, native, state.prepare_attn)
     if session is not None:
         batch, native, prepare = session
-        if mode != 'off' and batch.variant != (front, graph, fused, joined, single):
+        if mode != 'off' and paired != batch.paired:
+            raise RuntimeError('T6 session type changed')
+        if paired:
+            if check:
+                batch.audits.add(mode.removeprefix('check-'))
+            elif batch.audits != {'single', 'fused'}:
+                raise RuntimeError('Both T6 audits must precede paired timing')
+        elif mode != 'off' and batch.variant != (front, graph, fused, joined, single):
             raise RuntimeError('T6 variant changed within one session')
         state.prepare_attn = native if mode == 'off' else prepare
         if hasattr(batch, 'front'):
             batch.front.reset(front)
         if hasattr(batch, 'packet'):
             batch.packet.reset(joined)
+            batch.packet_active = joined
         if hasattr(batch, 'lookup'):
             batch.lookup.reset(lookup)
         elif lookup:
@@ -213,7 +233,7 @@ def switch(worker, mode):
         batch.check = check
         batch.report()
         r._lx_t6_batch = batch if mode != 'off' else None
-    return mode
+    return requested
 
 
 def host_timing(worker, enabled):

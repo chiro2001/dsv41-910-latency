@@ -484,7 +484,7 @@ def main():
     p.add_argument('--prepare-cpu',action='store_true',help='post-run thread CPU, page faults and scheduling during T6')
     p.add_argument('--prepare-trace', action='store_true',
                    help='profile the audited candidate as well as the off control, after timing')
-    p.add_argument('--prepare-t6',choices=('slots','front','graph','fused','joined','single','lookup'),help='append independent same-engine T6 off/on requests, without rebuilding the image')
+    p.add_argument('--prepare-t6',choices=('slots','front','graph','fused','joined','single','lookup','compare'),help='append independent same-engine T6 off/on requests, without rebuilding the image')
     p.add_argument('--operators',action='store_true',help='after timing, capture and summarize separate rank-zero Level0 NPU traces')
     p.add_argument('--rank-trace',action='store_true',help='extend the separate operator trace to all eight ranks')
     p.add_argument('--record-routes',action='store_true',help='take untimed Top-K load samples after the benchmark')
