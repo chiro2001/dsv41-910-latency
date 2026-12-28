@@ -21,6 +21,8 @@ RUNS = {
     'attention_6v': {'A': 2, 'B': 2},
     'down_control': {'A': 2, 'B': 2},
     'down_resident': {'A': 2, 'B': 2},
+    'w2_control': {'A': 2, 'B': 2},
+    'w2_packed': {'A': 2, 'B': 2},
     'up_control': {'A': 2, 'B': 2},
     'up_grouped': {'A': 2, 'B': 2},
     'split_control': {'A': 2, 'B': 2},

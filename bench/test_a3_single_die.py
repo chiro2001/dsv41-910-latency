@@ -28,6 +28,24 @@ class ArchiveTest(unittest.TestCase):
                              (count, count, control, candidate, tail, norm))
             self.assertEqual(a[5], b[5])
 
+    def test_w2_layout_pairs(self):
+        got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
+        for length, count, control, candidate, tail, norm, wins in [
+                (128, 1012, 6.5572, 6.5084, 7.6679, 716.2, 9),
+                (2048, 992, 6.9211, 6.9015, 8.0171, 675.4, 11)]:
+            a = got['w2_control', 'pool', length]
+            b = got['w2_packed', 'pool', length]
+            self.assertEqual((a[0], b[0], round(a[1], 4), round(b[1], 4), round(b[3], 4), round(b[4], 1)),
+                             (count, count, control, candidate, tail, norm))
+            self.assertEqual(a[5], b[5])
+            paired = {}
+            for row in self.rows:
+                if row['length'] == length and row['series'] in ('w2_control', 'w2_packed'):
+                    key = row['device'], row['run'], row['seed']
+                    paired.setdefault(key, {})[row['series']] = sum(row['step_ns'])
+            self.assertEqual(len(paired), 12)
+            self.assertEqual(sum(t['w2_packed'] < t['w2_control'] for t in paired.values()), wins)
+
     def test_projection_and_split(self):
         got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
         for base, trial, length, avg, tail in [
