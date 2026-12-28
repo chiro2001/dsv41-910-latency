@@ -416,6 +416,31 @@ class HostTests(unittest.TestCase):
             trace910.TimingExtension.lx_fetch(worker)
             self.assertIs(worker.model_runner._lx_diag, False)
 
+    def test_engram_buffer_metadata(self):
+        with patch.object(sys,'path',[str(host.ROOT/'runner'),*sys.path]):
+            import trace910
+        vec=NS(device=NS(type='cpu'),shape=(24,256),dtype='int8',
+               numel=lambda:24*256,element_size=lambda:1,is_pinned=lambda:False)
+        codes=NS(_registered=True,tensor=vec,ptrs=object(),pointer='do-not-export')
+        m=NS(_codes_uva=codes,_scales_uva=None)
+        model=NS(named_parameters=lambda:[],named_modules=lambda:[('engram',m)])
+        out=trace910.inspect_weights(model)
+        self.assertNotIn('do-not-export',json.dumps(out))
+        buf=out['engram_buffers'][0]
+        self.assertIsNone(buf['scales'])
+        self.assertEqual(buf['codes'],dict(backend='SimpleNamespace',registered=True,
+            device_table=True,pinned=False,shape=[24,256],dtype='int8',nbytes=6144))
+        def unsupported():
+            raise RuntimeError('unavailable')
+        vec.is_pinned=unsupported
+        self.assertIsNone(trace910.engram_buffer_info(codes)['pinned'])
+        self.assertIsNone(trace910.engram_buffer_info(NS())['registered'])
+        class View:
+            @property
+            def tensor(self):
+                raise AssertionError('Do not touch lazy views')
+        self.assertIsNone(trace910.engram_buffer_info(View())['device_table'])
+
     def test_rank_memory(self):
         with patch.object(sys,'path',[str(host.ROOT/'runner'),*sys.path]):
             import trace910

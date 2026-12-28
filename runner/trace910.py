@@ -7,6 +7,29 @@ from threading import get_ident
 from time import perf_counter_ns, thread_time_ns
 
 
+def engram_buffer_info(buf):
+    """Observe existing CPU allocations at install. Never touch the rows or export pointers."""
+    if buf is None:
+        return None
+    # Some 0.35 storage backends use lazy views. Avoid materializing them.
+    state = getattr(buf, '__dict__', {})
+    tensor = state.get('tensor')
+    registered = state.get('_registered')
+    info = dict(backend=type(buf).__name__,
+                registered=registered if isinstance(registered, bool) else None,
+                device_table=state['ptrs'] is not None if 'ptrs' in state else None,
+                pinned=None)
+    if tensor is not None and tensor.device.type == 'cpu':
+        info.update(shape=list(tensor.shape), dtype=str(tensor.dtype),
+                    nbytes=tensor.numel()*tensor.element_size())
+        # A driver mapping and the torch allocator's view are distinct observations.
+        try:
+            info['pinned'] = bool(tensor.is_pinned())
+        except (RuntimeError, NotImplementedError, TypeError, AttributeError):
+            pass
+    return info
+
+
 def inspect_weights(model):
     if model is None: return {}
     out = dict(model=type(model).__name__, weights={}, modules={})
@@ -20,6 +43,11 @@ def inspect_weights(model):
             if tag not in out['weights']:
                 out['weights'][tag] = (name, list(p.shape), str(p.dtype))
     for name, m in model.named_modules():
+        state = getattr(m, '__dict__', {})
+        if '_codes_uva' in state or '_scales_uva' in state:
+            out.setdefault('engram_buffers', []).append(dict(
+                module=name, codes=engram_buffer_info(state.get('_codes_uva')),
+                scales=engram_buffer_info(state.get('_scales_uva'))))
         q = getattr(m,'quant_method',None)
         if q is not None:
             out['modules'].setdefault(type(q).__name__+' '+type(getattr(q,'quant_method',None)).__name__,

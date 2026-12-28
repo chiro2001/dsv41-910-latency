@@ -108,6 +108,8 @@ python3 -B deploy/ascend/feedback.py --quick "$ROOT_OUT/host-1" "$ROOT_OUT/host-
 
 同时从已有引擎日志核对 Engram 存储类型、每 rank 的行数和容量、是否有注册失败或回退。可在原容器内只读核对 memlock 软硬限制和对应设备的 `/proc/svm/devN/feature/host_mem_pool`（能确认物理编号时）。只记录数值和逻辑 rank。缺文件标未知。不要修改驱动设置或重新申请整表。旧版曾让每个 rank 注册整个共享映射，当前 0.35 使用 TP8 分片。锁页拷贝成功、映射小表成功、全量注册成功和稳态查询速度是四个独立问题。
 
+下一次正常构建后，`inspection.json` 中各 rank 的 `target.engram_buffers` 会在安装计时钩子时记录现有表的元数据。对两层分别核对 `codes` 和 `scales` 的后端、形状与字节数。`registered` 来自缓冲对象的注册标记，`device_table` 表示存在设备地址表，`pinned` 是 PyTorch 对 CPU 张量执行 `is_pinned()` 的结果。三项分别报告。缺字段或 null 表示未知。上述检查不读取权重、不改变分配策略，也不能证明每次查表的延时。只在下次自然启动时记录，旧镜像无需补测。
+
 | 项目 | 对照含义 |
 |---|---|
 | h2d2m / submit2m | 同一次 2 MiB 锁页异步拷贝的设备事件跨度和 CPU 调用时间，二者会重叠 |
