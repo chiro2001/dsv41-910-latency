@@ -145,6 +145,29 @@ if [[ "$PROFILE" == fast-qb-wo-overlap-ep ]]; then grid=(--kernel-cores 20); fi
 
 优先记录两行简表，每个长度一行。包括正式 mean / P95、事件 T6 / T5 / 图外、profiled cycle、最大空段、UVA 次数和耗时、归约耗时、最晚 rank 分布。附主要异常所在区间及证据，区分确定的观测和推测。仅在带 profiler 时出现的空段不计作可节省时延。如果未复现，保留已有证据，暂不补采真实权重。
 
+## 可选的专家投影与归约联合测试
+
+当八卡时间线显示大量归约等待，或完整 dummy 初始化仍太慢时，用基础镜像和小型合成权重筛选。若 04C 已经解释了异常，先记录证据，无需追加本项。先跑继承配置和固定顺序 FP32 求和两个版本。检查数值通过后再看 P50 和 P95。需要消除顺序影响时以相反顺序复测。输出目录不能重复。
+
+```bash
+: "${CHAIN_OUT:?新目录}" "${DEVICES:?同一组八个设备}"
+for mode in inherit aiv-gather; do
+  env -u MODEL_DIR ./bench8.sh quick-check --soc a2 --version 0.35 --offline \
+      --devices "$DEVICES" --ep-chain "$mode" --output "$CHAIN_OUT/$mode" --timeout 600
+done
+```
+
+输出 `quick.json`，每个数是整条测试链的 µs。可对每一模式分别用 `feedback.py --quick` 导出。另有 `aiv-fp32` 用 FP32 AllReduce 交叉验证。仅更改当前探针进程的配置，未修改引擎默认值。
+
+| 项目 | 内容 |
+|---|---|
+| reduce_link | 81 次 T6 与 7 次 T5 归约，加连接数据依赖的辅助指令 |
+| route / even | 40+3 层 W1、W2 两次 CANN W4A8 GMM，分别按固定归属和模拟均衡归属分配，省略通信 |
+| route_reduce / route_reduce2 | 在原归属下穿插 88 次归约，保留跨阶段读写依赖。两次采样夹住均衡组 |
+| even_reduce / even_reduce2 | 将每层非空专家轮转分配给各 rank，保留各专家命中的行数。未计入重排或迁移专家的代价 |
+
+使用仓库 `routes.npz` 的第一步 L128 合成请求，主干交替读两套各 48 个专家的权重，草稿复用一套 16 个专家。投影之间用非零判定和拷贝维持依赖。未实现注意力、门控、激活、共享专家、采样和调度，不能用结果换算整步或 tok/s。双设备模式只保留头两个 owner 的负载，不能外推八卡。优先比较相同归属、相同投影下的联合用时。独立归约与计算有重叠，不能把它们直接相加。合成数值检查不替代真权重精度验收。
+
 ## 后续按结果选择下一项
 
 - 两组一起慢时，先按 04C 检查。若仅候选慢且有共享专家干扰的证据，再比较 `--profiles fast-qb-wo-core-ep,fast-qb-wo-overlap-ep`，只改变共享专家的并行方式。

@@ -88,11 +88,13 @@ def quick(dirs):
         require(type(world) is int and world in (2,4,8),'Invalid rank count')
         host_path=row.get('host_path',False)
         require(type(host_path) is bool,'Invalid quick-check mode')
-        expected=quick910.collect(p,world,row['soc'],host_path)
+        mode=row.get('ep_chain')
+        expected=quick910.collect(p,world,row['soc'],host_path,mode)
         require(row==expected,'Summary differs from the rank measurements')
         current=dict(kind='quick',soc=row['soc'],world=world,revision=rev,
                      unit='us',replays=quick910.REPEATS)
         if host_path:current['host_path']=True
+        if mode:current['ep_chain']=mode
         require(header is None or current==header,'Mixed quick-check runs')
         header=current
         passes.append(numbers(expected['cases']))

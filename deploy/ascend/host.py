@@ -15,6 +15,7 @@ import uuid
 import build910
 from comm910 import WORLDS
 import micro910
+from quick910 import CHAIN_MODES
 from weights import dummy_snapshot, validate
 from report import (PROFILES, NZ_PROFILES, NZ_DRAFT, STREAM_PROFILES, AUX_PROFILES, ADD_TP, ADD_DQ, ADD_EP,
                     REUSE_DQ, CORE_DQ, CORE_EP, OVERLAP_EP, OVERLAP_DQ, TAIL_EP, TAIL_DQ, TAIL_PROFILES,
@@ -90,7 +91,7 @@ def devices(value, count=8):
     return ids
 
 
-def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged=False, dual=False, reuse=False, core=False, micro=None):
+def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged=False, dual=False, reuse=False, core=False, micro=None, chain=False):
     # Do not send weights, unrelated untracked files, logs or credentials to Docker.
     files=['LICENSE','env/base.sh','moe/vendor.sh','runner/trace910.py','runner/slot910.py',
            'runner/kv910.py','runner/qkv910.py','runner/wo910.py','runner/w2pad910.py','runner/cores910.py',
@@ -99,6 +100,8 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
            'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py','deploy/ascend/diagnostics.py',
            'deploy/ascend/operators.py','deploy/ascend/rank_trace.py','deploy/ascend/route_data.py','runner/routes910.py','deploy/ascend/stages910.py','deploy/ascend/comm910.py','deploy/ascend/quick910.py','runner/ranksum910.py','runner/reduce910.py']
     files.append('deploy/ascend/hostpath910.py')
+    if chain:
+        files.extend(['probes/w4a8/routes.npz','deploy/ascend/chain910.py'])
     for directory,names in (
         ('mhc','__init__.py adapter.py mhc910.py build.sh csrc/binding.cpp csrc/mhc910.asc'),
         ('mhc/exact','__init__.py prepare.py binding.cpp build.sh experiment.asc cube.h vector.h'),
@@ -240,6 +243,7 @@ def standalone(a, base):
         if a.action=='quick-check':
             parameters+=[str(a.comm_world),a.soc]
             if a.host_path:parameters.append('--host-path')
+            if a.ep_chain:parameters+=['--ep-chain',a.ep_chain]
         elif a.comm_world!=8:
             parameters.append(str(a.comm_world))
         extra=['--network=host','--ipc=host']
@@ -264,7 +268,7 @@ def standalone(a, base):
         elif a.hccl_mode=='deterministic':
             extra+=['-e','DSV41_COMM_COMPARE=deterministic']
     with tempfile.TemporaryDirectory(prefix='dsv41-probe-') as tmp:
-        context(Path(tmp),paged=a.action=='paged-check',micro=micro,
+        context(Path(tmp),paged=a.action=='paged-check',micro=micro,chain=bool(a.ep_chain),
                 share8=micro in ('shared','ep','tp'),stream_ep=micro=='ep',nz8=micro=='tp')
         if labels is not None:
             (Path(tmp)/'probes/w4a8/replay.json').write_text(json.dumps(labels,separators=(',',':')))
@@ -306,7 +310,7 @@ def standalone(a, base):
             print('Verified',deeper)
     if a.action=='quick-check':
         from quick910 import collect
-        out=collect(dest,a.comm_world,a.soc,a.host_path)
+        out=collect(dest,a.comm_world,a.soc,a.host_path,a.ep_chain)
         out['revision']=revision()
         with (dest/'quick.json').open('x') as f:
             json.dump(out,f,indent=2,allow_nan=False)
@@ -402,6 +406,8 @@ def main():
     p.add_argument('--native-only',action='store_true',help='omit local extensions and test only the native engine')
     p.add_argument('--sum-method',choices=('native','gather','fp32'),default='native',
                    help='optional T5/T6 TP sum replacement in a model run')
+    p.add_argument('--ep-chain',choices=CHAIN_MODES,
+                   help='quick-check only: W4A8 projection and reduction chain on two or eight ranks')
     p.add_argument('--host-path',action='store_true',
                    help='quick-check only: compare pinned copies and the two T6 Engram lookups on UVA and HBM')
     p.add_argument('--comm-world',type=int,choices=WORLDS,
@@ -458,6 +464,8 @@ def main():
     if a.comm_world is not None and a.action not in ('comm-check','quick-check'):
         p.error('--comm-world is only valid for comm-check or quick-check')
     a.comm_world=a.comm_world or 8
+    if a.ep_chain and (a.action!='quick-check' or a.host_path or a.comm_world not in (2,8)):
+        p.error('--ep-chain requires quick-check on two or eight devices without --host-path')
     if a.comm_world!=8 and (a.comm_precision or a.hccl_mode!='inherit'):
         p.error('Partial groups support the BF16 expansion probe only')
     if a.comm_precision and (a.action!='comm-check' or a.hccl_mode!='inherit'):

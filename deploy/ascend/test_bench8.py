@@ -111,6 +111,40 @@ class HostTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Rank evidence mismatch'):
                 quick910.collect(dest,2,'a3')
 
+    def test_chain_routes(self):
+        from chain910 import groups
+        ids=[0,0,1,2,3,8,18,18]
+        self.assertEqual(groups(ids,4,False,0,2),[[2,1,1,1],[0]*4])
+        self.assertEqual(groups(ids,4,True,0,2),[[2,1,0,0],[1,1,0,0]])
+        a=groups(ids,4,True,3,8)
+        self.assertEqual(sorted(n for g in a for n in g if n),[1,1,1,1,2,2])
+        with self.assertRaises(ValueError):groups([32],4,False,0,8)
+
+    def test_chain_quick_check(self):
+        import feedback
+        import quick910
+        with TemporaryDirectory() as tmp:
+            dest=Path(tmp)/'probe'
+            args=['host.py','quick-check','--ep-chain','aiv-gather','--soc','a2',
+                  '--runtime','ascend','--offline','--output',str(dest)]
+            def fake(cmd, **kw):
+                self.assertTrue(cmd[-1].endswith('inside.sh quick-check 8 a2 --ep-chain aiv-gather'))
+                self.assertNotIn('/weights',' '.join(cmd))
+                src=next(Path(x.split(':')[0]) for x in cmd if x.endswith(':/source:ro'))
+                for rel in ('deploy/ascend/chain910.py','probes/w4a8/routes.npz','runner/reduce910.py'):
+                    self.assertTrue((src/rel).exists())
+                for i in range(8):
+                    row=dict(rank=i,soc='a2',world=8,checked=True,ep_chain='aiv-gather',
+                             times={k:[float(i+1)]*quick910.REPEATS for k in quick910.CHAIN_CASES})
+                    (dest/f'probe-{i}.json').write_text(json.dumps(row))
+            with patch.object(sys,'argv',args),patch.object(host.subprocess,'run',side_effect=fake), \
+                 patch.object(host,'revision',return_value='a'*40),redirect_stdout(io.StringIO()):
+                host.main()
+            data=feedback.quick([dest])
+            self.assertEqual(data['ep_chain'],'aiv-gather')
+            self.assertEqual(data['passes'][0]['route_reduce2']['slowest_p50'],7)
+            with self.assertRaises(ValueError):quick910.collect(dest,8,'a2',False,'inherit')
+
     def test_comm_async_order(self):
         from operators import main_intervals
         async_task=(10,'allreduceAicpuKernel',60)

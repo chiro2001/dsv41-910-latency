@@ -1,4 +1,4 @@
-"""Concurrent local probes plus an isolated 88-reduction graph. No model or compiler."""
+"""Concurrent local probes and optional host/collective tests without a checkpoint."""
 from datetime import timedelta
 import argparse
 import json
@@ -11,21 +11,29 @@ from time import perf_counter_ns
 from board import classify
 from weights import require
 
+CHAIN_MODES=('inherit','aiv-gather','aiv-fp32')
+CHAIN_CASES=('reduce_link','route','route_reduce','even_reduce','even','even_reduce2','route_reduce2')
+
 # Latencies are per call, except for the entire 81 T6 + 7 T5 reduction sequence.
 REPEATS = 32
 CASES = ('copy128m', 'h2d2m', 'wo_b', 'w1_6', 'w2_6', 'reduce88')
 HOST_CASES = ('h2d2m', 'submit2m', 'graph2m', 'hbm_pair', 'uva_pair', 'uva_hot_pair')
 
 
-def summary(rows, world, soc, host_path=False):
+def summary(rows, world, soc, host_path=False, ep_chain=None):
     require(world in (2,4,8) and len(rows)==world and soc in ('a2','a3'), 'Incomplete group')
     out=dict(soc=soc,world=world,replays=REPEATS,unit='us',cases={})
     keys=HOST_CASES if host_path else CASES
     if host_path:
         out['host_path']=True
+    if ep_chain is not None:
+        require(not host_path and world in (2,8) and ep_chain in CHAIN_MODES,
+                'Invalid projection chain mode')
+        keys=CHAIN_CASES
+        out['ep_chain']=ep_chain
     for i,row in enumerate(rows):
         require(row['soc']==soc and row['rank']==i and row['world']==world and
-                row['checked'] is True and set(row['times'])==set(keys), 'Rank evidence mismatch')
+                row.get('ep_chain')==ep_chain and row['checked'] is True and set(row['times'])==set(keys), 'Rank evidence mismatch')
     for key in keys:
         times=[r['times'][key] for r in rows]
         require(all(len(t)==REPEATS and all(type(v) in (float,int) and math.isfinite(v)
@@ -37,12 +45,17 @@ def summary(rows, world, soc, host_path=False):
     return out
 
 
-def collect(path, world, soc, host_path=False):
+def collect(path, world, soc, host_path=False, ep_chain=None):
     ranks=[json.loads((path/f'probe-{i}.json').read_text()) for i in range(world)]
-    return summary(ranks,world,soc,host_path)
+    return summary(ranks,world,soc,host_path,ep_chain)
 
 
-def worker(path, world, soc, host_path=False):
+def worker(path, world, soc, host_path=False, ep_chain=None):
+    if ep_chain is not None:
+        from comm910 import apply_mode
+        require(not host_path and world in (2,8) and ep_chain in CHAIN_MODES,
+                'Invalid projection chain mode')
+        apply_mode('inherit' if ep_chain=='inherit' else 'aiv')
     import torch
     import torch_npu
     import torch.distributed as dist
@@ -148,7 +161,10 @@ def worker(path, world, soc, host_path=False):
                 require((buf.cpu()==world*(world+1)//2).all().item(),'Incorrect TP8 reduction')
             bench('reduce88',run,check,reset=lambda:buf.fill_(r+1))
 
-        if host_path:
+        if ep_chain:
+            from chain910 import measure
+            measure(bench,r,ep_chain)
+        elif host_path:
             from hostpath910 import measure
             measure(bench,r)
         else:
@@ -158,6 +174,7 @@ def worker(path, world, soc, host_path=False):
             grouped('w2_6',2304,5120)
             reductions()
         row=dict(soc=soc,rank=r,world=world,checked=True,times=data)
+        if ep_chain:row['ep_chain']=ep_chain
         with (path/f'probe-{r}.json').open('x') as out:
             json.dump(row,out,allow_nan=False)
     finally:
@@ -170,5 +187,6 @@ if __name__=='__main__':
     p.add_argument('--world',choices=[2,4,8],type=int,required=True)
     p.add_argument('--dir',type=Path,default=Path('/results'))
     p.add_argument('--host-path',action='store_true')
+    p.add_argument('--ep-chain',choices=CHAIN_MODES)
     a=p.parse_args()
-    worker(a.dir,a.world,a.soc,a.host_path)
+    worker(a.dir,a.world,a.soc,a.host_path,a.ep_chain)
