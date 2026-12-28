@@ -164,6 +164,19 @@ host_compare a2
 
 只约束当前测试进程在导入 PyTorch 前的 CPU 亲和性。未强制内存策略，保持系统、其他进程和模型不变。查看 `buffers` 时，`scope=exact` 表示覆盖整个内存映射，`containing` 是更大映射的页统计，不能单独归给一张表，`unknown` 表示不可判断。驱动分配的内存在部分机器上没有可见页统计。只在两组重复和时序都支持时才归因，分别导出 A 和 B 的汇总，保留各自的慢 rank 及是否变化。CPU 节点号与映射详情保留在本地。若仅无模型对照改善，等待引擎阶段证据后再决定是否改变引擎。
 
+## 04E 交换 CPU 节点
+
+保持原设备次序、容器基础镜像和 `--host-register` 参数。复用 04C 的 `host_compare` 函数，只定义函数及配置，跳过已运行的命令。仅在按拓扑绑核能稳定复现慢 rank 时做此对照。找出一组稳定慢的 rank 和一组同样大小的正常 rank，交换这两组对应的 CPU 节点，其他 rank 不变。节点号只在本机使用。先核对 CPU 集合和剩余内存，不动系统缓存或驱动。
+
+```bash
+: "${HOST_NODES:?04C 原来的按拓扑节点列表}" "${SWAP_NODES:?交换两组后的节点列表}"
+[[ "$SWAP_NODES" != "$HOST_NODES" ]]
+host_compare swap --host-nodes "$SWAP_NODES"
+host_compare back --host-nodes "$HOST_NODES"
+```
+
+逐 rank 比较 04C 后一次按拓扑绑核、本次交换和恢复。列出 `graph2m`、`local2m`、`graph2m_end`、`submit2m`、`uva_pair`、`registered_pair`、`uva_recheck` 的 P50 和 P95。检查锁页状态。慢 rank 随 CPU 节点移动才支持位置相关，仍需区分 CPU 提交、首次触页和驱动分配。若慢 rank 留在原处，优先看设备和链路。若恢复时异常消失，注明时间变化。不要据此直接改引擎绑定策略。完成后保留现场，后续只按新增任务执行。
+
 ## 04C 两次栈切换
 
 只处理已保存的 T6/K5 八路 `kernel_details.csv`。在仓库根目录把 `CAPTURE` 指向一个已采集的组目录。脚本仅用 CPU 和 Python 标准库。两种长度分别运行。
