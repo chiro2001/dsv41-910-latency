@@ -286,6 +286,9 @@ def run(a):
         os.environ['LX_PATCH']=(os.getenv('LX_PATCH','')+',reduce910').lstrip(',')
     from vllm import LLM, SamplingParams
     options = llm_options(a)
+    if os.getenv('DSV41_COMPILE_PROBE'):
+        import compile910
+        compile910.configure(options)
     start = perf_counter()
     # vLLM may enrich nested dictionaries with live config objects.
     llm = LLM(**deepcopy(options))

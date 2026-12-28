@@ -395,12 +395,14 @@ class TestPrepare(unittest.TestCase):
             popen.return_value.wait.return_value = 0
             for profile, enabled in [('check', True),('fast-qb-wo-overlap-ep',True),('fast-qb-wo-overlap-ep',False)]:
                 a.triton_cache = enabled
+                a.compile_probe = 'observe' if enabled else None
                 host.run_one(a, [], folder, profile)
                 cmd = popen.call_args.args[0]
                 flags = cmd[:cmd.index(image)]
                 active = enabled and profile!='check'
                 self.assertEqual((vol+':/opt/dsv41/cache/triton:rw') in flags, active)
                 self.assertEqual('DSV41_TRITON_VOLUME=1' in flags, active)
+                self.assertEqual('DSV41_COMPILE_PROBE=observe' in flags, active)
                 self.assertEqual('--prepare-t6' in cmd, profile!='check')
 
     def test_overlay(self):

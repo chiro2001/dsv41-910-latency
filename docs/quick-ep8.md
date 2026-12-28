@@ -794,3 +794,41 @@ python3 -B deploy/ascend/prepare_summary.py "$D"
 | 2 | 2048 | 12.369 / 13.412 | 12.247 / 13.278 | 12.261 / 13.306 | 380.1 |
 
 独立的短输入诊断中，逐步取最慢 rank 的 lookup 主机耗时后求平均，单 DIE 从 719 降到 168 μs，双 DIE 从 1190 降到 405 μs。整步相对 single 持平或稍慢。该候选只用于排查八路主机提交和到达偏差，默认仍关闭。
+
+## 04Y 和 04Z 单形状编译对照
+
+仅测 910B3 八路 dummy。复用 04H 的镜像、CPU 放置、设备顺序和同一 Triton 缓存卷。两个独立进程按顺序各跑一次，禁止全模型静态编译、删除缓存、重建镜像、加载真实权重和自动重试。每个容器上限 600 秒。先执行 04Y，摘要核验通过再执行 04Z。任一失败即停，保留首个错误。
+
+```bash
+set -euo pipefail
+: "${IMG_H:?04H 镜像}" "${DEVICES:?八个设备}" "${NODES:?原放置参数}"
+: "${MODEL_DIR:?1214 目录}" "${ROUND:?新轮号}"
+[[ "$ROUND" =~ ^[1-9][0-9]{0,4}$ ]]
+docker image inspect --format '{{.Id}}' "$IMG_H"
+for MODE in observe static; do
+  case "$MODE" in
+    observe) OUT="runs/ep8-04y-r$ROUND" ;;
+    static)  OUT="runs/ep8-04z-r$ROUND" ;;
+  esac
+  [[ ! -e "$OUT" ]]
+  ./bench8.sh run --soc a2 --version 0.35 --offline --image "$IMG_H" \
+    --devices "$DEVICES" --model "$MODEL_DIR" --weights dummy \
+    --profiles fast-qb-wo-overlap-ep --kernel-cores 20 --engram-nodes "$NODES" \
+    --hccl-mode inherit --sum-method native --draft graph --seed 77 \
+    --temperature 1 --memory 0.90 --context 8192 --lengths 128,2048 \
+    --tokens 256 --repeat 2 --prepare-t6 compare --triton-cache \
+    --compile-probe "$MODE" --timeout 600 --output "$OUT"
+  D="$OUT/fast-qb-wo-overlap-ep"
+  if grep -Eq 'Failed to execute dump json|NPUGraph: ERROR' "$D/engine.log"; then
+    echo 'capture or dump error' >&2
+    exit 1
+  fi
+  python3 -B deploy/ascend/compile_summary.py "$D" "$MODE"
+  python3 -B deploy/ascend/prepare_summary.py "$D"
+done
+```
+
+- **04Y** 保持原图执行。八个 worker 在模型预热之前接入 Triton 编译回调。记录编译器缓存命中与未命中，未进入编译器的内存复用不会触发回调。单独列出 canary 所含预热、四个普通请求和后续交叉对照的汇总。可以从日志中的 `LX_COMPILE` 按 rank 与 seq 核对。
+- **04Z** 只允许 T6 的 `DynamicQuant`，BF16 ND 输入形状 `[6,5120]`。用独立样本收集，沿用 torch-npu 的进程隔离、跨 rank 合并、安装和重选流程。只允许 rank 0 发起一次 `op_compiler -j 1`，60 秒超时终止该编译进程组。多余 JSON、错形状、未重选、量化结果或 scale 不等都不能作为有效样本。要求八路均有 `reselected` 和 `sample_equal`。这能验证包重选和测试向量，实际模型逐次命中仍需独立证据。
+- 记录编译耗时、加载耗时、每个普通请求的均值、P95、最大值、接受长度、输出摘要是否相同，以及相同次序的 off/fused/single。汇总脚本的 hits 与 misses 是八个 rank 合计，retained 只计回调结束落在该 rank 连续 T6/K5 去首尾各三步的部分。不要把各 rank 的编译时间累加成整步耗时。Triton 时间单位为微秒，仅覆盖编译器计时的阶段。
+- 两组有先后次序，后跑变快可能受缓存和主机状态影响。若慢步没有编译回调，只降低对该段 Triton JIT 的怀疑。CANN 动态选核、算子首次加载和内存访问仍需区分。dummy 若未重现真实权重的慢步，保留该限制，不发布加速比。

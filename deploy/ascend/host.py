@@ -101,7 +101,7 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
            'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py','deploy/ascend/diagnostics.py',
            'deploy/ascend/operators.py','deploy/ascend/rank_trace.py','deploy/ascend/route_data.py','runner/routes910.py','deploy/ascend/stages910.py','deploy/ascend/comm910.py','deploy/ascend/quick910.py','runner/ranksum910.py','runner/reduce910.py']
     files.extend(['runner/prepare910.py','runner/prepare_input910.py','runner/prepare_graph910.py','runner/prepare_fused910.py','runner/prepare_joined910.py','runner/prepare_single910.py',
-                 'runner/prepare_lookup910.py','deploy/ascend/prepare_pair.py'])
+                 'runner/prepare_lookup910.py','runner/compile910.py','deploy/ascend/prepare_pair.py'])
     files.append('deploy/ascend/hostpath910.py')
     files.append('deploy/ascend/placement910.py')
     files.append('deploy/ascend/cross910.py')
@@ -359,7 +359,7 @@ def standalone(a, base):
 
 
 PREPARE_FILES = ('runner/trace910.py', 'runner/prepare910.py','runner/prepare_input910.py','runner/prepare_graph910.py','runner/prepare_fused910.py','runner/prepare_joined910.py','runner/prepare_single910.py',
-                 'runner/prepare_lookup910.py',
+                 'runner/prepare_lookup910.py','runner/compile910.py',
                  'deploy/ascend/engine.py', 'deploy/ascend/prepare_pair.py', 'deploy/ascend/operators.py')
 
 
@@ -397,6 +397,9 @@ def run_one(a,flags,path,profile):
                         '-e', 'DSV41_TRITON_VOLUME=1']
     if getattr(a,'prepare_t6',None) and profile!='check':
         pos=cmd.index(a.image_id)
+        if getattr(a,'compile_probe',None):
+            cmd[pos:pos]=['-e','DSV41_COMPILE_PROBE='+a.compile_probe]
+            pos=cmd.index(a.image_id)
         cmd[pos:pos]=prepare_overlay()
         cmd+=['--prepare-t6',a.prepare_t6]
         if getattr(a,'prepare_cpu',False):cmd+=['--prepare-cpu']
@@ -503,11 +506,19 @@ def main():
     p.add_argument('--prepare-cpu',action='store_true',help='post-run thread CPU, page faults and scheduling during T6')
     p.add_argument('--prepare-trace', action='store_true',
                    help='profile the audited candidate as well as the off control, after timing')
+    p.add_argument('--compile-probe',choices=('observe','static'),
+                   help='dummy only, log Triton calls and optionally compile one T6 DynamicQuant')
     p.add_argument('--prepare-t6',choices=('slots','front','graph','fused','joined','single','lookup','compare'),help='append independent same-engine T6 off/on requests, without rebuilding the image')
     p.add_argument('--operators',action='store_true',help='after timing, capture and summarize separate rank-zero Level0 NPU traces')
     p.add_argument('--rank-trace',action='store_true',help='extend the separate operator trace to all eight ranks')
     p.add_argument('--record-routes',action='store_true',help='take untimed Top-K load samples after the benchmark')
     a=p.parse_args()
+    if a.compile_probe and (a.action not in ('plan','run') or a.weights!='dummy'
+                            or a.prepare_t6!='compare' or a.profiles!=OVERLAP_EP
+                            or a.repeat!=2 or a.lengths!='128,2048' or a.tokens!=256
+                            or a.operators or a.rank_trace or a.diagnose or a.record_routes
+                            or a.prepare_trace or a.prepare_cpu or not 1<=a.timeout<=600):
+        p.error('--compile-probe requires dummy overlap-ep compare 128,2048 x 256 x 2, no traces, timeout <=600')
     if a.triton_cache is None:
         a.triton_cache = bool(a.prepare_t6 and a.weights == 'dummy')
     if a.triton_cache and (a.action not in ('run','all','plan') or a.paired_dummy
@@ -662,6 +673,7 @@ def main():
     plan['weights']=a.weights
     if a.prepare_t6:
         import hashlib
+        if a.compile_probe:plan['compile_probe']=a.compile_probe
         plan['prepare_t6']=a.prepare_t6
         plan['prepare_cpu']=a.prepare_cpu
         plan['prepare_trace']=a.prepare_trace
