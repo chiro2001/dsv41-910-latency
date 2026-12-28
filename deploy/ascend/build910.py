@@ -38,7 +38,7 @@ def graph(*, kernels=False, nz8=False, nz5=False, stream_ep=False, share8=False,
         add('link-'+target,script,target,'link',needs=(obj,*libs))
 
     if micro is not None:
-        if micro not in ('tail','shared','tp','ep') or grid not in (20,24):
+        if micro not in ('tail','shared','sharepair','tp','ep') or grid not in (20,24):
             raise ValueError('Invalid micro build selection')
         share8=micro!='tail'
         nz8=nz5=micro=='tp'
@@ -63,6 +63,11 @@ def graph(*, kernels=False, nz8=False, nz5=False, stream_ep=False, share8=False,
             add('resident',W4+'nz_resident_build.sh')
     if share8:
         add('shared','qkv/build_share8.sh')
+    if micro=='sharepair':
+        source='probes/engine8/shared_down/pair_build.sh'
+        for part in ('up','down','binding'):
+            add('pair-'+part,source,part)
+        add('pair-link',source,'link',needs=('pair-up','pair-down','pair-binding'))
     if stream_ep:
         grids=(grid,) if micro else ((24,20) if core else (24,))
         for g in grids:

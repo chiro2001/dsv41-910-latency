@@ -280,6 +280,58 @@ class MicroTests(unittest.TestCase):
                 self.assertEqual(t6['packing_checked_bytes'],849346560)
                 self.assertEqual(t6['comparisons']['overlap_vs_serial']['promising'],key=='tp')
 
+    def test_share_pair(self):
+        files=DATA.parent/'micro'
+        for grid,name in ((20,'sharepair20.json'),(24,'sharepair.json')):
+            raw=json.loads((files/name).read_text())
+            result=micro910.summarize(raw)['results']['t6_shared_pair']
+            self.assertEqual(raw['config']['grid'],grid)
+            self.assertEqual(result['checked_per_path'],45964800)
+            self.assertEqual(set(result['metrics']),{'cann','current','up','down','both'})
+            self.assertEqual(result['comparisons']['both_vs_current']['samples'],32)
+            for field,value in (('checked',45964799),('grid',44-grid),('down',0)):
+                with self.subTest(grid=grid,field=field),patch.dict(raw['rows'][-1],{field:value}), \
+                        self.assertRaisesRegex(ValueError,'shared projection'):
+                    micro910.summarize(raw)
+            with self.assertRaisesRegex(ValueError,'samples'):
+                for row in raw['rows']:
+                    row['us']*=2
+                micro910.summarize(raw)
+        jobs=build910.graph(micro='sharepair',grid=24)
+        self.assertEqual(set(jobs['pair-link'].needs),{'pair-up','pair-down','pair-binding'})
+        self.assertEqual(set(jobs),{'shared','pair-up','pair-down','pair-binding','pair-link'})
+
+    def test_share_pair_container(self):
+        with TemporaryDirectory() as tmp:
+            dest=Path(tmp)/'results'
+            args=['host','micro','--devices','5','--soc','a3','--offline','--runtime','ascend',
+                  '--micro-suite','sharepair','--build-jobs','4','--output',str(dest)]
+            archive=DATA.parent/'micro'/'sharepair.json'
+            def fake(cmd,**kw):
+                self.assertIn('ASCEND_VISIBLE_DEVICES=5',cmd)
+                self.assertIn('--network=none',cmd)
+                self.assertIn('--pull=never',cmd)
+                self.assertIn(host.choose_base('a3',None,host.VERSION),cmd)
+                self.assertNotIn('/weights',' '.join(cmd))
+                self.assertNotIn('not-mounted',' '.join(cmd))
+                self.assertIn('inside.sh micro --suite sharepair',cmd[-1])
+                self.assertIn('--jobs 4',cmd[-1])
+                context=Path(next(x.split(':')[0] for x in cmd if x.endswith(':/source:ro')))
+                for name in ('pair.py','up.asc','down.asc','binding.cpp','pair_build.sh'):
+                    self.assertTrue((context/'probes/engine8/shared_down'/name).is_file())
+                self.assertFalse((context/'probes/w4a8/routes.npz').exists())
+                (dest/'micro.json').write_bytes(archive.read_bytes())
+            rev=json.loads(archive.read_text())['config']['revision']
+            with patch.object(sys,'argv',args),patch.object(host,'revision',return_value=rev), \
+                 patch.dict(host.os.environ,{'MODEL_DIR':'/not-mounted','BASE_IMAGE':''}), \
+                 patch.object(host.subprocess,'run',side_effect=fake) as run,redirect_stdout(io.StringIO()):
+                host.main()
+                self.assertEqual(run.call_count,1)
+                packet=feedback.micro(dest/'micro.json')
+                result=feedback.write(packet,Path(tmp)/'packet',11,'observe')
+            self.assertIn('-micro-sharepair-',result.name)
+            self.assertNotIn('rows',packet['micro'])
+
     def test_device_runs(self):
         for key in micro910.SUITES:
             packet=feedback.micro(DATA.parent/'micro'/(key+'.json'))

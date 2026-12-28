@@ -11,6 +11,26 @@ uint8_t* checked(const at::Tensor &v,const at::Tensor &ref,at::ScalarType dtype,
     TORCH_CHECK(v.is_contiguous() && reinterpret_cast<uintptr_t>(v.data_ptr())%32==0);
     return static_cast<uint8_t*>(v.data_ptr());
 }
+#ifdef LX_SHARED_PAIR
+extern "C" void upper85(void*,uint8_t*,uint8_t*,uint8_t*,uint32_t);
+at::Tensor up(const at::Tensor& act,const at::Tensor& weight,int64_t mode) {
+    TORCH_CHECK(act.dim()==2 && act.size(0)==6 && act.size(1)==5120 && (mode==7 || mode==12));
+    TORCH_CHECK(weight.dim()==4 && weight.size(0)==18 && weight.size(1)==160 &&
+                weight.size(2)==32 && weight.size(3)==32);
+    auto output=at::empty({6,576},act.options().dtype(at::kInt));
+    auto a=checked(act,act,at::kChar,6*5120);
+    auto b=checked(weight,act,at::kChar,5120*576);
+    auto c=checked(output,act,at::kInt,6*576);
+    auto stream=c10_npu::getCurrentNPUStream().stream();
+    at_npu::native::OpCommand cmd;
+    cmd.Name("lxr_d84_up").SetCustomHandler([=](){
+        upper85(stream,a,b,c,static_cast<uint32_t>(mode));
+        return 0;
+    });
+    cmd.Run();
+    return output;
+}
+#endif
 at::Tensor down(const at::Tensor& act,const at::Tensor& weight,const at::Tensor& ws,
                 const at::Tensor& xs,int64_t mode) {
     constexpr int t=6;
@@ -36,6 +56,10 @@ at::Tensor down(const at::Tensor& act,const at::Tensor& weight,const at::Tensor&
 }
 }
 TORCH_LIBRARY(lxr_d84,m) {
+#ifdef LX_SHARED_PAIR
+    m.def("up(Tensor act, Tensor packed, int mode) -> Tensor");
+    m.impl("up",c10::DispatchKey::PrivateUse1,&up);
+#endif
     m.def("down(Tensor act, Tensor packed, Tensor ws, Tensor xs, int mode) -> Tensor");
     m.impl("down",c10::DispatchKey::PrivateUse1,&down);
 }

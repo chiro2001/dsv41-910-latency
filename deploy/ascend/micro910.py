@@ -14,7 +14,7 @@ from time import monotonic
 import build910
 from weights import require
 
-SUITES=('tail','shared','ep','tp')
+SUITES=('tail','shared','sharepair','ep','tp')
 DEPTHS=(4,40)
 SAMPLES=(16,32,64,96)
 OWNERS=('busy',*map(str,range(8)))
@@ -90,6 +90,27 @@ def tail(rows):
             out[f't{t}_{k}_{r["dtype"][-2:]}']=pack({a:us[a],b:us[b]},[(a,b)],64,
                                                     r['checked_rope' if k=='gather' else 'checked_head'])
     return out
+
+
+def share_modes(grid):
+    # Candidate numbers are local to the two bindings. T6 only.
+    require(grid in (20,24),'Unknown shared expert grid')
+    u,d,new_up,new_down=(15,7,12,4) if grid==20 else (17,5,7,10)
+    return [('cann',0,0),('current',u,d),('up',new_up,d),('down',u,new_down),
+            ('both',new_up,new_down)]
+
+
+def share_pair(rows,grid):
+    modes=share_modes(grid)
+    require([(r['path'],r['up'],r['down']) for r in rows]==modes,'Incomplete shared projection plans')
+    count=40*6*32*(576+288+1+5120)
+    us={}
+    for r in rows:
+        require(r['seed']==14929 and r['layers']==40 and r['grid']==grid and r['checked']==count and
+                r['median_us']==median(r['us']),'Incomplete shared projection checks')
+        us[r['path']]=r['us']
+    pairs=[('cann','current'),('current','up'),('current','down'),('current','both')]
+    return {'t6_shared_pair':pack(us,pairs,32,count)}
 
 
 def shared(rows):
@@ -171,6 +192,8 @@ def summarize(raw):
         summary=tail(raw['rows'])
     elif c['suite']=='shared':
         summary=shared(raw['rows'])
+    elif c['suite']=='sharepair':
+        summary=share_pair(raw['rows'],c['grid'])
     else:
         fields+=['owner','length','layers','samples']
         summary=experts(raw['rows'],c)
@@ -253,6 +276,8 @@ def run(a):
         rows=capture(['probes/engine8/tail_check.py'])
     elif a.suite=='shared':
         rows=capture(['probes/w4a8/share_limited.py'])
+    elif a.suite=='sharepair':
+        rows=capture(['probes/engine8/shared_down/pair.py',str(grid)])
     else:
         os.environ.update(LX_KERNEL_CORES=a.grid,MICRO_OWNER=c['owner'],MICRO_LENGTH=str(a.length),
                           MICRO_ROUTE_SOURCE=c['route_source'])

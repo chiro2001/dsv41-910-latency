@@ -19,6 +19,7 @@ python3 deploy/ascend/feedback.py --micro "$OUT/micro.json" --round "$ROUND"
 |---|---|---|
 | 位置查表或 mHC 末端 | `--micro-suite tail` | T5、T6，int32 和 int64 位置，原生对照，64 次图回放，每个样本 32 次调用 |
 | W8A8 共享专家 | `--micro-suite shared` | 40 层独立投影，原生、整网格和两种限制块数的实现，32 个样本 |
+| T6 共享专家上下投影 | `--micro-suite sharepair` | 40 层、5 条路径、32 组相同输入，无路由与通信 |
 | EP8 路由专家和共享分支 | `--micro-suite ep` | 每层本地 48 个主干专家，草稿 16 个，W2 K=2304 |
 | TP8 路由专家和共享分支 | `--micro-suite tp` | 每层 384 个主干专家切片，草稿 128 个，W2 物理 K=320 |
 | Wo 或分页注意力 | `wo-check` 或 `paged-check` 独立动作 | 见 Agent 指南。完全合成的分页检查先取消 `MODEL_DIR` |
@@ -69,3 +70,19 @@ A3 的 24 个 Cube、48 个 Vector，自动网格，L128 的路由，40 层 T6 �
 复测改为双任务编译、逐字节验证的快速打包和条件升级，EP8 从冷启动到完成初筛与 40 份权重复测共约 113 秒，TP8 约 145 秒。EP8 的初筛与复测中，双流相对串行分别慢 15.7% 和 15.3%。TP8 则分别快 17.2% 和 15.0%。两种模式的排序一致。完整模型的共享分支可能在路由前启动，不能据此直接淘汰真实引擎组合。不同驱动、芯片、编译器与负载下会变化。这里只记录 A3 的运行结果，A2 应独立测量。
 
 [合成实验的原始样本](../probes/engine8/micro)可在 CPU 侧复核。记录的 revision 带 `-dirty`，代表本次代码提交前的测试构建。执行 `python3 -m unittest discover -s deploy/ascend -p test_micro910.py` 即可检查。完整引擎裁剪实验见[位置查表和逐层负载](tail-910.md)。
+
+## 共享专家上下投影
+
+指定 `SOC=a2` 或 `SOC=a3`、已确认空闲的单个逻辑设备号 `DEVICE` 和本轮整数 `ROUND`。用已经核实过的对应机型 0.35 openEuler 镜像。镜像由标签覆盖时，沿用该机的 `BASE_IMAGE`。本测试无需模型文件，四个 CPU 编译任务可并行。仅在其他测量结束且该设备仍获准独占时执行。
+
+```bash
+set -euo pipefail
+: "${SOC:?a2 or a3}" "${DEVICE:?one device}" "${ROUND:?integer}"
+[[ "$SOC" =~ ^a[23]$ && "$DEVICE" =~ ^[0-9]+$ && "$ROUND" =~ ^[0-9]+$ ]]
+OUT="runs/sharepair-$SOC-$(git rev-parse --short HEAD)-$(date +%Y%m%d-%H%M%S)"
+env -u MODEL_DIR ./bench8.sh micro --soc "$SOC" --version 0.35 --offline \
+  --devices "$DEVICE" --micro-suite sharepair --build-jobs 4 --output "$OUT"
+python3 -B deploy/ascend/feedback.py --micro "$OUT/micro.json" --round "$ROUND"
+```
+
+查看 `t6_shared_pair`，每条路径的 `checked_per_path` 应为 45,964,800。记录实际核数、可用核数、网格、五组的每层均值和 P95、`both_vs_current` 和相对 CANN 的绝对耗时。只有逐位核对通过、配对区间下界大于零、至少 24/32 对更快且 P95 增幅不超过 2% 的路径才进入双流测试。若同时改两处仍慢于只改一处，保留更快的组合。该测试没有路由专家、跨卡通信或解码循环。下一步先验证双流重叠，再测整步。参考[实现与单设备记录](../probes/engine8/shared_down/README.md#共享专家整条分支)。

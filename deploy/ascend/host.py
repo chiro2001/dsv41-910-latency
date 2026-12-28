@@ -158,6 +158,9 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
             files.extend(['moe/__init__.py','moe/fast_moe.py'])
         if micro=='shared':
             files.append('probes/w4a8/share_limited.py')
+        if micro=='sharepair':
+            files.extend('probes/engine8/shared_down/'+name for name in
+                         ('pair.py','up.asc','down.asc','binding.cpp','pair_build.sh'))
         if micro in ('tp','ep'):
             files.extend(['probes/w4a8/micro_experts.py','probes/w4a8/routes.npz'])
             if micro=='ep':
@@ -275,7 +278,7 @@ def standalone(a, base):
             extra+=['-e','DSV41_COMM_COMPARE=deterministic']
     with tempfile.TemporaryDirectory(prefix='dsv41-probe-') as tmp:
         context(Path(tmp),paged=a.action=='paged-check',micro=micro,chain=bool(a.ep_chain),
-                share8=micro in ('shared','ep','tp'),stream_ep=micro=='ep',nz8=micro=='tp')
+                share8=micro in ('shared','sharepair','ep','tp'),stream_ep=micro=='ep',nz8=micro=='tp')
         if labels is not None:
             (Path(tmp)/'probes/w4a8/replay.json').write_text(json.dumps(labels,separators=(',',':')))
         cmd = [a.docker, 'run', '--rm', '--name', name, *extra, '--init',
