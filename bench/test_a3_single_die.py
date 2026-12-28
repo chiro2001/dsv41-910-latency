@@ -28,6 +28,28 @@ class ArchiveTest(unittest.TestCase):
                              (count, count, control, candidate, tail, norm))
             self.assertEqual(a[5], b[5])
 
+    def test_attention_join_pairs(self):
+        got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
+        for prefix, length, count, control, candidate, tail, norm in [
+                ('qa_', 128, 1012, 6.5479, 6.4313, 7.6138, 724.7),
+                ('qa_', 2048, 992, 6.9344, 6.8286, 8.0039, 682.6),
+                ('qa_packed_', 128, 1012, 6.5111, 6.3958, 7.5428, 728.8),
+                ('qa_packed_', 2048, 992, 6.8678, 6.7884, 7.9432, 686.6)]:
+            before, after = prefix + 'control', prefix + 'joined'
+            a, b = got[before, 'pool', length], got[after, 'pool', length]
+            self.assertEqual((a[0], b[0], round(a[1], 4), round(b[1], 4), round(b[3], 4), round(b[4], 1)),
+                             (count, count, control, candidate, tail, norm))
+            self.assertEqual(a[5], b[5])
+            paired = {}
+            for row in self.rows:
+                if row['length'] == length and row['series'] in (before, after):
+                    key = row['device'], row['run'], row['seed']
+                    ns = row['step_ns']
+                    paired.setdefault(key, {})[row['series']] = sum(ns) / len(ns)
+            self.assertEqual(len(paired), 12)
+            for key, means in paired.items():
+                self.assertLess(means[after], means[before], (length, key, prefix))
+
     def test_w2_layout_pairs(self):
         got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
         for length, count, control, candidate, tail, norm, wins in [
