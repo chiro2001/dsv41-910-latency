@@ -601,6 +601,21 @@ PY
 - 在带 `--prepare-t6` 的 `engine.log` 中查 `TRITON_CACHE` 的 start、warmup、end。记录文件数、引擎加载用时和首次预热用时。文件数只表示可见的 npubin 数量，同名文件重新编译也可能保持原数量。请把启动耗时和稳态 step 分开报告。
 - 单独的 dummy 性能测试也可显式指定 `--triton-cache`。真实权重只在指定 `--prepare-t6` 和 `--triton-cache` 时复用同一镜像的缓存。双组同步测试和独立算子测试不使用该卷。要保留原有临时缓存行为，在命令上加 `--no-triton-cache`。已有运行不受影响，无需为此重跑。
 
+## 04W 按请求复核短输入慢步
+
+仅需标准库和已完成的 `prepare.json`、`prepare.jsonl`。在仓库根目录运行，若保存位置不同，按实际目录调整。
+
+```bash
+for run in runs/ep8-04v-r36 runs/ep8-04u-r35; do
+    python3 -B deploy/ascend/prepare_tail.py "$run/fast-qb-wo-overlap-ep" || echo "请核对该组输入"
+done
+```
+
+- `chronological` 保留请求顺序。每一行统计 rank 0 的稳态间隔。查看相同模式下，均值和 P50 是否随请求序号一起下降。对比同一请求最初和最后四分之一的均值。短请求一律先运行，输入长度与实验顺序存在混杂。
+- `slow/n` 为超过 25 ms 的比例，`longest` 统计同一请求内连续超过该阈值的最长步数。`excess_ms` 是所有步超过阈值的部分之和除以总步数。25 ms 只用于诊断，正式均值保留每步。`rank_mean_range` 仅为各 rank 的请求均值极差，不能定位某一步的最慢 rank。
+- `lengths` 给出分组、配对差值、输出及接受计数是否一致。`forward_mean` 汇总 77、79，`reverse_mean` 汇总 78、80。顺序与种子绑定，结果不能单独证明因果。04U 为 dummy、256 输出，04V 为真权重、512 输出。跨轮差值不当作权重或调度的净影响。
+- 本轮无需任何设备实验。只记录统计摘要，勿提供原始文本、张量、机器信息或原始日志。
+
 ## 04V 真权重同进程验收
 
 用现有 openEuler 0.35 镜像和 04U 的设备顺序、Engram 分配、通信设置。先检查 04I 的完整 1214 权重目录、主机内存与设备余量。准备同一组 200 条分词后的 8-shot chat 提示，沿用 04I 的题序与本地评分器。下面只启动一个模型进程组。旧的普通请求单独保留，正式对照读取 `prepare.json`。计时、评测均关闭 profiler。
