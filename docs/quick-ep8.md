@@ -307,3 +307,24 @@ python3 -B deploy/ascend/feedback.py --run "$ROOT_OUT/real" --brief --round "$RE
 ```
 
 每组本地 `eval-output.jsonl` 含从 0 开始的 index 和 token_ids。温度为 0，允许 EOS。用原有评测脚本按相同 tokenizer 解码及 `####` 数值规则评分，核对题数、正确数和逐题翻转。只将汇总正确数通过 `--gsm8k 组名=正确数/200` 附给对应的真实权重结果。评测输入、输出及未脱敏日志留在本地。
+
+## 04G 分配位置替换
+
+先复用 04F 两个方向的原始结果。按逻辑 rank 列出 `uva` 和 `reg` 两类实际查表的 P50 与 P95，保留 `_a_a`、`_b_a`、`_a_b`、`_b_b`、`_a_again`、`_b_again`。同表列出 `dma18k`、`dma2m` 和 `local`，标记哪些查表随分配变化，哪些只与建图或初始化所在位置相关。核对各缓冲的 pinned、registered、device_table 以及页归属证据。只报 exact、containing、unknown 及是否符合预期，后两类不能证明物理落页。设备内拷贝不读主存源，若也慢，需保留初始化或共享资源因素。单凭 18 KiB 的传输不能解释完整引擎的长时间等待。
+
+再跑一次替换。A 仍是原拓扑，B 仅将分配时出现异常的 rank 改到已验证健康且有余量的 CPU 节点，其余 rank 不变。这里不互换，目标是让八路同时避开异常分配。既有权限、空闲检查、镜像和设备顺序同 04F。无需模型，不改变系统缓存、驱动或全局内存策略。
+
+```bash
+set -euo pipefail
+umask 077
+: "${ROOT_OUT:?04 本轮目录}" "${DEVICES:?原设备顺序}" "${HOST_NODES:?原拓扑}" "${GOOD_NODES:?替换计划}"
+: "${ROUND:?整数轮号}"
+[[ "$HOST_NODES" != "$GOOD_NODES" ]]
+common=(--soc a2 --version 0.35 --offline --devices "$DEVICES" --timeout 900)
+if [[ -n "${BASE:-}" ]]; then common+=(--base-image "$BASE"); fi
+env -u MODEL_DIR ./bench8.sh quick-check --host-path --host-nodes "$HOST_NODES" \
+  --host-cross "$GOOD_NODES" "${common[@]}" --output "$ROOT_OUT/cross-good"
+python3 -B deploy/ascend/feedback.py --quick "$ROOT_OUT/cross-good" --round "$ROUND"
+```
+
+对比全部八个 rank 的最大 P50、最大 P95 和对应逻辑 rank。若替换只改善拷贝，查表无变化，保留该负结果。若 `local` 或两类查表仍慢，交换上条命令的两个节点列表，另存为 `cross-good-first`，检验初始化位置影响。不要重跑权重。收到结果后再选引擎改动。
