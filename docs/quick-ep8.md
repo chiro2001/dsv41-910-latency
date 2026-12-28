@@ -111,9 +111,43 @@ python3 -B deploy/ascend/feedback.py --quick "$ROOT_OUT/host-1" "$ROOT_OUT/host-
 - 仅主机查表稳定慢于卡上表，优先看主存、NUMA 和设备链路。若每对差距只有几十微秒，缩表上的查表差异无法解释几十毫秒的整步退化。若静态和变动索引差异大，后续再验证大表或真实路由。
 - 卡上表也慢时，按设备和时间段检查限频、功耗、其他负载。若 04B 同样异常，先结合设备事件确认退化发生在 T6、T5 或图外。未取得阶段数据时，只补较慢一组的 dummy 诊断。
 
+## 04C 本地 profiler 分析
+
+先记录当前运行的权重类型、版本、组别和已完成内容，勿中断正在跑的任务。分开判断长输入开头的停顿和去首尾后的稳态退化。
+
+1. 先看同一轮的 `plan.json`。只有 requests 时先做上面的 CPU 复算。若有 `diagnostics.json`，对比不带 profiler 的稳态、事件 cycle 和 T6、T5、两图之间、上一轮 T5 到下轮 T6 的时间。只在同一口径下比较。TTFT 不包含在首末 token 的时间差里。
+2. 有 profiler 文件时，先读 `operators/<长度>/summary.json`、可用的 `ranks.json` 和 `.operators.md`，然后运行下面的 CPU 分析。旧的正常 trace 可单独作为参照。标明版本、布局和采集选项。原始 trace 和日志留在本地。
+3. 用 trace viewer 查开头三个连续 T6 的附近，特别是第二个间隔。查看 prefill 尾部、第一二次图提交、同步和锁页拷贝、Engram UVA、HCCL。稳态另选一个普通步和一个长尾步。逐个区分设备在计算、卡间等候、没有可见 kernel 的空段。若未开启 CPU 采集，不推断 Python 在哪行等待。
+4. 八路均有数据时，看同一个集合通信序号之前各 rank 的局部耗时、最长者分布、88 次归约的累计时间与分散程度。不要直接相减不同设备时钟。计算与通信可能重叠，HCCL 耗时含等待。不要把最慢卡差值重复加到通信耗时中。
+
+```bash
+# CAPTURE 指向某一组的目录，不是整个套件
+for L in 128 2048; do
+  python3 -B deploy/ascend/profile_gaps.py "${CAPTURE:?组目录}/operators/$L"
+done
+```
+
+也可直接传单个 `kernel_details.csv`。脚本按 `prepare_dflash_inputs` 切分，保留首个标记之前、最初和最后各三个区间以及中段。与 execute_model 的边界不同，不能直接把第二段等同于第二个 T6。跨流取区间并集，`uncovered_ms` 是 CSV 未覆盖时间，`max_gap_ms` 是其中的最大连续空段。它们不等同于实际设备空闲。`hcom_ms` 与 `uva_ms` 只统计能识别的任务名，包含在可见区间内。若 UVA 计数为零，需核对算子名称和实现。
+
+**补采条件**　仅当 04B 仍慢、尚无可比 trace 且 04C 单算子未能定位时，选一个能复现的组。两组都慢时先选原生，只有候选慢时改用候选。复用已有 04B 镜像。不因只缺一项历史数据重跑两组。以下为额外一次 dummy 初始化，正式计时后才执行独立短请求与 Level0 采集。若已有正在执行的同等诊断，直接复用。
+
+```bash
+: "${IMG:?已构建 04B 镜像}" "${MODEL_DIR:?配置目录}" "${DEVICES:?八个设备}" "${PROFILE_OUT:?新目录}"
+PROFILE=${PROFILE:-native-ep}
+grid=()
+if [[ "$PROFILE" == fast-qb-wo-overlap-ep ]]; then grid=(--kernel-cores 20); fi
+./bench8.sh run --offline --soc a2 --version 0.35 --image "$IMG" --devices "$DEVICES" \
+  --model "$MODEL_DIR" --weights dummy --profiles "$PROFILE" "${grid[@]}" \
+  --lengths 128,2048 --tokens 256 --repeat 2 --seed 77 --context 8192 --memory 0.90 \
+  --temperature 1.0 --draft graph --sum-method native --hccl-mode inherit \
+  --diagnose --operators --rank-trace --output "$PROFILE_OUT"
+```
+
+优先记录两行简表，每个长度一行。包括正式 mean / P95、事件 T6 / T5 / 图外、profiled cycle、最大空段、UVA 次数和耗时、归约耗时、最晚 rank 分布。附主要异常所在区间及证据，区分确定的观测和推测。仅在带 profiler 时出现的空段不计作可节省时延。如果未复现，保留已有证据，暂不补采真实权重。
+
 ## 后续按结果选择下一项
 
-- 两组一起慢，先检查 04A 与通信。若没有解释，给较慢的组单独跑一次 dummy，使用 `--profiles 组名` 替换 `--suite first-ep`，追加 `--diagnose --rank-trace --record-routes`，新输出目录。核对 T6、T5、图间时间、通信等待、各 rank 最晚到达次数与最忙专家数。若仅候选慢，将 `--suite first-ep` 替换为 `--profiles fast-qb-wo-core-ep,fast-qb-wo-overlap-ep`，只改变共享专家的并行方式。
+- 两组一起慢时，先按 04C 检查。若仅候选慢且有共享专家干扰的证据，再比较 `--profiles fast-qb-wo-core-ep,fast-qb-wo-overlap-ep`，只改变共享专家的并行方式。
 - dummy 正常而真实权重慢，先比同机的 CPU、I/O、主机内存、换页、锁页、NUMA 和 Engram 路径。加载慢不能直接解释稳态慢。利用已有真实轨迹核对路由。只有真实路径可复现时，再做一次带诊断的真实候选。
 - 单算子更快、整步持平或回退时保留原档。先看目标阶段有没有缩短，再看是否挤占并行分支。值得晋级的候选在两个输入长度均复测，交换启动顺序并恢复 512 token、3 次重复，检查 P95 和有效覆盖。
 

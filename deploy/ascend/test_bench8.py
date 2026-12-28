@@ -22,6 +22,24 @@ import weights
 
 
 class HostTests(unittest.TestCase):
+    def test_profile_edges_and_overlap(self):
+        import profile_gaps
+        rows=[(0,'prefill',800.),(900,'hcom_allReduce',300.),
+              (1050,'engram_host_uva_gather_dequant',100.),(1800,'another_stream',400.)]
+        rows+= [(t,'prepare_dflash_inputs',10.) for t in range(1000,10000,1000)]
+        result=profile_gaps.analyze(sorted(rows))
+        self.assertAlmostEqual(result['lead_in']['uncovered_ms'],.1)
+        first=result['first3'][0]
+        self.assertAlmostEqual(first['window_ms'],1.)
+        self.assertAlmostEqual(first['visible_ms'],.4)
+        self.assertAlmostEqual(first['max_gap_ms'],.6)
+        self.assertAlmostEqual(first['hcom_ms'],.2)
+        self.assertAlmostEqual(first['uva_ms'],.1)
+        self.assertEqual(result['interior_pairs'],2)
+        self.assertAlmostEqual(result['interior_p50_ms'],1.)
+        with self.assertRaisesRegex(ValueError,'markers'):
+            profile_gaps.analyze([])
+
     def test_decode_edges(self):
         # 80 ms before the first pair, 7 T6 intervals, 90 ms after the last.
         rows=[dict(t=128,k=0,new=1,ns=0)]
