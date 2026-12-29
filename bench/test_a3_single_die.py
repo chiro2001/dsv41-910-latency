@@ -151,6 +151,19 @@ class ArchiveTest(unittest.TestCase):
             self.assertEqual((round(b[3], 4), round(b[4], 1)), (tail, norm))
             self.assertEqual(a[-1], b[-1])
 
+    def test_window_history(self):
+        got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
+        for length, count, avg, tail, norm in [
+                (128, 506, 6.2220, 7.3607, 749.1),
+                (2048, 496, 6.5863, 7.6829, 707.7)]:
+            ref = got['index_rank', 'C', length]
+            cand = got['window_history', 'C', length]
+            self.assertEqual((cand[0], round(cand[1], 4), round(cand[3], 4), round(cand[4], 1)),
+                             (count, avg, tail, norm))
+            self.assertEqual((ref[0], ref[-1]), (count, cand[-1]))
+            for series in ('index_control', 'index_packed'):
+                self.assertEqual(got[series, 'C', length][-1], ref[-1])
+
     def test_missing_and_duplicate(self):
         for rows in (self.rows[1:], self.rows + self.rows[:1]):
             with self.assertRaises(ValueError):

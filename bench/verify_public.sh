@@ -8,6 +8,7 @@ python3 bench/a3_single_die.py
 python3 bench/test_a3_single_die.py
 python3 bench/test_a3_route_load.py
 python3 probes/engine8/verify.py
+python3 probes/engine8/qa_attention/verify_history.py
 python3 probes/engine8/verify_t6probe.py
 python3 probes/engine8/verify_reuse.py
 python3 probes/engine8/verify_core.py

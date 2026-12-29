@@ -36,8 +36,10 @@ def measure(args, ratio, sparse, stream):
     rng = random.Random(args.seed)
     bf = torch.bfloat16
     ptrlist = c.POINTER(c.c_void_p)
-    project = load('projection.so', 'launch_projection', [
-        c.c_void_p, c.c_int, c.c_int, c.c_int, ptrlist, Finish, Attention, c.c_int, c.c_int])
+    signature = [
+        c.c_void_p, c.c_int, c.c_int, c.c_int, ptrlist, Finish, Attention, c.c_int, c.c_int]
+    base = load('projection.so', 'launch_projection', signature)
+    candidate = load('history.so', 'launch_projection', signature) if args.history else base
     attend = load('attention.so', 'attn6v1_lx_' + ('sparse' if sparse else 'prefix'),
                   [c.c_void_p] + [c.c_int] * 8 + [ptrlist])
 
@@ -98,7 +100,7 @@ def measure(args, ratio, sparse, stream):
 
     refresh(-6)
     graphs = []
-    for joined in (False, True):
+    for joined, project in ((args.history, base), (True, candidate)):
         outs = {
             9: buf(bf, 6, 4, h), 10: buf(bf, 6, h),
             11: buf(torch.float, 192 + 6 * (20480 + 640 + 2560)),
@@ -163,6 +165,10 @@ def measure(args, ratio, sparse, stream):
             for mode, (a, b) in ev.items():
                 times[mode].append(a.elapsed_time(b) * 1000 / layers)
     old, new = times
+    if args.history:
+        return dict(ratio=ratio, sparse=sparse, layers=layers, pairs=args.repeat,
+                    joined_us=mean(old), history_us=mean(new), median_us=[median(old), median(new)],
+                    wins=sum(b < a for a, b in zip(old, new)))
     return dict(ratio=ratio, sparse=sparse, layers=layers, pairs=args.repeat,
                 separate_us=mean(old), joined_us=mean(new), median_us=[median(old), median(new)],
                 wins=sum(b < a for a, b in zip(old, new)))
@@ -172,6 +178,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--layers", type=int, default=30, choices=range(1, 41))
     parser.add_argument("--repeat", type=int, default=48)
+    parser.add_argument("--history", action="store_true", help="compare joined kernels with and without SWA prefetch")
     parser.add_argument("--seed", type=int, default=175)
     opts = parser.parse_args()
     if opts.repeat < 2 or os.environ.get("TASK_QUEUE_ENABLE") != "0" or torch.npu.device_count() != 1:

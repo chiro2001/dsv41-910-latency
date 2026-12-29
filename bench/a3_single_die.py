@@ -9,7 +9,7 @@ from statistics import mean, median
 
 DEFAULT = Path(__file__).resolve().parents[1] / 'results' / 'a3_single_die.jsonl'
 FIELDS = {'series', 'device', 'run', 'length', 'seed', 'drafts', 'accepted', 'step_ns'}
-# Each run is a separate process. A/B are separate 910C samples.
+# Each run is a separate process. A/B are separate 910C samples. Keep session C in its own comparison.
 RUNS = {
     'previous': {'A': 1},
     's5': {'A': 2, 'B': 1},
@@ -42,6 +42,10 @@ RUNS = {
     'wkv3': {'A': 1},
     'wkv4': {'A': 1, 'B': 1},
     'wkv5': {'A': 1},
+    'index_control': {'C': 2},
+    'index_packed': {'C': 2},
+    'index_rank': {'C': 2},
+    'window_history': {'C': 2},
 }
 
 
