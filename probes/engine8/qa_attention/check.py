@@ -1,4 +1,4 @@
-"""Compare separate and joined T6 projection and attention graphs on one DIE."""
+"""Compare T6 projection and attention graph variants on one DIE."""
 import argparse
 import ctypes as c
 import json
@@ -38,8 +38,14 @@ def measure(args, ratio, sparse, stream):
     ptrlist = c.POINTER(c.c_void_p)
     signature = [
         c.c_void_p, c.c_int, c.c_int, c.c_int, ptrlist, Finish, Attention, c.c_int, c.c_int]
-    base = load('projection.so', 'launch_projection', signature)
-    candidate = load('history.so', 'launch_projection', signature) if args.history else base
+    base = load('retire.so' if args.retire else 'projection.so', 'launch_projection', signature)
+    if args.retire or args.mhc_no_l2:
+        lib = 'retire_mhc_no_l2.so' if args.retire else 'mhc_no_l2.so'
+        candidate = load(lib, 'launch_projection', signature)
+    elif args.history:
+        candidate = load('history.so', 'launch_projection', signature)
+    else:
+        candidate = base
     attend = load('attention.so', 'attn6v1_lx_' + ('sparse' if sparse else 'prefix'),
                   [c.c_void_p] + [c.c_int] * 8 + [ptrlist])
 
@@ -100,7 +106,12 @@ def measure(args, ratio, sparse, stream):
 
     refresh(-6)
     graphs = []
-    for joined, project in ((args.history, base), (True, candidate)):
+    paired = args.history or args.mhc_no_l2 or args.retire
+    variants = [(paired, base), (True, candidate)]
+    if args.retire:
+        # Check the new prefetch stage against the original joined path in warmup.
+        variants.append((True, load('projection.so', 'launch_projection', signature)))
+    for joined, project in variants:
         outs = {
             9: buf(bf, 6, 4, h), 10: buf(bf, 6, h),
             11: buf(torch.float, 192 + 6 * (20480 + 640 + 2560)),
@@ -139,48 +150,88 @@ def measure(args, ratio, sparse, stream):
                 fn(*params)
         graphs.append((graph, outs, scratch, calls))
 
-    def check(step):
+    def check(step, mode=1):
         for key, x in graphs[0][1].items():
-            y = graphs[1][1][key]
+            y = graphs[mode][1][key]
             # Only the four live regions of the mHC scratch array are defined.
             parts = [(0, 24), (32, 96), (128, 24), (160, 6)] if key == 11 else [(0, x.size(1))]
             for first, length in parts:
                 a, b = [t.narrow(1, first, length).contiguous().view(torch.uint8) for t in (x, y)]
                 if not torch.equal(a, b):
-                    raise AssertionError((ratio, sparse, step, key, first, int((a != b).sum())))
+                    detail = (ratio, sparse, step, key, first, int((a != b).sum()))
+                    if mode == 2:
+                        raise AssertionError(('retire vs original', *detail))
+                    raise AssertionError(detail)
 
     times = [[], []]
+    positions = [[], []]
     for step in range(-6, args.repeat):
         refresh(step)
-        ev = {}
-        for mode in rng.sample([0, 1], 2):
-            a, b = (torch.npu.Event(enable_timing=True) for _ in range(2))
-            a.record()
-            graphs[mode][0].replay()
-            b.record()
-            ev[mode] = a, b
+        if args.retire and step < 0:
+            graphs[2][0].replay()
+        # Preserve the original RNG sequence. In balanced mode both graphs
+        # see the same sequence, once per position, before reading any timer.
+        order = rng.sample([0, 1], 2)
+        if args.balanced:
+            order = [step % 2, 1 - step % 2]
+        orders = [order, order[::-1]] if args.balanced else [order]
+        events = []
+        for replay_order in orders:
+            for pos, mode in enumerate(replay_order):
+                a, b = (torch.npu.Event(enable_timing=True) for _ in range(2))
+                a.record()
+                graphs[mode][0].replay()
+                b.record()
+                events.append((mode, pos, a, b))
         stream.synchronize()
         check(step)
+        if args.retire and step < 0:
+            check(step, 2)
         if step >= 0:
-            for mode, (a, b) in ev.items():
-                times[mode].append(a.elapsed_time(b) * 1000 / layers)
+            samples = [[], []]
+            for mode, pos, a, b in events:
+                value = a.elapsed_time(b) * 1000 / layers
+                samples[mode].append(value)
+                positions[pos].append(value)
+            for mode in (0, 1):
+                times[mode].append(mean(samples[mode]))
     old, new = times
+    if args.balanced:
+        stats = {
+            "schedule": "ABBA_or_BAAB", "replays_per_input": 4,
+            "first_second_us": [mean(group) for group in positions],
+            "median_saved_us": median(a-b for a, b in zip(old, new)),
+        }
+    else:
+        stats = {}
+    if args.retire or args.mhc_no_l2:
+        return dict(ratio=ratio, sparse=sparse, layers=layers, pairs=args.repeat,
+                    history_stage='qb_retire' if args.retire else 'none',
+                    mhc_default_us=mean(old), mhc_no_l2_us=mean(new), median_us=[median(old), median(new)],
+                    wins=sum(b < a for a, b in zip(old, new)), **stats)
     if args.history:
         return dict(ratio=ratio, sparse=sparse, layers=layers, pairs=args.repeat,
                     joined_us=mean(old), history_us=mean(new), median_us=[median(old), median(new)],
-                    wins=sum(b < a for a, b in zip(old, new)))
+                    wins=sum(b < a for a, b in zip(old, new)), **stats)
     return dict(ratio=ratio, sparse=sparse, layers=layers, pairs=args.repeat,
                 separate_us=mean(old), joined_us=mean(new), median_us=[median(old), median(new)],
-                wins=sum(b < a for a, b in zip(old, new)))
+                wins=sum(b < a for a, b in zip(old, new)), **stats)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--layers", type=int, default=30, choices=range(1, 41))
     parser.add_argument("--repeat", type=int, default=48)
-    parser.add_argument("--history", action="store_true", help="compare joined kernels with and without SWA prefetch")
+    variant = parser.add_mutually_exclusive_group()
+    variant.add_argument("--history", action="store_true", help="compare joined kernels with and without SWA prefetch")
+    variant.add_argument("--mhc-no-l2", action="store_true", help="vary only the packed mHC weight cache hint")
+    variant.add_argument("--retire", action="store_true", help="vary the same hint with SWA reads after Q_B")
+    parser.add_argument("--balanced", action="store_true",
+                        help="run both orders on each input and average the two samples per graph")
     parser.add_argument("--seed", type=int, default=175)
     opts = parser.parse_args()
+    if opts.balanced and opts.repeat % 2:
+        parser.error("--balanced requires an even number of input pairs.")
     if opts.repeat < 2 or os.environ.get("TASK_QUEUE_ENABLE") != "0" or torch.npu.device_count() != 1:
         parser.error("Use one visible device, TASK_QUEUE_ENABLE=0 and at least two pairs.")
     torch.set_num_threads(1)

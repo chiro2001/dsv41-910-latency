@@ -152,6 +152,9 @@ __aicore__ inline void packed_mhc(GM_ADDR w, int id) {
     auto dst = LocalTensor<float>(TPosition::B1, 0, 32768);
     // [20,128,24,8] in GM. Padding to 32 is generated only in L1.
     auto src = gm<float>(w)[id * 24576];
+#if defined(LX_MHC_NO_L2)
+    src.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
+#endif
     DataCopy(dst, src, DataCopyParams{128, 24, 0, 8});
 }
 } // namespace

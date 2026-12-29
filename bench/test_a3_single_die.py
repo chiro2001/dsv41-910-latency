@@ -176,6 +176,15 @@ class ArchiveTest(unittest.TestCase):
             self.assertEqual((ref[0], ref[-1]), (count, cand[-1]))
             self.assertEqual(round((ref[1] - cand[1])*1000, 2), saved)
 
+    def test_packed_mhc_hint(self):
+        got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
+        for length, n, avg, p95, norm in [(128, 253, 6.2151, 7.3213, 749.9),
+                                          (2048, 248, 6.5525, 7.6383, 711.3)]:
+            row = got['retire_mhc_bypass', 'C', length]
+            self.assertEqual((row[0], round(row[1], 4), round(row[3], 4), round(row[4], 1)),
+                             (n, avg, p95, norm))
+            self.assertEqual(row[5], got['window_retire', 'C', length][5])
+
     def test_missing_and_duplicate(self):
         for rows in (self.rows[1:], self.rows + self.rows[:1]):
             with self.assertRaises(ValueError):

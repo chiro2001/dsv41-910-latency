@@ -48,6 +48,7 @@ RUNS = {
     'window_history': {'C': 2},
     'window_retire': {'C': 2},
     'window_recheck': {'C': 1},
+    'retire_mhc_bypass': {'C': 1},
 }
 
 
