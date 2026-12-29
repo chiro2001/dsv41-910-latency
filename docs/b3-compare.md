@@ -2,7 +2,7 @@
 
 先回答同一台 A2 上的两个问题。单卡跑完整 vLLM 时，CPU 是否让设备等待？保持模型分片不变，首次明显增加的等待出现在哪个物理规模？
 
-**当前只执行 06A。** 单卡上已有的 slot、sharepair、eppair 微测只能说明这些路径能复现。先测完整引擎，不重跑这些微测，不恢复旧任务，不加载真权重。06B、06C、06D 各有独立入口，前一档通过才启动下一档。一次只运行一个计时实验。
+**当前先看[06E 离线复核](#06e-离线复核)。** 下文 06A–D 是原有测试设计。 单卡上已有的 slot、sharepair、eppair 微测只能说明这些路径能复现。先测完整引擎，不重跑这些微测，不恢复旧任务，不加载真权重。06B、06C、06D 各有独立入口，前一档通过才启动下一档。一次只运行一个计时实验。
 
 | 任务 | 物理设备 | 执行和验收重点 |
 |---|---:|---|
@@ -10,6 +10,25 @@
 | 06B · P1 | 2 | 首次加入多进程和 HCCL，检查两个 rank 的到达偏差与归约 |
 | 06C · P1 | 4 | 检查增加参与者后出现的 CPU、NUMA、路由负载和通信长尾 |
 | 06D · P1 | 8 | 标准八进程 EP8，比较逐级增量和历史同口径 dummy 结果 |
+
+## 06E 离线复核
+
+使用新的代码副本，保留 d9ed699 的原干净工作树、镜像和结果目录。06A–D 会校验启动版本，同一个 OUT 中不能切换 revision。将 OUT 指向包含 one、two、four 等子目录的同一轮绝对路径。此命令只读已有 JSON，不读取模型，不使用 Docker 或设备，不更改原数据。四卡已完成时可以先复核到 four，即使八卡目录仍在写入。
+
+```bash
+: "${OUT:?原结果根目录的绝对路径}"
+python3 -B deploy/ascend/b3_review.py "$OUT" --through four
+# 已启动的八卡正式结束且生成 eight/summary.json 后才使用下一行
+python3 -B deploy/ascend/b3_review.py "$OUT" --through eight
+```
+
+按以下优先级汇总。仅记录数值、布尔值、档位和判断，不带路径、原文或摘要标识。
+
+1. **P0 贪心**　逐档检查 flags。cpu_l128_matches_canary 是 CPU 诊断时 off、fused、single 各两次 128→64 贪心相对该档原始 canary 的结果。若 off 自身出现 false，记录参考输出在诊断条件下未复现。两次均 true 也不能证明所有请求稳定。分别记录两个长度的 greedy_matches_off、greedy_candidates_equal、checked_steps。长度 2048 的原始 off 摘要未单独保存，只能复核记录的布尔值与两个候选是否一致。原始产物不含候选逐 token 前缀，首个不同 token 未知。
+2. **P0 判据**　checked_steps 只检查输入准备路径。温度 1 的 same_output 与 same_counters 独立列出，禁止据此解释温度 0 的分歧。不能仅凭卡数将差异归给浮点归约。未通过一致性的配置保留为观测值，不宣称已验证加速、精度通过或适合上线。完成复算的退出码只代表记录完整，需另看 flags。
+3. **P1 时间**　每档按模式和长度给出正式 mean_ms、p95_ms、seed_means、accept 和 norm4661。分别给出相邻档位正式均值的增量 delta_mean_ms，以及独立诊断中 rank 0 的五段增量 delta_device_rank0_ms。五段依次为 T6 前、T6、图间、T5、T5 后。cycle_ms 已包含五段。指出增长最大的设备窗口，并看 worker_skew_ms 中 execute、target、draft 到达偏差的均值与 P95。缺测字段标为未知。主机 after 和 lookup 可能与设备执行重叠，不能加到设备窗口上，也不能把差额全部归给 HCCL。
+
+出现缺档、原始记录与 summary 不符等错误，先保留报错并说明缺少的证据，不覆盖原件。
 
 ## 单卡启动
 

@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import b3_compare as b
+from b3_review import review
 
 
 class Task06(unittest.TestCase):
@@ -78,13 +79,14 @@ class Task06(unittest.TestCase):
             b.save(base/'bench'/'plan.json',dict(checkpoint=plan['checkpoint'], image_id=self.image,
                    devices=plan['devices'],kernel_cores='20',engram_nodes=plan['nodes'],profiles=[b.PROFILE],
                    prepare_overlay={p:plan['files'][p] for p in b.host.PREPARE_FILES}))
+        b.save(folder/'canary.json',dict(prompt=128,tokens=64,temperature=0,seed=77,output_sha256='a'*64))
         rows = []
         events = []
         for n,pre in [(128,''),(2048,'long_')]:
             for m,obj in [('single',result),('fused',result['fused_audit'])]:
                 obj[pre+'checked_steps'] = [8]*size
                 obj[pre+'greedy_match'] = True
-                rows.append(dict(prompt=n,mode='check-'+m,temperature=0,tokens=64,seed=77,
+                rows.append(dict(prompt=n,mode='check-'+m,temperature=0,tokens=64,seed=77,sha256='a'*64,
                                  coverage=[dict(checked=8)]*size))
             markers = ('execute','target_graph_in','target_graph_out','draft_graph_in','draft_graph_out')
             events.append(dict(prompt=n,details=[dict(rank=r,rows=[dict(t=6,k=5,new=0)]*10,
@@ -96,10 +98,10 @@ class Task06(unittest.TestCase):
             for seed in range(77,81):
                 for m in (b.MODES if seed%2 else b.MODES[::-1]):
                     rows.append(dict(prompt=n,seed=seed,mode=m,tokens=256,temperature=1,
-                        rank_means=[t]*size,step_ms=[t,t],sha256='hash',decode_tps=100.,
+                        rank_means=[t]*size,step_ms=[t,t],sha256='a'*64,decode_tps=100.,
                         counters={b.ACCEPTED:12,b.DRAFTS:4},coverage=[] if m=='off' else [dict(fallback=0)]*size))
         stats = {p:[1100,1100,0,0,0,0] for p in ('inputs','tables','metadata','engram')}
-        cpu = [dict(mode=m,repeat=i,ranks=[dict(rank=r,samples=[stats]) for r in range(size)])
+        cpu = [dict(mode=m,repeat=i,greedy_match=True,ranks=[dict(rank=r,samples=[stats]) for r in range(size)])
                for m in b.MODES for i in range(2)]
         b.save(folder/'prepare.json',result)
         (folder/'prepare-events.jsonl').write_text(''.join(json.dumps(dict(mode=m,**e))+'\n'
@@ -112,6 +114,59 @@ class Task06(unittest.TestCase):
             b.save(folder/'diagnostics.json',dict(timed=events))
         b.save(base/'summary.json',b.stage_summary(base,plan,size))
         return folder
+
+    def test_offline_review(self):
+        for name, size in b.STAGES.items():
+            self.fixture(name,size)
+        with patch.object(b, 'plan', side_effect=AssertionError('offline only')):
+            result = review(self.root,'eight')
+        self.assertEqual(list(result),list(b.STAGES))
+        self.assertTrue(all(not r['flags'] for r in result.values()))
+        self.assertNotIn('a'*64,json.dumps(result))
+        f = result['four']['lengths']['128']['modes']['fused']
+        self.assertEqual(f['delta_mean_ms'],2.)
+        self.assertEqual(f['delta_device_rank0_ms']['cycle_ms'],0.)
+        self.assertEqual(f['same_output'],[True]*4)
+        self.assertEqual(f['checked_steps'],[8]*4)
+        (self.root/'eight'/'summary.json').unlink()
+        self.assertNotIn('eight',review(self.root,'four'))
+        with self.assertRaises(FileNotFoundError):
+            review(self.root,'eight')
+
+    def test_review_does_not_equate_coverage_and_agreement(self):
+        p = self.fixture('one',1)
+        data = b.read(p/'prepare.json')
+        data['greedy_match'] = False
+        (p/'prepare.json').write_text(json.dumps(data))
+        for filename in ('prepare.jsonl','prepare-cpu.jsonl'):
+            path = p/filename
+            rows = [json.loads(s) for s in path.read_text().splitlines()]
+            if filename=='prepare.jsonl':
+                rows[0]['sha256'] = 'b'*64
+                rows[5]['sha256'] = 'c'*64
+            else:
+                rows[0]['greedy_match'] = False
+            path.write_text(''.join(json.dumps(row)+'\n' for row in rows))
+        (self.root/'one'/'summary.json').write_text(json.dumps(b.summary(p,1)))
+        out = review(self.root,'one')['one']
+        self.assertIn('off_differs_from_canary_in_cpu_probe',out['flags'])
+        self.assertIn('128_single_greedy_mismatch',out['flags'])
+        self.assertFalse(out['lengths']['128']['greedy_candidates_equal'])
+        f = out['lengths']['128']['modes']['fused']
+        self.assertTrue(f['greedy_matches_off'])
+        self.assertEqual(f['same_output'],[False,True,True,True])
+        self.assertEqual(out['lengths']['128']['modes']['single']['checked_steps'],[8])
+
+    def test_review_rejects_ambiguous_evidence(self):
+        p = self.fixture('one',1)
+        rows = [json.loads(line) for line in (p/'prepare.jsonl').read_text().splitlines()]
+        for pos, value, why in [(0,'0'*64,'canary'),(3,'1'*64,'Contradictory'),(5,'bad','digest')]:
+            edited = rows.copy()
+            edited[pos] = dict(edited[pos],sha256=value)
+            (p/'prepare.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in edited))
+            (self.root/'one'/'summary.json').write_text(json.dumps(b.summary(p,1)))
+            with self.assertRaisesRegex(ValueError,why):
+                review(self.root,'one')
 
     def test_compare(self):
         self.fixture('one',1)
