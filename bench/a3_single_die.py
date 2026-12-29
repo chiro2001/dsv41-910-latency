@@ -46,6 +46,8 @@ RUNS = {
     'index_packed': {'C': 2},
     'index_rank': {'C': 2},
     'window_history': {'C': 2},
+    'window_retire': {'C': 2},
+    'window_recheck': {'C': 1},
 }
 
 
@@ -83,6 +85,10 @@ def summarize(rows):
             labels.append('pool')
         for label in labels:
             by_group[r['series'], label, r['length']].append(r)
+        # The second history run was the first control of the next experiment.
+        # Include it once with the reverse-order recheck in this derived group.
+        if (r['series'], r['run']) in (('window_history', 2), ('window_recheck', 1)):
+            by_group['retire_control', r['device'], r['length']].append(r)
     for key, group in by_group.items():
         times = sorted(v for r in group for v in r['step_ns'])
         avg = mean(times) / 1e6

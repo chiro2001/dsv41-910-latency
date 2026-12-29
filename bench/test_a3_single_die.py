@@ -164,6 +164,18 @@ class ArchiveTest(unittest.TestCase):
             for series in ('index_control', 'index_packed'):
                 self.assertEqual(got[series, 'C', length][-1], ref[-1])
 
+    def test_retire_comparison(self):
+        got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
+        for length, count, avg, tail, norm, saved in [
+                (128, 506, 6.2117, 7.3387, 750.4, 12.88),
+                (2048, 496, 6.5843, 7.6832, 707.9, -19.43)]:
+            ref = got['retire_control', 'C', length]
+            cand = got['window_retire', 'C', length]
+            self.assertEqual((cand[0], round(cand[1], 4), round(cand[3], 4), round(cand[4], 1)),
+                             (count, avg, tail, norm))
+            self.assertEqual((ref[0], ref[-1]), (count, cand[-1]))
+            self.assertEqual(round((ref[1] - cand[1])*1000, 2), saved)
+
     def test_missing_and_duplicate(self):
         for rows in (self.rows[1:], self.rows + self.rows[:1]):
             with self.assertRaises(ValueError):
