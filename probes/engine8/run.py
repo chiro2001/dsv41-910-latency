@@ -1,4 +1,4 @@
-"""Measure V2 scheduling and graph replay on one or two *partial* TP8 workers."""
+"""Measure V2 scheduling and graph replay on partial TP8 workers."""
 import argparse
 import json
 import os
@@ -21,6 +21,42 @@ def steps(item):
     return ms
 
 
+def crossover(llm, sampling, tok, a, engine, warm):
+    """Match the eight-device ordinary requests and crossover in one engine."""
+    from diagnostics import _spans
+    from prepare_pair import run
+    from report import measure, ranks, save
+    folder=a.prepare_output
+    n=a.physical
+    save(folder/'canary.json',warm)
+    with (folder/'requests.jsonl').open('x') as f:
+        for length in (128,2048):
+            ids=engine.prompt(tok,length)
+            for i in range(a.repeat):
+                req=engine.generate(llm,sampling,ids,a.tokens,1.,77+i)
+                spans=measure(req,a.profile,'graph',physical=n)
+                print(json.dumps(req,allow_nan=False),file=f,flush=True)
+                print('Measured',length,i,'step_ms',mean(spans[0]),flush=True)
+    params=argparse.Namespace(**vars(a),draft='graph',weights='dummy',seed=77,
+                              temperature=1.,lengths='128,2048')
+    run(llm,sampling,tok,params,folder,engine.generate,engine.prompt,warm,physical=n)
+    # Do not insert diagnostic events between ordinary and crossover samples.
+    events=[]
+    for length in (128,2048):
+        llm.collective_rpc('lx_fetch',args=('events',))
+        req=engine.generate(llm,sampling,engine.prompt(tok,length),96,1.,77)
+        durations=measure(req,a.profile,'graph',physical=n)
+        details=ranks(req['details'],physical=n)
+        parts=[_spans(item,'graph') for item in details]
+        if any(len(x)!=len(durations[0]) for x in parts+durations):
+            raise RuntimeError('Unaligned partial-shard T6/T5 spans')
+        # Preserve relative host clocks alongside NPU intervals for offline
+        # diagnostics.worker_clocks, without attaching a profiler to timings.
+        events.append(dict(prompt=length,parts=parts,details=details))
+        emit(kind='diagnostic',prompt=length,parts=parts)
+    save(folder/'events.json',events)
+
+
 def launch(a):
     from comm910 import apply_mode
     hccl_env=apply_mode(a.hccl_mode)
@@ -33,12 +69,16 @@ def launch(a):
         if key.startswith('LX_'):
             del os.environ[key]
     os.environ.update(LX_PATCH='shard910',LX_SHARD8='1',DSV41_REAL_BENCH='1')
+    if a.prepare_t6:
+        os.environ['LX_SHARD_PREPARE']=str(a.physical)
     if not a.profile.endswith('-ep'):
         os.environ['LX_SHARD_LAYOUT']='tp'
         if a.w2_k==320:
             os.environ['LX_TP8_W2_PAD']='1'
     if a.sum_method!='native':
         os.environ['LX_SHARD_SUM']=a.sum_method
+    if a.engram_nodes:
+        os.environ['LX_ENGRAM_NODES']=a.engram_nodes
     engine.configure_profile(a,prefix='shard910,')
     if a.profile in REUSE_PROFILES and (not a.reject or a.shared_stream or a.validate_aux):
         raise ValueError('Use --reject and the standard worker streams with the reuse profile')
@@ -92,10 +132,21 @@ def launch(a):
         os.environ['LX_BOUNDARY']=a.boundary
     n=a.physical
     model=a.model.resolve()
-    cfg=json.loads((model/'config.json').read_text())['text_config']
+    metadata=json.loads((model/'config.json').read_text())
+    cfg=metadata.get('text_config',metadata)
     assert cfg['engram_vocab_size']==8192 and cfg['num_hidden_layers']==40
+    if a.prepare_t6:
+        from weights import dummy_snapshot
+        from placement910 import engram_plan
+        nodes=engram_plan(a.engram_nodes)
+        snapshot=dummy_snapshot(model,mounted=True)
+        a.prepare_output.mkdir(parents=True,exist_ok=True)
+        for name in ('prepare.json','prepare.jsonl','prepare-cpu.jsonl','prepare-events.jsonl','requests.jsonl',
+                     'canary.json','inspection.json','shard.json','events.json'):
+            if (a.prepare_output/name).exists():
+                raise FileExistsError(a.prepare_output/name)
     opts=engine.llm_options(argparse.Namespace(profile=a.profile,context=8192,memory=.91,
-                                              trust_remote_code=False,draft='graph'))
+                                              weights='dummy',trust_remote_code=False,draft='graph'))
     opts.update(model=str(model),worker_extension_cls='shard910.ShardTiming',
                 tensor_parallel_size=n,load_format='dummy',kv_cache_memory_bytes=1024*1024**2)
     if n==1:
@@ -128,6 +179,19 @@ def launch(a):
     tok=llm.get_tokenizer()
     warm=engine.generate(llm,SamplingParams,engine.prompt(tok,128),64,0.,77)
     emit(kind='warm',output=warm['output_sha256'])
+    if a.prepare_t6:
+        from board import classify
+        from report import check_inspection,save
+        soc=classify(inspection[0]['chip'])
+        if soc not in ('a2','a3'):
+            raise ValueError('Expected an A2 or A3 device')
+        check_inspection(inspection,a.profile,soc,2304,hccl_env,engram_nodes=nodes,physical=n)
+        save(a.prepare_output/'inspection.json',inspection)
+        save(a.prepare_output/'shard.json',dict(logical=8,physical=n,profile=a.profile,
+             hccl_env=hccl_env,shards=shards,engram_nodes=nodes,soc=soc,
+             kernel_cores=a.kernel_cores,kv_cache_memory_bytes=opts['kv_cache_memory_bytes'],
+             snapshot=snapshot,versions=engine.versions()))
+        return crossover(llm,SamplingParams,tok,a,engine,warm)
     for length in [128,2048]:
         ids=engine.prompt(tok,length)
         for k in range(a.repeat):
@@ -181,12 +245,17 @@ def launch(a):
         collect(llm,engine.generate,engine.prompt,SamplingParams,tok,a,a.record_routes,n)
 
 
-if __name__=='__main__':
+def options(argv=None):
     p=argparse.ArgumentParser()
-    p.add_argument('physical',type=int,choices=(1,2))
+    p.add_argument('physical',type=int,choices=(1,2,4))
     p.add_argument('--model',type=Path,default=Path('models/e384'))
     p.add_argument('--tokens',type=int,default=512)
     p.add_argument('--repeat',type=int,default=3)
+    p.add_argument('--prepare-t6',choices=['compare'],help='partial EP8 off/fused/single crossover')
+    p.add_argument('--prepare-output',type=Path,help='directory for crossover and raw request evidence')
+    p.add_argument('--prepare-cpu',action='store_true',help='append separate untimed host diagnostics')
+    p.add_argument('--prepare-events',action='store_true',help='append candidate event diagnostics with --prepare-cpu')
+    p.add_argument('--engram-nodes',help='eight-entry logical placement, uses the first N ranks')
     p.add_argument('--device-engram',action='store_true')
     p.add_argument('--share',help='W8A8 shared expert up,down modes')
     p.add_argument('--boundary',choices=['qa','gate','both'])
@@ -222,8 +291,23 @@ if __name__=='__main__':
                                         'fast-qb-wo-reuse-dq','fast-qb-wo-core-dq','fast-qb-wo-core-ep',
                                         'fast-qb-wo-overlap-ep','fast-qb-wo-overlap-dq',
                                         'fast-qb-wo-tail-ep','fast-qb-wo-tail-dq'],default='native-ep')
-    a=p.parse_args()
+    a=p.parse_args(argv)
     from report import CORE_PROFILES
+    if a.prepare_events and not (a.prepare_t6 and a.prepare_cpu):
+        p.error('--prepare-events requires --prepare-t6 compare and --prepare-cpu')
+    if a.prepare_t6:
+        if not __debug__ or (a.profile not in ('fast-qb-wo-overlap-ep','fast-qb-wo-tail-ep')
+                or not a.reject or a.tokens<64 or a.repeat<2 or a.prepare_output is None
+                or a.device_engram or a.share or a.boundary or a.dual is not None or a.paged
+                or a.prefix or a.wkv or a.shared_stream or a.resident_w1 or a.draft_bias
+                or a.validate_aux or a.extras or a.record_routes or a.profdir or a.profdir_long
+                or a.sum_method!='native'):
+            p.error('--prepare-t6 requires unmodified dummy overlap/tail EP shards, --reject, '
+                    '--tokens >=64, --repeat >=2, --prepare-output and enabled assertions')
+    elif a.physical==4:
+        p.error('Four physical ranks require --prepare-t6 compare')
+    elif a.prepare_output is not None or a.prepare_cpu or a.engram_nodes is not None:
+        p.error('--prepare-output, --prepare-cpu and --engram-nodes require --prepare-t6')
     if a.sum_method!='native' and (a.physical!=2 or a.profile not in CORE_PROFILES or not a.reject):
         p.error('--sum-method requires two physical ranks, a core profile and --reject')
     if a.kernel_cores!='auto' and a.profile not in CORE_PROFILES:
@@ -232,4 +316,8 @@ if __name__=='__main__':
         p.error('--rank-trace requires two physical ranks and both profile directories')
     if a.profdir and a.profdir_long and a.profdir.resolve()==a.profdir_long.resolve():
         p.error('Use separate output directories for the two profiles')
-    launch(a)
+    return a
+
+
+if __name__=='__main__':
+    launch(options())

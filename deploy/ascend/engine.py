@@ -372,6 +372,7 @@ def main():
     p.add_argument('--draft', choices=['graph', 'eager'], required=True)
     p.add_argument('--trust-remote-code', action='store_true')
     p.add_argument('--engram-nodes')
+    p.add_argument('--prepare-events',action='store_true',help='post-run candidate T6/T5 device events')
     p.add_argument('--prepare-cpu',action='store_true',help='post-run thread CPU, page faults and scheduling during T6')
     p.add_argument('--prepare-trace', action='store_true',
                    help='profile the audited candidate as well as the off control, after timing')
@@ -391,6 +392,8 @@ def main():
         if a.paired_dummy or a.profile=='check':p.error('Expected an independent model run')
     if a.paired_dummy and not (a.weights=='dummy' and a.soc=='a3' and a.profile!='check'):
         p.error('Only A3 dummy measurements may use a rendezvous')
+    if a.prepare_events and (a.prepare_t6!='compare' or not a.prepare_cpu or a.weights!='dummy'):
+        p.error('--prepare-events requires --weights dummy --prepare-t6 compare --prepare-cpu')
     if a.eval_prepare_t6 and (a.weights!='real' or not a.eval_prompts or a.prepare_t6!='compare'):
         p.error('Paired accuracy requires real weights, prompts and the compare audit')
     if a.weights=='dummy' and (a.eval_prompts or a.trust_remote_code):

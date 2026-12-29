@@ -112,7 +112,7 @@ def worker_clocks(details, draft):
     return result
 
 
-def stages(details, draft):
+def stages(details, draft, *, physical=8):
     """NPU main-stream event times. Never add overlapping per-operation durations."""
     names = ('before_target_ms', 'target_graph_ms', 'between_ms',
              'draft_graph_ms' if draft == 'graph' else 'draft_propose_ms', 'after_draft_ms')
@@ -125,7 +125,8 @@ def stages(details, draft):
         require(len(spans) == count, 'Unaligned rank diagnostic intervals')
         values = dict(zip(names, map(mean,zip(*spans))))
         means.append(dict(rank=item['rank'], cycle_ms=sum(values.values()), **values))
-    require([m['rank'] for m in means] == list(range(8)), 'Missing ranks in diagnostic events')
+    require(physical in (1,2,4,8) and [m['rank'] for m in means] == list(range(physical)),
+            'Missing ranks in diagnostic events')
     result = dict(samples=count, ranks=means)
     clocks = worker_clocks(details, draft)
     if clocks:

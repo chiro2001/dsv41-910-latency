@@ -52,6 +52,14 @@ fi
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
 export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
 unset LX_PATCH LX_QB_ROPE LX_WO8 LX_NZ8 LX_NZ5 LX_STREAM_EP LX_TP8_W2_PAD LX_EP_OVERLAP LX_TP_OVERLAP LX_TAIL
+if [[ $1 == shard-prepare ]]; then
+    shift
+    case "$1" in 1|2|4) physical=$1 ;; *) exit 2 ;; esac
+    shift
+    mkdir -p cache/{ascend,torch_extensions,triton,vllm}
+    export PYTHONPATH="$PWD/probes/engine8:$PYTHONPATH"
+    exec python3 -B -u probes/engine8/run.py "$physical" --model /weights --reject --prepare-output /results "$@"
+fi
 for flag in "$@"; do
     if [[ $flag == --operators && $1 != check ]]; then
         python3 -u deploy/ascend/engine.py "$@"

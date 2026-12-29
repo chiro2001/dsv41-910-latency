@@ -69,8 +69,9 @@ def save(path, data):
     tmp.replace(path)
 
 
-def ranks(items):
-    require(sorted(x['rank'] for x in items) == list(range(8)), 'Missing or duplicate TP8 rank')
+def ranks(items, *, physical=8):
+    require(physical in (1, 2, 4, 8) and sorted(x['rank'] for x in items) == list(range(physical)),
+            'Missing or duplicate TP8 rank')
     return sorted(items, key=lambda x: x['rank'])
 
 
@@ -90,7 +91,8 @@ def check_stream(item, rank, profile, *, run=False, draft='graph'):
                     'The stream worker requires AllGather with contiguous EP8 ownership.')
 
 
-def check_inspection(inspection, profile, soc, w2_k=None, hccl_env=None, sum_method='native', engram_nodes=None):
+def check_inspection(inspection, profile, soc, w2_k=None, hccl_env=None, sum_method='native', engram_nodes=None,
+                     *, physical=8):
     if engram_nodes is not None:
         require(isinstance(engram_nodes,list) and len(engram_nodes)==8 and
                 any(v is not None for v in engram_nodes) and all(
@@ -98,7 +100,7 @@ def check_inspection(inspection, profile, soc, w2_k=None, hccl_env=None, sum_met
     if w2_k is None:
         w2_k = 2304 if profile.endswith('-ep') else 288
     require(w2_k in ((2304,) if profile.endswith('-ep') else (288, 320)), 'Unexpected W2 physical K')
-    for item in ranks(inspection):
+    for item in ranks(inspection, physical=physical):
         if engram_nodes is not None or 'engram_placement' in item:
             from placement910 import check_allocations
             check_allocations(item,engram_nodes)
@@ -393,7 +395,7 @@ def decode_edges(record):
                 token_minus_t6_ms=1000*record['decode_s']-sum(t6))
 
 
-def measure(record, profile, draft):
+def measure(record, profile, draft, *, physical=8):
     """Return aligned intervals per rank. Final asynchronous flush may skip draft."""
     require(0 < record['decode_s'] <= record['elapsed_s'] and record['ttft_ms'] >= 0,
             'Invalid request timestamps')
@@ -402,8 +404,9 @@ def measure(record, profile, draft):
             0 <= c.get(ACCEPTED, -1) <= c[PROPOSED], 'Missing or invalid DSpark K=5 counters')
     spans = []
     ref = None
-    for item in ranks(record['details']):
-        check_hooks(item, profile, draft)
+    for item in ranks(record['details'], physical=physical):
+        # Partial worlds cannot exchange the full eight WKV checks.
+        check_hooks(item, profile, draft, probe_wkv=physical<8 and profile in WKV_PROFILES)
         if profile in WKV_PROFILES:
             require(item['hooks']['engram_tp8']['widths']==record['details'][0]['hooks'].get('engram_tp8',{}).get('widths'),
                     f'Engram shard widths disagree on rank {item["rank"]}')

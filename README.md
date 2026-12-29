@@ -1,6 +1,6 @@
 # DeepSeek V4.1 Flash on Ascend 910B / 910C
 
-**八卡测试入口**　先读[当前队列](docs/agent-next.md)。A2 见[任务 04](docs/quick-ep8.md)，有 16 个逻辑设备的 A3 见[两组八路交叉验证](docs/paired-a3.md)。`quick-check` 免编译、无模型。八卡筛选用 `--weights dummy`，真实权重验收可用 `--eval-prompts` 复用同一引擎。另见[单卡微基准](docs/micro-910.md)和[完整指南](docs/agent-bench8.md)。
+**八卡测试入口**　先读[当前队列](docs/agent-next.md)。A2 先做[任务 06 单卡 Host 优化](docs/b3-compare.md)，通过后再逐级扩到 2、4、8 张卡。A3 [两组八路交叉验证](docs/paired-a3.md)暂停。`quick-check` 免编译、无模型。八卡筛选用 `--weights dummy`，真实权重验收可用 `--eval-prompts` 复用同一引擎。另见[单卡微基准](docs/micro-910.md)和[完整指南](docs/agent-bench8.md)。
 
 **W4A8 低时延推理实验** · [MITNC-1.1](LICENSE) · [算子清单与 SuperKernel](docs/kernels-910.md) · [八卡验证计划](docs/tp8-plan.md) · [计时方法](docs/measurement.md)
 

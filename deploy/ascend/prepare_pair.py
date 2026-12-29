@@ -13,9 +13,15 @@ def describe(values):
                 p95=sorted(values)[math.ceil(.95*len(values))-1], norm4661=4661/mean(values))
 
 
-def check_coverage(req, mode, *, allow_short=False):
+def _rank_args(physical):
+    # The eight-rank overlay can still be used with an older image's report.py.
+    require(physical in (1, 2, 4, 8), 'Expected 1, 2, 4 or 8 physical ranks')
+    return {} if physical == 8 else {'physical': physical}
+
+
+def check_coverage(req, mode, *, allow_short=False, physical=8):
     data = []
-    for item in ranks(req['details']):
+    for item in ranks(req['details'], **_rank_args(physical)):
         stats = item.get('prepare_t6')
         if mode == 'off':
             require(stats is None, 'Control ran candidate code')
@@ -63,22 +69,26 @@ def check_coverage(req, mode, *, allow_short=False):
     return data
 
 
-def run(llm, sampling, tokenizer, args, folder, generate, prompt, canary):
+def run(llm, sampling, tokenizer, args, folder, generate, prompt, canary, *, physical=8):
     compare = args.prepare_t6 == 'compare'
+    rank_args = _rank_args(physical)
+    if physical < 8:
+        require(compare and args.weights == 'dummy' and args.draft == 'graph',
+                'Partial TP8 preparation is only for a dummy graph crossover')
     def switch(mode):
         if compare and mode not in ('off', 'cpu-on', 'cpu-off'):
             mode = 'pair-' + mode
         result = llm.collective_rpc('lx_prepare_t6', args=(mode,))
-        require(len(result)==8 and all(x==mode for x in result), 'Incomplete mode switch')
+        require(len(result)==physical and all(x==mode for x in result), 'Incomplete mode switch')
 
     def request(mode, n, count, temp, seed):
         switch(mode)
         rec = generate(llm, sampling, prompt(tokenizer, n), count, temp, seed)
-        coverage = check_coverage(rec, mode)
+        coverage = check_coverage(rec, mode, **rank_args)
         row = dict(mode=mode, prompt=n, seed=seed, tokens=count, temperature=temp,
                    sha256=rec['output_sha256'], counters=rec['counters'], coverage=coverage)
         if not mode.startswith('check'):
-            spans = measure(rec, args.profile, args.draft)
+            spans = measure(rec, args.profile, args.draft, **rank_args)
             row.update(step_ms=spans[0], decode_tps=(count-1)/rec['decode_s'],
                        rank_means=[mean(x) for x in spans])
         return row
@@ -95,6 +105,8 @@ def run(llm, sampling, tokenizer, args, folder, generate, prompt, canary):
         modes = ('off', args.prepare_t6)
     out = dict(profile=args.profile, weights=args.weights, candidate=args.prepare_t6,
                observed_only=True, lengths={})
+    if physical < 8:
+        out.update(physical=physical, logical=8)
     try:
         with (folder/'prepare.jsonl').open('x') as f:
             def audit_arm(arm, length, reference, fields):
@@ -115,7 +127,7 @@ def run(llm, sampling, tokenizer, args, folder, generate, prompt, canary):
             if args.prepare_t6 != 'slots' and '2048' in args.lengths.split(','):
                 switch('off')
                 long_ref = generate(llm, sampling, prompt(tokenizer, 2048), 64, 0., args.seed)
-                check_coverage(long_ref, 'off')
+                check_coverage(long_ref, 'off', **rank_args)
                 for arm in arms:
                     audit_arm(arm, 2048, long_ref, out if arm == modes[-1] else out['fused_audit'])
             for n in map(int, args.lengths.split(',')):
@@ -152,14 +164,25 @@ def run(llm, sampling, tokenizer, args, folder, generate, prompt, canary):
                         switch('cpu-on')
                         for i in range(2):
                             rec = generate(llm, sampling, prompt(tokenizer, 128), 64, 0., args.seed)
-                            check_coverage(rec, mode)
-                            data = host_details(rec)
+                            check_coverage(rec, mode, **rank_args)
+                            data = host_details(rec, **rank_args)
                             append(file, dict(mode=mode, repeat=i, ranks=data,
                                               greedy_match=rec['output_sha256']==canary['output_sha256']))
                             print('PREPARE_CPU', mode, i, 'metadata_us',
                                   [round(d['stats']['metadata']['wall_us'],1) for d in data], flush=True)
                     finally:
                         switch('cpu-off')
+        if getattr(args, 'prepare_events', False):
+            require(compare and args.weights=='dummy' and args.prepare_cpu, 'Expected dummy compare')
+            with (folder/'prepare-events.jsonl').open('x') as file:
+                for mode in ('fused','single'):
+                    switch(mode)
+                    for n in map(int, args.lengths.split(',')):
+                        llm.collective_rpc('lx_fetch',args=('events',))
+                        rec = generate(llm,sampling,prompt(tokenizer,n),96,args.temperature,args.seed)
+                        check_coverage(rec,mode,**rank_args)
+                        measure(rec,args.profile,args.draft,**rank_args)
+                        append(file,dict(mode=mode,prompt=n,details=rec['details']))
     finally:
         switch('off')
     (folder/'prepare.json').write_text(json.dumps(out, allow_nan=False, indent=2)+'\n')
@@ -204,10 +227,10 @@ def evaluate_pair(llm, sampling, prompts, candidate, folder, evaluate):
         switch('off')
 
 
-def host_details(rec):
+def host_details(rec, *, physical=8):
     phases = ('inputs','tables','metadata','engram')
     result = []
-    for d in ranks(rec['details']):
+    for d in ranks(rec['details'], **_rank_args(physical)):
         steps = [r for r in d['rows'] if (r['t'],r['k'],r['new']) == (6,5,0)]
         samples = [r.get('prepare_cpu',{}) for r in steps[3:-3]]
         expected = phases+('lookup',) if samples and 'lookup' in samples[0] else phases

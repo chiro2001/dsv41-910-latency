@@ -403,6 +403,7 @@ def run_one(a,flags,path,profile):
         cmd[pos:pos]=prepare_overlay()
         if a.prepare_t6:cmd+=['--prepare-t6',a.prepare_t6]
         if getattr(a,'prepare_cpu',False):cmd+=['--prepare-cpu']
+        if getattr(a,'prepare_events',False):cmd+=['--prepare-events']
         if getattr(a,'prepare_trace',False):cmd+=['--prepare-trace']
     if a.weights=='dummy':cmd+=['--weights','dummy']
     if getattr(a,'engram_nodes',None) and profile!='check':cmd+=['--engram-nodes',a.engram_nodes]
@@ -503,6 +504,7 @@ def main():
     p.add_argument('--timeout',type=int,default=7200,help='wall time limit per container in seconds')
     p.add_argument('--trust-remote-code',action='store_true')
     p.add_argument('--diagnose',action='store_true',help='after timing, repeat greedy requests and measure graph stages')
+    p.add_argument('--prepare-events',action='store_true',help='post-run candidate T6/T5 device events')
     p.add_argument('--prepare-cpu',action='store_true',help='post-run thread CPU, page faults and scheduling during T6')
     p.add_argument('--prepare-trace', action='store_true',
                    help='profile the audited candidate as well as the off control, after timing')
@@ -527,6 +529,8 @@ def main():
     if a.triton_cache and (a.action not in ('run','all','plan') or a.paired_dummy
                            or (a.weights != 'dummy' and not a.prepare_t6)):
         p.error('--triton-cache requires an independent dummy or T6 run')
+    if a.prepare_events and (a.prepare_t6!='compare' or not a.prepare_cpu or a.weights!='dummy'):
+        p.error('--prepare-events requires --weights dummy --prepare-t6 compare --prepare-cpu')
     if a.eval_prepare_t6 and (a.weights != 'real' or not a.eval_prompts or a.prepare_t6 != 'compare'):
         p.error('--eval-prepare-t6 requires --weights real --eval-prompts and --prepare-t6 compare')
     if a.prepare_trace and (not a.prepare_t6 or not (a.operators or a.rank_trace)):
@@ -679,6 +683,7 @@ def main():
         if a.compile_probe:plan['compile_probe']=a.compile_probe
         if a.prepare_t6:plan['prepare_t6']=a.prepare_t6
         plan['prepare_cpu']=a.prepare_cpu
+        if a.prepare_events:plan['prepare_events']=True
         plan['prepare_trace']=a.prepare_trace
         plan['prepare_overlay']={p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in PREPARE_FILES}
     if a.triton_cache or a.prepare_t6:

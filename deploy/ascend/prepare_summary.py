@@ -9,10 +9,10 @@ from statistics import mean, median
 PHASES = ('inputs', 'tables', 'metadata', 'engram')
 
 
-def cpu_summary(rows):
+def cpu_summary(rows, *, physical=8):
     """Compare the same rank's phases before taking the maximum across ranks."""
     rows = sorted(rows, key=lambda row: row['rank'])
-    if [r['rank'] for r in rows] != list(range(8)):
+    if physical not in (1, 2, 4, 8) or [r['rank'] for r in rows] != list(range(physical)):
         raise ValueError('Incomplete or duplicate T6 ranks')
     steps = [r['samples'] for r in rows]
     n = len(steps[0])
@@ -26,7 +26,7 @@ def cpu_summary(rows):
         if 'lookup' in phases:
             lookup.append(max(s['lookup'][0]/1000 for s in step))
         costs = [sum(s[p][0] for p in PHASES[:3])/1000 for s in step]
-        winner = max(range(8), key=costs.__getitem__)
+        winner = max(range(physical), key=costs.__getitem__)
         winners[winner] += 1
         front.append(costs[winner])
         spread.append(costs[winner]-median(costs))
@@ -72,6 +72,9 @@ def trace_details(folder, prompt, mode):
 
 def summarize(folder):
     result = json.loads((folder/'prepare.json').read_text())
+    physical = result.get('physical', 8)
+    if physical < 8:
+        print(physical, 'physical workers, logical TP8 dummy shards')
     mode = result['candidate']
     print(result['profile'], result['weights'], mode,
           'greedy', result['greedy_match'], result.get('long_greedy_match'))
@@ -108,7 +111,7 @@ def summarize(folder):
     if cpu.exists():
         for line in cpu.read_text().splitlines():
             d = json.loads(line)
-            print(d['mode'], d['repeat'], 'greedy', d['greedy_match'], cpu_summary(d['ranks']))
+            print(d['mode'], d['repeat'], 'greedy', d['greedy_match'], cpu_summary(d['ranks'], physical=physical))
 
 
 if __name__ == '__main__':
