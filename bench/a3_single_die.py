@@ -52,6 +52,8 @@ RUNS = {
     'retire_repeat': {'C': 2},
     'wo_a_l0': {'C': 1},
     'wo_gate_l0': {'C': 2},
+    'draft_pair_control': {'C': 1},
+    'draft_pair': {'C': 2},
 }
 
 
@@ -93,6 +95,10 @@ def summarize(rows):
         # Include it once with the reverse-order recheck in this derived group.
         if (r['series'], r['run']) in (('window_history', 2), ('window_recheck', 1)):
             by_group['retire_control', r['device'], r['length']].append(r)
+        # The first T5 control is already in the archive from the prior comparison.
+        if (r['series'], r['device'], r['run']) in (('retire_repeat', 'C', 2),
+                                                   ('draft_pair_control', 'C', 1)):
+            by_group['draft_pair_baseline', r['device'], r['length']].append(r)
     for key, group in by_group.items():
         times = sorted(v for r in group for v in r['step_ns'])
         avg = mean(times) / 1e6

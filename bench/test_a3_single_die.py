@@ -197,6 +197,36 @@ class ArchiveTest(unittest.TestCase):
                 self.assertEqual((round(avg, 4), round(p95, 4), round(norm, 1)), expected)
                 self.assertEqual(accept, got['window_retire', 'C', n][5])
 
+    def test_draft_pair_baseline(self):
+        got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
+        req = {(r['series'], r['run'], r['length'], r['seed']): r
+               for r in self.rows if r['device'] == 'C'}
+        controls = [('retire_repeat', 2), ('draft_pair_control', 1)]
+        for length, steps, before, after, wins, saved in [
+                (128, 506, (6.2206, 7.3214, 749.3), (6.2008, 7.3096, 751.7), 6, [21.61, 18.03]),
+                (2048, 496, (6.5661, 7.6554, 709.9), (6.5557, 7.6518, 711.0), 3, [23.97, -3.28])]:
+            baseline = got['draft_pair_baseline', 'C', length]
+            candidate = got['draft_pair', 'C', length]
+            for row, expected in ((baseline, before), (candidate, after)):
+                self.assertEqual(row[0], steps)
+                self.assertEqual((round(row[1], 4), round(row[3], 4), round(row[4], 1)), expected)
+            self.assertEqual(baseline[5], candidate[5])
+            self.assertEqual(got['draft_pair_control', 'C', length][0], steps // 2)
+            faster, deltas = 0, []
+            for run, (series, index) in enumerate(controls, start=1):
+                delta = count = 0
+                for seed in (77, 78, 79):
+                    a = req[series, index, length, seed]
+                    b = req['draft_pair', run, length, seed]
+                    self.assertEqual((a['drafts'], a['accepted']), (b['drafts'], b['accepted']))
+                    self.assertEqual(len(a['step_ns']), len(b['step_ns']))
+                    diff = sum(a['step_ns']) - sum(b['step_ns'])
+                    faster += diff > 0
+                    delta += diff
+                    count += len(a['step_ns'])
+                deltas.append(round(delta / count / 1000, 2))
+            self.assertEqual((faster, deltas), (wins, saved))
+
     def test_missing_and_duplicate(self):
         for rows in (self.rows[1:], self.rows + self.rows[:1]):
             with self.assertRaises(ValueError):
