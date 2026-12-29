@@ -38,9 +38,12 @@ def measure(args, ratio, sparse, stream):
     ptrlist = c.POINTER(c.c_void_p)
     signature = [
         c.c_void_p, c.c_int, c.c_int, c.c_int, ptrlist, Finish, Attention, c.c_int, c.c_int]
-    retire_stage = args.retire or args.token
-    base = load('retire.so' if retire_stage else 'projection.so', 'launch_projection', signature)
-    if args.token:
+    retire_stage = args.retire or args.token or args.early_kv
+    control = 'retire.so' if retire_stage else 'projection.so'
+    base = load('qb_token.so' if args.early_kv else control, 'launch_projection', signature)
+    if args.early_kv:
+        candidate = load('qb_early_kv.so', 'launch_projection', signature)
+    elif args.token:
         candidate = load('qb_token.so', 'launch_projection', signature)
     elif args.retire or args.mhc_no_l2:
         lib = 'retire_mhc_no_l2.so' if args.retire else 'mhc_no_l2.so'
@@ -163,7 +166,8 @@ def measure(args, ratio, sparse, stream):
                 if not torch.equal(a, b):
                     detail = (ratio, sparse, step, key, first, int((a != b).sum()))
                     if mode == 2:
-                        raise AssertionError(('retire vs original', *detail))
+                        label = 'token vs original' if args.early_kv else 'retire vs original'
+                        raise AssertionError((label, *detail))
                     raise AssertionError(detail)
 
     times = [[], []]
@@ -207,6 +211,11 @@ def measure(args, ratio, sparse, stream):
         }
     else:
         stats = {}
+    if args.early_kv:
+        return dict(ratio=ratio, sparse=sparse, layers=layers, pairs=args.repeat,
+                    history_stage='qb_retire', token_us=mean(old), early_kv_us=mean(new),
+                    median_us=[median(old), median(new)], mean_saved_us=mean(old) - mean(new),
+                    wins=sum(b < a for a, b in zip(old, new)), **stats)
     if args.token:
         return dict(ratio=ratio, sparse=sparse, layers=layers, pairs=args.repeat,
                     history_stage='qb_retire', retire_us=mean(old), token_us=mean(new),
@@ -235,6 +244,8 @@ if __name__ == "__main__":
     variant.add_argument("--mhc-no-l2", action="store_true", help="vary only the packed mHC weight cache hint")
     variant.add_argument("--retire", action="store_true", help="vary the same hint with SWA reads after Q_B")
     variant.add_argument("--token", action="store_true", help="compare token handoff to retire with default packed mHC caching")
+    variant.add_argument("--early-kv", action="store_true",
+                         help="compare early SWA and compressed KV loads to the same token handoff")
     parser.add_argument("--balanced", action="store_true",
                         help="run both orders on each input and average the two samples per graph")
     parser.add_argument("--seed", type=int, default=175)

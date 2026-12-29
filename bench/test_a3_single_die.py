@@ -197,30 +197,39 @@ class ArchiveTest(unittest.TestCase):
                 self.assertEqual((round(avg, 4), round(p95, 4), round(norm, 1)), expected)
                 self.assertEqual(accept, got['window_retire', 'C', n][5])
 
-    def test_single_owner_queries(self):
+    def check_query_pair(self, baseline, candidate, controls, expected):
         got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
         req = {(r['series'], r['run'], r['length'], r['seed']): r
-               for r in self.rows if r['series'] in ('token_control', 'token_query')}
-        self.assertEqual(len(req), 24)
-        for length, steps, before, after, saved in [
-                (128, 506, (6.2182, 7.3353, 749.6), (6.1820, 7.2904, 754.0), [59.245, 13.122]),
-                (2048, 496, (6.5859, 7.6906, 707.7), (6.5659, 7.6701, 709.9), [23.327, 16.715])]:
-            for variant, expected in [('token_control', before), ('token_query', after)]:
+               for r in self.rows if r['device'] == 'C'}
+        for length, steps, before, after, wins, saved in expected:
+            for variant, measured in [(baseline, before), (candidate, after)]:
                 n, mean, _, p95, tps, _ = got[variant, 'C', length]
                 self.assertEqual(n, steps)
-                self.assertEqual((round(mean, 4), round(p95, 4), round(tps, 1)), expected)
-            for run, target in enumerate(saved, 1):
-                delta = count = 0
+                self.assertEqual((round(mean, 4), round(p95, 4), round(tps, 1)), measured)
+            for run, (series, index) in enumerate(controls, start=1):
+                delta = count = faster = 0
                 for seed in (77, 78, 79):
-                    x = req['token_control', run, length, seed]
-                    y = req['token_query', run, length, seed]
+                    x = req[series, index, length, seed]
+                    y = req[candidate, run, length, seed]
                     self.assertEqual((x['drafts'], x['accepted']), (y['drafts'], y['accepted']))
                     self.assertEqual(len(x['step_ns']), len(y['step_ns']))
                     diff = sum(x['step_ns']) - sum(y['step_ns'])
-                    self.assertGreater(diff, 0)
+                    faster += diff > 0
                     delta += diff
                     count += len(x['step_ns'])
-                self.assertEqual(round(delta / count / 1000, 3), target)
+                self.assertEqual(faster, wins[run - 1])
+                self.assertEqual(round(delta / count / 1000, 3), saved[run - 1])
+
+    def test_single_owner_queries(self):
+        self.check_query_pair('token_control', 'token_query', [('token_control', 1), ('token_control', 2)], [
+            (128, 506, (6.2182, 7.3353, 749.6), (6.1820, 7.2904, 754.0), [3, 3], [59.245, 13.122]),
+            (2048, 496, (6.5859, 7.6906, 707.7), (6.5659, 7.6701, 709.9), [3, 3], [23.327, 16.715])])
+
+    def test_query_prefetch(self):
+        controls = [('token_query', 2), ('query_prefetch_control', 1)]
+        self.check_query_pair('query_prefetch_baseline', 'query_prefetch', controls, [
+            (128, 506, (6.1899, 7.2840, 753.0), (6.1727, 7.2927, 755.1), [2, 3], [9.245, 25.281]),
+            (2048, 496, (6.5689, 7.6782, 709.6), (6.5546, 7.6580, 711.1), [3, 3], [11.721, 16.880])])
 
     def test_draft_pair_baseline(self):
         got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
