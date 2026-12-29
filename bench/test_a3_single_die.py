@@ -231,6 +231,12 @@ class ArchiveTest(unittest.TestCase):
             (128, 506, (6.1899, 7.2840, 753.0), (6.1727, 7.2927, 755.1), [2, 3], [9.245, 25.281]),
             (2048, 496, (6.5689, 7.6782, 709.6), (6.5546, 7.6580, 711.1), [3, 3], [11.721, 16.880])])
 
+    def test_draft_prepare(self):
+        controls = [('query_prefetch', 2), ('draft_prepare_control', 1)]
+        self.check_query_pair('draft_prepare_baseline', 'draft_prepare', controls, [
+            (128, 506, (6.1741, 7.2584, 754.9), (6.1425, 7.2421, 758.8), [3, 3], [20.38, 42.867]),
+            (2048, 496, (6.5562, 7.658, 710.9), (6.5152, 7.5919, 715.4), [3, 3], [69.887, 12.198])])
+
     def test_draft_pair_baseline(self):
         got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
         req = {(r['series'], r['run'], r['length'], r['seed']): r

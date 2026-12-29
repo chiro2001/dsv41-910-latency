@@ -58,6 +58,8 @@ RUNS = {
     'token_query': {'C': 2},
     'query_prefetch_control': {'C': 1},
     'query_prefetch': {'C': 2},
+    'draft_prepare_control': {'C': 1},
+    'draft_prepare': {'C': 2},
 }
 
 
@@ -107,6 +109,10 @@ def summarize(rows):
         if (r['series'], r['device'], r['run']) in (('token_query', 'C', 2),
                                                    ('query_prefetch_control', 'C', 1)):
             by_group['query_prefetch_baseline', r['device'], r['length']].append(r)
+        # Reuse the last early-KV launch for the first draft-preparation comparison.
+        if (r['series'], r['device'], r['run']) in (('query_prefetch', 'C', 2),
+                                                   ('draft_prepare_control', 'C', 1)):
+            by_group['draft_prepare_baseline', r['device'], r['length']].append(r)
     for key, group in by_group.items():
         times = sorted(v for r in group for v in r['step_ns'])
         avg = mean(times) / 1e6
