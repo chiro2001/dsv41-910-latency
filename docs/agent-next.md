@@ -1,8 +1,34 @@
-# 当前任务 · A2 单卡 Host 优化与逐级扩卡
+# 当前任务 · A2 无权重快测
 
-**A2 当前优先做 06E 离线一致性和八卡异常复核。** 已经启动的连续复测允许自然结束，保留两次结果。不要再启动新任务、更新原工作树、改变原始目录、清缓存或改主机设置。A3 八路仍暂停。
+**06E 已结束，解除 A2 设备测试暂停，先做 06F。** 使用独立干净的 main 副本，保留上轮目录和环境。A3 八路仍暂停。先确认已获授权且设备空闲，沿用上轮逻辑设备顺序。禁止清缓存、规整内存、改绑核或加载真实权重。不重建镜像。
 
-## A2 · 06E 四卡分歧和八卡异常
+## A2 · 06F 主机查表与原生算子对照
+
+**P0** 在同一台 910B3 上顺序运行两项。第一项完成就单独给出查表快报，第二项不等反馈。两项各一轮，每项内部已有 32 个样本。使用原有 0.35 openEuler 基础镜像，只在查表时可能有首次 Triton 编译。不加载模型，无需启动 vLLM。每项均使用新的输出目录。不恢复历史任务。
+
+```bash
+set -euo pipefail
+umask 077
+: "${DEVICES:?原顺序的八个逻辑设备}" "${ROUND:?新整数轮号}"
+OUT="$PWD/runs/06f-r$ROUND"
+test ! -e "$OUT"
+mkdir -p "$OUT"
+common=(--soc a2 --version 0.35 --offline --comm-world 8 --devices "$DEVICES" --timeout 420)
+for part in host core; do
+    flags=()
+    if [[ $part == host ]]; then flags=(--host-path); fi
+    grep -E '^(allocstall[^ ]*|compact_(stall|success|fail)|pgmajfault) ' /proc/vmstat >"$OUT/$part.before" || true
+    env -u MODEL_DIR ./bench8.sh quick-check "${common[@]}" "${flags[@]}" --output "$OUT/$part"
+    grep -E '^(allocstall[^ ]*|compact_(stall|success|fail)|pgmajfault) ' /proc/vmstat >"$OUT/$part.after" || true
+    python3 -B deploy/ascend/feedback.py --quick "$OUT/$part" --round "$ROUND" --dest "$OUT/$part-report"
+done
+```
+
+1. 比较 `host/quick.json` 各逻辑 rank 的 `hbm_pair`、`uva_pair`、`uva_hot_pair`、`wall_hbm`、`wall_uva`、`wall_copy`、`submit2m`、`graph2m`、`local2m`。给出 rank 1、其余七路中位数及最慢 rank，分别列 P50 和 P95，单位 µs。设备成批查表与含同步的单次墙时分开。这里每头 131072 行，约 216 MiB 的两层表，UVA 与 HBM 使用不同入口。不能据此认定小表引擎的慢因。
+2. 比较 `core/quick.json` 的 `wo_b`、`w1_6`、`w2_6`、`copy128m`、`h2d2m` 和 `reduce88`。最后一项为整串归约，不能加回引擎时间。记录两个命令窗口的系统计数增量，包含初始化与释放。无前后读数写未知。它们无法单独证明稳态发生内存规整。
+3. 报告两份结果时分开标记 host 和 core。只提供脱敏数字，不提供设备地址、路径和日志。遇到失败留存第一条异常、失败阶段和已完成数据，不重试整轮。完成后检查最新任务页，已测项不重跑。
+
+## A2 · 06E 历史复核（已结束）
 
 1. **P0**　从独立副本先执行[离线复核](b3-compare.md#06e-离线复核)到 four，不等八卡。报告首个贪心分歧的模式及长度。输入准备覆盖与输出一致性分别判断。
 2. **P0**　检查八卡非零退出码。时钟警告本身不抛异常。按[八卡原始记录复查](b3-compare.md#八卡原始记录复查)定位第一个失败点，分别保留两次八卡结果。禁止手工生成缺失的成功标记。

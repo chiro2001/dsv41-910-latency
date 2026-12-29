@@ -1,12 +1,12 @@
 # DeepSeek V4.1 Flash on Ascend 910B / 910C
 
-**八卡测试入口**　先读[当前队列](docs/agent-next.md)。A2 当前做[任务 06E 离线复核](docs/b3-compare.md#06e-离线复核)。A3 [两组八路交叉验证](docs/paired-a3.md)暂停。`quick-check` 免编译、无模型。八卡筛选用 `--weights dummy`，真实权重验收可用 `--eval-prompts` 复用同一引擎。另见[单卡微基准](docs/micro-910.md)和[完整指南](docs/agent-bench8.md)。
+**八卡测试入口**　先读[当前队列](docs/agent-next.md)。A2 当前做[任务 06F 无权重快测](docs/agent-next.md)。A3 [两组八路交叉验证](docs/paired-a3.md)暂停。`quick-check` 不加载模型，查表可能首次编译。八卡筛选用 `--weights dummy`，真实权重验收可用 `--eval-prompts` 复用同一引擎。另见[单卡微基准](docs/micro-910.md)和[完整指南](docs/agent-bench8.md)。
 
 **W4A8 低时延推理实验** · [MITNC-1.1](LICENSE) · [算子清单与 SuperKernel](docs/kernels-910.md) · [八卡验证计划](docs/tp8-plan.md) · [计时方法](docs/measurement.md)
 
 本项目研究如何降低昇腾 A2 和 A3 上 DeepSeek V4.1 Flash 的单请求解码时延。目标配置为八路 TP8、BS=1、DSpark K=5，路由专家分别验证 EP8 与纯 TP8。仓库包含 Ascend C 算子、vLLM-Ascend worker 插件、路由回放和可离线复核的测量数据。
 
-**[A3 单 DIE 最新实测](docs/a3-single-die.md)**　单请求、DSpark K=5、真实拒绝采样。在投影预排基础上改进索引和滑窗历史 KV 预取。同一台 910C 两次独立启动，提前预取时 L128 / L2048 平均 **6.2117 / 6.5843 ms**，原预取时机为 **6.2245 / 6.5648 ms**。长输入保留原预取时机。预填充有额外还原开销，草稿预排增加 540 MiB。裁剪 dummy 模型模拟 EP8 的一个分片，不含八路通信。可[单测草稿 W1](probes/engine8/draft_w1/README.md)、[离线复算](bench/a3_single_die.py)、[单测投影和注意力](probes/engine8/qa_attention/README.md)、[单测共享下投影](probes/engine8/shared_down/README.md)、[单测 6V 注意力](probes/engine8/attention6/README.md)、[单测 W2](probes/engine8/w2_layout/README.md)、[单测 W1](probes/engine8/w1_stagger/README.md)或[单测 Engram WKV](probes/engine8/engram_wkv/README.md)。
+**[A3 单 DIE 最新实测](docs/a3-single-die.md)**　单请求、DSpark K=5、真实拒绝采样。在按行交接和提前读取 KV 的基础上合并草稿输入准备，两次启动合并后，L128 / L2048 平均 **6.1425 / 6.5152 ms**，P95 为 **7.2421 / 7.5919 ms**。可[核验草稿投影取行](probes/engine8/draft_ordered/README.md)。裁剪 dummy 模型模拟 EP8 的一个分片，不含八路通信。可[单测草稿 W1](probes/engine8/draft_w1/README.md)、[离线复算](bench/a3_single_die.py)、[单测投影和注意力](probes/engine8/qa_attention/README.md)、[单测共享下投影](probes/engine8/shared_down/README.md)、[单测 6V 注意力](probes/engine8/attention6/README.md)、[单测 W2](probes/engine8/w2_layout/README.md)、[单测 W1](probes/engine8/w1_stagger/README.md)或[单测 Engram WKV](probes/engine8/engram_wkv/README.md)。
 
 **[多层 SuperKernel 调度设计与两层验证](docs/superkernel-schedule.md)**　对比 20C/40V 与 24C/48V 的资源分配，说明 W2 在何时等待共享专家，并列出两层实测、跨构建回退和 64 GiB 显存限制。
 
