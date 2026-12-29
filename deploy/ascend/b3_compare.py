@@ -170,8 +170,7 @@ def shard_summary(first, inputs, size):
     return summary(path,size)
 
 
-def eight_summary(last, inputs):
-    bench = last/'bench'
+def eight_bench_summary(bench, inputs):
     actual = read(bench/'plan.json')
     require(actual['checkpoint']==inputs['checkpoint'] and actual['image_id']==inputs['image_id']
             and actual['devices']==inputs['devices'] and actual['kernel_cores']=='20'
@@ -179,6 +178,10 @@ def eight_summary(last, inputs):
             and actual['prepare_overlay']=={p:inputs['files'][p] for p in host.PREPARE_FILES},
             'Unexpected eight-rank launch')
     return summary(bench/PROFILE,8)
+
+
+def eight_summary(last, inputs):
+    return eight_bench_summary(last/'bench', inputs)
 
 
 def stage_summary(folder, inputs, size):

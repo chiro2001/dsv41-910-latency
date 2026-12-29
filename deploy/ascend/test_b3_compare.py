@@ -115,6 +115,62 @@ class Task06(unittest.TestCase):
         b.save(base/'summary.json',b.stage_summary(base,plan,size))
         return folder
 
+    def test_offline_eight_without_outer_summary(self):
+        for name, size in b.STAGES.items():
+            folder = self.fixture(name, size)
+        bench = folder.parent
+        (bench.parent/'summary.json').unlink()
+        plan = b.read(bench/'plan.json')
+        plan.update(soc='a2', revision='r', weights='dummy', lengths=[128,2048], tokens=256, repeat=4,
+                    seed=77, temperature=1, memory=.9, context=8192, draft='graph', diagnose=True,
+                    hccl_mode='inherit', sum_method='native', prepare_cpu=True, prepare_events=True,
+                    prepare_t6='compare', triton_cache=True, operators=False)
+        (bench/'plan.json').write_text(json.dumps(plan))
+        options = dict(model='/weights', load_format='dummy', quantization='ascend', tensor_parallel_size=8,
+                       max_num_seqs=1, enable_expert_parallel=True, engram_config={'cpu_offload':True},
+                       enable_prefix_caching=False, gpu_memory_utilization=.9, max_model_len=8192,
+                       speculative_config=dict(method='dspark', num_speculative_tokens=5,
+                                               draft_sample_method='probabilistic', enforce_eager=False))
+        done = dict(profile=b.PROFILE, versions={}, soc='a2', checkpoint=plan['checkpoint'],
+                    options=options, diagnose=True, sum_method='native', hccl_mode='inherit')
+        (bench/'check').mkdir()
+        b.save(bench/'check'/'done.json',dict(soc='a2',versions={},hccl='passed',chips=list(range(8)),
+                                             checkpoint=plan['checkpoint']))
+        b.save(folder/'done.json',done)
+        canary = b.read(folder/'canary.json')
+        canary.update(prompt_sha256='b'*64)
+        (folder/'canary.json').write_text(json.dumps(canary))
+        diag = b.read(folder/'diagnostics.json')
+        diag['greedy'] = [dict(canary, prompt=n) for n in (128,128,2048,2048)]
+        diag['greedy'][1]['output_sha256'] = 'c'*64
+        for r in diag['timed']:
+            r.update(prompt_sha256='b'*64, seed=77, tokens=96, temperature=1)
+        (folder/'diagnostics.json').write_text(json.dumps(diag))
+        with self.assertRaises(FileNotFoundError):
+            review(self.root,'eight')
+        with patch('b3_review.measure') as validate:
+            result = review(self.root, 'four', [bench])
+            self.assertEqual(validate.call_count, 2)
+            item = result['inspect_eight_1']
+            self.assertFalse(item['host_exit_verified'])
+            self.assertTrue(item['observed_only'])
+            self.assertEqual(item['unstable_lengths'], [128])
+            self.assertEqual(item['lengths']['128']['modes']['single']['delta_mean_ms'], 4.)
+            self.assertNotIn('b'*64,json.dumps(result))
+            self.assertFalse((bench.parent/'summary.json').exists())
+            with self.assertRaisesRegex(ValueError, 'Repeated directory'):
+                review(self.root,'four',[bench,bench])
+            with self.assertRaisesRegex(ValueError, 'through four'):
+                review(self.root,'eight',[bench])
+            for key, other in [('revision','s'),('weights','real'),('image_id','different')]:
+                (bench/'plan.json').write_text(json.dumps(dict(plan,**{key:other})))
+                with self.assertRaises(ValueError):
+                    review(self.root,'four',[bench])
+            (bench/'plan.json').write_text(json.dumps(plan))
+            (folder/'done.json').unlink()
+            with self.assertRaises(FileNotFoundError):
+                review(self.root,'four',[bench])
+
     def test_offline_review(self):
         for name, size in b.STAGES.items():
             self.fixture(name,size)

@@ -18,7 +18,7 @@
 ```bash
 : "${OUT:?原结果根目录的绝对路径}"
 python3 -B deploy/ascend/b3_review.py "$OUT" --through four
-# 已启动的八卡正式结束且生成 eight/summary.json 后才使用下一行
+# 仅当原始八卡任务正常退出并生成 eight/summary.json 时运行下一行
 python3 -B deploy/ascend/b3_review.py "$OUT" --through eight
 ```
 
@@ -29,6 +29,22 @@ python3 -B deploy/ascend/b3_review.py "$OUT" --through eight
 3. **P1 时间**　每档按模式和长度给出正式 mean_ms、p95_ms、seed_means、accept 和 norm4661。分别给出相邻档位正式均值的增量 delta_mean_ms，以及独立诊断中 rank 0 的五段增量 delta_device_rank0_ms。五段依次为 T6 前、T6、图间、T5、T5 后。cycle_ms 已包含五段。指出增长最大的设备窗口，并看 worker_skew_ms 中 execute、target、draft 到达偏差的均值与 P95。缺测字段标为未知。主机 after 和 lookup 可能与设备执行重叠，不能加到设备窗口上，也不能把差额全部归给 HCCL。
 
 出现缺档、原始记录与 summary 不符等错误，先保留报错并说明缺少的证据，不覆盖原件。
+
+### 八卡原始记录复查
+
+先查八卡启动终端里首个异常、完整错误类型和最后成功阶段。分别核对容器退出码、预检和测量组的 done.json、bench 下的汇总和外层 eight/summary.json。时钟采集在独立子进程中，映射不可用只会发出警告，时钟数据要标未知。不能据此解释主进程退出码 1，也不要把已写入的 done.json 当作整个任务成功。
+
+若八卡进程已经结束，保留原目录。每次把 BENCH 指向该次八卡实际包含 plan.json、check、fast-qb-wo-overlap-ep 的目录。原始逐级任务通常为 "$OUT/eight/bench"。单独补跑的目录按实际结构指定。两次分别运行，避免一个错误阻止另一次复核。
+
+```bash
+: "${OUT:?原来含 one、two、four 的结果根目录}"
+: "${BENCH:?八卡该次包含 plan.json 的目录}"
+python3 -B deploy/ascend/b3_review.py "$OUT" --through four --inspect-eight "$BENCH"
+```
+
+只读复算会检查原始主机版本、镜像、模型元数据、输入准备代码、预检记录、引擎选项和请求。它只报告 inspect_eight_1 诊断，始终保留 observed_only 为真和 host_exit_verified 为假。不会补写任何文件，不能替代正常验收。若启动版本或记录不一致，保留错误，分开列出能核对的项目。原始八卡的两次 off 贪心重放见 unstable_lengths 和 first_unstable_token。后者只覆盖有完整前缀记录的 off 重放。
+
+两次分别给出 off、fused、single 在两个长度的四个种子均值、P95、接受长度与 flags，给出 rank 0 设备五段及各 rank 到达偏差。inspect_eight_1 的增量参照四卡。两次八卡之间按相同模式、长度与种子另算差值。若已有主机数据，补充 metadata、lookup、after、缺页及各 NUMA 节点的变化。缺失项留空，不再开新测试补数据。各 rank 同步变慢也可能来自共同等待，暂不归因于缓存、通信或特定设备。
 
 ## 单卡启动
 

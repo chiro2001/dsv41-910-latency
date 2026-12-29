@@ -4,7 +4,9 @@ import json
 from pathlib import Path
 import re
 
-from b3_compare import MODES, PROFILE, STAGES, compare, read
+from b3_compare import MODES, PROFILE, STAGES, compare, eight_bench_summary, read
+from diagnostics import assess
+from report import measure, validate_options
 from weights import require
 
 PHASES = ('before_target_ms', 'target_graph_ms', 'between_ms', 'draft_graph_ms', 'after_draft_ms')
@@ -15,8 +17,7 @@ def signature(value):
     return value
 
 
-def review_stage(path, stage, previous):
-    folder = path/'bench'/PROFILE
+def review_stage(folder, stage, previous):
     warm = read(folder/'canary.json')
     require((warm['prompt'], warm['tokens'], warm['temperature'], warm['seed']) == (128, 64, 0, 77),
             'Unexpected greedy reference')
@@ -71,7 +72,38 @@ def review_stage(path, stage, previous):
     return dict(observed_only=True, flags=flags, cpu_l128_matches_canary=repeats, lengths=report)
 
 
-def review(root, through):
+def inspect_eight(bench, inputs, four):
+    """Read finished crossover files even if the host stopped before writing its outer summary."""
+    plan = read(bench/'plan.json')
+    expected = dict(soc='a2', weights='dummy', lengths=[128,2048], tokens=256, repeat=4,
+                    seed=77, temperature=1, memory=.9, context=8192, draft='graph', diagnose=True,
+                    hccl_mode='inherit', sum_method='native', prepare_cpu=True, prepare_events=True,
+                    prepare_t6='compare', triton_cache=True, operators=False)
+    for k, v in expected.items():
+        require(plan.get(k)==v, 'Unexpected eight-rank plan field: '+k)
+    require(plan['revision']==inputs['revision'], 'Different host revision')
+    folder = bench/PROFILE
+    check, done = read(bench/'check'/'done.json'), read(folder/'done.json')
+    require(check['hccl']=='passed' and len(check['chips'])==8 and done['profile']==PROFILE
+            and done['soc']==check['soc']=='a2' and done['versions']==check['versions']
+            and done['checkpoint']==check['checkpoint']==plan['checkpoint']
+            and done['sum_method']=='native' and done['hccl_mode']=='inherit'
+            and done['diagnose'] is True, 'Incomplete or mismatched device record')
+    validate_options(done['options'], PROFILE, plan)
+    data = eight_bench_summary(bench, inputs)
+    _, diagnostics = assess(read(folder/'diagnostics.json'), read(folder/'canary.json'),
+                            plan, {}, lambda r: measure(r, PROFILE, plan['draft']))
+    result = review_stage(folder, data, four)
+    result.update(source='raw_eight_diagnostics_only', host_exit_verified=False,
+                  unstable_lengths=diagnostics['unstable_lengths'],
+                  first_unstable_token=diagnostics['first_unstable_token'])
+    if result['unstable_lengths']:
+        result['flags'].append('unstable_off_greedy_replay')
+    return result
+
+
+def review(root, through, inspect=()):
+    require(not inspect or through=='four', 'Use --through four to inspect separate eight-rank files')
     keys = list(STAGES)
     limit = keys.index(through)+1
     before = keys[limit] if limit<len(keys) else None
@@ -80,8 +112,15 @@ def review(root, through):
     result = {}
     prev = None
     for name, data in stages.items():
-        result[name] = review_stage(root/name, data, prev)
+        result[name] = review_stage(root/name/'bench'/PROFILE, data, prev)
         prev = data
+    if inspect:
+        plans = read(root/'one'/'inputs.json')
+        seen = set()
+        for num, bench in enumerate(inspect, 1):
+            require(bench.resolve() not in seen, 'Repeated directory')
+            seen.add(bench.resolve())
+            result['inspect_eight_'+str(num)] = inspect_eight(bench, plans, prev)
     return result
 
 
@@ -89,5 +128,7 @@ if __name__=='__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('output', type=Path)
     p.add_argument('--through', choices=STAGES, required=True)
+    p.add_argument('--inspect-eight', type=Path, action='append', default=[], metavar='BENCH',
+                   help='Inspect a completed eight-rank bench directory separately, without a success claim')
     args = p.parse_args()
-    print(json.dumps(review(args.output, args.through), indent=2, allow_nan=False))
+    print(json.dumps(review(args.output, args.through, args.inspect_eight), indent=2, allow_nan=False))
