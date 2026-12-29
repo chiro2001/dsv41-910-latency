@@ -49,6 +49,9 @@ RUNS = {
     'window_retire': {'C': 2},
     'window_recheck': {'C': 1},
     'retire_mhc_bypass': {'C': 1},
+    'retire_repeat': {'C': 2},
+    'wo_a_l0': {'C': 1},
+    'wo_gate_l0': {'C': 2},
 }
 
 

@@ -185,6 +185,18 @@ class ArchiveTest(unittest.TestCase):
                              (n, avg, p95, norm))
             self.assertEqual(row[5], got['window_retire', 'C', length][5])
 
+    def test_wo_schedule_candidates(self):
+        got = {tuple(r[:3]): r[3:] for r in summarize(self.rows)}
+        for series, runs, short, long in [
+                ('retire_repeat', 2, (6.2170, 7.3531, 749.7), (6.5775, 7.6674, 708.6)),
+                ('wo_a_l0', 1, (6.2267, 7.3030, 748.5), (6.5707, 7.6661, 709.4)),
+                ('wo_gate_l0', 2, (6.2226, 7.3049, 749.0), (6.5775, 7.6736, 708.6))]:
+            for n, expected, count in [(128, short, 253), (2048, long, 248)]:
+                steps, avg, _, p95, norm, accept = got[series, 'C', n]
+                self.assertEqual(steps, count * runs)
+                self.assertEqual((round(avg, 4), round(p95, 4), round(norm, 1)), expected)
+                self.assertEqual(accept, got['window_retire', 'C', n][5])
+
     def test_missing_and_duplicate(self):
         for rows in (self.rows[1:], self.rows + self.rows[:1]):
             with self.assertRaises(ValueError):

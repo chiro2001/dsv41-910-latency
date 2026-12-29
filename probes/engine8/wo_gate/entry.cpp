@@ -14,7 +14,7 @@ std::vector<T> run(const T& wo_x, const T& wo_w, const at::TensorList x,
                    const T& packed, const T& bias, int64_t first, int64_t plan) {
     TORCH_CHECK(wo_x.device().type() == c10::DeviceType::PrivateUse1);
     TORCH_CHECK(x.size() == 9 && wo_x.sizes() == at::IntArrayRef({6, 1024}) && wo_x.scalar_type() == at::kBFloat16 && wo_x.is_contiguous());
-    TORCH_CHECK(wo_w.device()==wo_x.device() && plan>=0 && plan<2);
+    TORCH_CHECK(wo_w.device()==wo_x.device() && plan>=0 && plan<4);
     TORCH_CHECK(first>=0 && first<384 && first%48==0);
     TORCH_CHECK(wo_w.numel() == 5120 * 1024 && wo_w.scalar_type() == at::kBFloat16 && wo_w.is_contiguous());
     const int n = 6, width = 384;
