@@ -54,6 +54,8 @@ RUNS = {
     'wo_gate_l0': {'C': 2},
     'draft_pair_control': {'C': 1},
     'draft_pair': {'C': 2},
+    'token_control': {'C': 2},
+    'token_query': {'C': 2},
 }
 
 

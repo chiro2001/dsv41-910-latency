@@ -38,8 +38,11 @@ def measure(args, ratio, sparse, stream):
     ptrlist = c.POINTER(c.c_void_p)
     signature = [
         c.c_void_p, c.c_int, c.c_int, c.c_int, ptrlist, Finish, Attention, c.c_int, c.c_int]
-    base = load('retire.so' if args.retire else 'projection.so', 'launch_projection', signature)
-    if args.retire or args.mhc_no_l2:
+    retire_stage = args.retire or args.token
+    base = load('retire.so' if retire_stage else 'projection.so', 'launch_projection', signature)
+    if args.token:
+        candidate = load('qb_token.so', 'launch_projection', signature)
+    elif args.retire or args.mhc_no_l2:
         lib = 'retire_mhc_no_l2.so' if args.retire else 'mhc_no_l2.so'
         candidate = load(lib, 'launch_projection', signature)
     elif args.history:
@@ -106,9 +109,9 @@ def measure(args, ratio, sparse, stream):
 
     refresh(-6)
     graphs = []
-    paired = args.history or args.mhc_no_l2 or args.retire
+    paired = args.history or args.mhc_no_l2 or retire_stage
     variants = [(paired, base), (True, candidate)]
-    if args.retire:
+    if retire_stage:
         # Check the new prefetch stage against the original joined path in warmup.
         variants.append((True, load('projection.so', 'launch_projection', signature)))
     for joined, project in variants:
@@ -167,7 +170,7 @@ def measure(args, ratio, sparse, stream):
     positions = [[], []]
     for step in range(-6, args.repeat):
         refresh(step)
-        if args.retire and step < 0:
+        if retire_stage and step < 0:
             graphs[2][0].replay()
         # Preserve the original RNG sequence. In balanced mode both graphs
         # see the same sequence, once per position, before reading any timer.
@@ -185,7 +188,7 @@ def measure(args, ratio, sparse, stream):
                 events.append((mode, pos, a, b))
         stream.synchronize()
         check(step)
-        if args.retire and step < 0:
+        if retire_stage and step < 0:
             check(step, 2)
         if step >= 0:
             samples = [[], []]
@@ -204,6 +207,11 @@ def measure(args, ratio, sparse, stream):
         }
     else:
         stats = {}
+    if args.token:
+        return dict(ratio=ratio, sparse=sparse, layers=layers, pairs=args.repeat,
+                    history_stage='qb_retire', retire_us=mean(old), token_us=mean(new),
+                    median_us=[median(old), median(new)], mean_saved_us=mean(old) - mean(new),
+                    wins=sum(b < a for a, b in zip(old, new)), **stats)
     if args.retire or args.mhc_no_l2:
         return dict(ratio=ratio, sparse=sparse, layers=layers, pairs=args.repeat,
                     history_stage='qb_retire' if args.retire else 'none',
@@ -226,6 +234,7 @@ if __name__ == "__main__":
     variant.add_argument("--history", action="store_true", help="compare joined kernels with and without SWA prefetch")
     variant.add_argument("--mhc-no-l2", action="store_true", help="vary only the packed mHC weight cache hint")
     variant.add_argument("--retire", action="store_true", help="vary the same hint with SWA reads after Q_B")
+    variant.add_argument("--token", action="store_true", help="compare token handoff to retire with default packed mHC caching")
     parser.add_argument("--balanced", action="store_true",
                         help="run both orders on each input and average the two samples per graph")
     parser.add_argument("--seed", type=int, default=175)

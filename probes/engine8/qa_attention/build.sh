@@ -3,14 +3,14 @@ set -euo pipefail
 : "${ASCEND_HOME_PATH:?Source the CANN environment first}"
 cd "$(dirname "$0")"
 variant=${1:-}
-if (( $# > 1 )) || [[ $variant != "" && $variant != --history && $variant != --mhc-no-l2 && $variant != --retire ]]; then
-    echo "usage: bash build.sh [--history | --mhc-no-l2 | --retire]" >&2
+if (( $# > 1 )) || [[ $variant != "" && $variant != --history && $variant != --mhc-no-l2 && $variant != --retire && $variant != --token ]]; then
+    echo "usage: bash build.sh [--history | --mhc-no-l2 | --retire | --token]" >&2
     exit 2
 fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export PYTHONDONTWRITEBYTECODE=1
-if [[ $variant == --retire ]]; then
+if [[ $variant == --retire || $variant == --token ]]; then
     python3 -B emit.py "$work/attn" --retire
 else
     python3 -B emit.py "$work/attn"
@@ -26,9 +26,13 @@ case $variant in
     --mhc-no-l2)
         bisheng "${args[@]}" -DLX_MHC_NO_L2 -I. -I"$work/attn" join.asc -o mhc_no_l2.so "${libs[@]}"
         ;;
-    --retire)
+    --retire|--token)
         args+=(-DLX_SWA_RETIRE)
         bisheng "${args[@]}" -I. -I"$work/attn" join.asc -o retire.so "${libs[@]}"
-        bisheng "${args[@]}" -DLX_MHC_NO_L2 -I. -I"$work/attn" join.asc -o retire_mhc_no_l2.so "${libs[@]}"
+        if [[ $variant == --token ]]; then
+            bisheng "${args[@]}" -DLX_QB_TOKEN -I. -I"$work/attn" join.asc -o qb_token.so "${libs[@]}"
+        else
+            bisheng "${args[@]}" -DLX_MHC_NO_L2 -I. -I"$work/attn" join.asc -o retire_mhc_no_l2.so "${libs[@]}"
+        fi
         ;;
 esac
