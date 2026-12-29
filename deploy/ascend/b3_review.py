@@ -72,6 +72,27 @@ def review_stage(folder, stage, previous):
     return dict(observed_only=True, flags=flags, cpu_l128_matches_canary=repeats, lengths=report)
 
 
+def replay_verdict(bench, plan, diagnostics):
+    """A failed greedy replay is saved before report() raises. Never infer host status."""
+    path = bench/'summary.json'
+    if not path.exists():
+        return 'inner_summary_missing'
+    result = read(path)
+    require(result['soc']==plan['soc'] and result['image_id']==plan['image_id']
+            and result['weights']==plan['weights'] and list(result['profiles'])==[PROFILE]
+            and list(result['diagnostics'])==[PROFILE], 'Unrelated inner benchmark summary')
+    saved = result['diagnostics'][PROFILE]
+    for key in ('unstable_lengths','first_unstable_token'):
+        # A JSON round trip turns the integer prompt keys into strings.
+        require(saved[key]==json.loads(json.dumps(diagnostics[key])),
+                'Raw replay disagrees with inner benchmark summary: '+key)
+    unstable = bool(diagnostics['unstable_lengths'])
+    # Task 06D runs one dummy profile, hence no cross-profile comparisons.
+    require(result['failed_comparisons']==([PROFILE+'_unstable'] if unstable else []),
+            'Unexpected or inconsistent inner benchmark failures')
+    return 'off_greedy_replay_rejected' if unstable else 'no_replay_rejection'
+
+
 def inspect_eight(bench, inputs, four):
     """Read finished crossover files even if the host stopped before writing its outer summary."""
     plan = read(bench/'plan.json')
@@ -95,6 +116,7 @@ def inspect_eight(bench, inputs, four):
                             plan, {}, lambda r: measure(r, PROFILE, plan['draft']))
     result = review_stage(folder, data, four)
     result.update(source='raw_eight_diagnostics_only', host_exit_verified=False,
+                  inner_replay_verdict=replay_verdict(bench, plan, diagnostics),
                   unstable_lengths=diagnostics['unstable_lengths'],
                   first_unstable_token=diagnostics['first_unstable_token'])
     if result['unstable_lengths']:

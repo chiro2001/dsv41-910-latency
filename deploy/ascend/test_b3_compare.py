@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import b3_compare as b
-from b3_review import review
+from b3_review import replay_verdict, review
 
 
 class Task06(unittest.TestCase):
@@ -115,6 +115,26 @@ class Task06(unittest.TestCase):
         b.save(base/'summary.json',b.stage_summary(base,plan,size))
         return folder
 
+    def test_replay_verdict(self):
+        plan = dict(soc='a2',image_id=self.image,weights='dummy')
+        diag = dict(unstable_lengths=[2048],first_unstable_token={2048:12})
+        report = dict(**plan,profiles={b.PROFILE:{}},diagnostics={b.PROFILE:diag},
+                      failed_comparisons=[b.PROFILE+'_unstable'])
+        path = self.root/'summary.json'
+        b.save(path,report)
+        self.assertEqual(replay_verdict(self.root,plan,diag),'off_greedy_replay_rejected')
+        with self.assertRaisesRegex(ValueError, 'Raw replay'):
+            replay_verdict(self.root,plan,dict(diag,first_unstable_token={2048:13}))
+        with self.assertRaisesRegex(ValueError, 'Unrelated inner'):
+            replay_verdict(self.root,dict(plan,image_id='another'),diag)
+        report['failed_comparisons'] = []
+        path.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, 'inconsistent inner'):
+            replay_verdict(self.root,plan,diag)
+        diag.update(unstable_lengths=[],first_unstable_token={})
+        path.write_text(json.dumps(report))
+        self.assertEqual(replay_verdict(self.root,plan,diag),'no_replay_rejection')
+
     def test_offline_eight_without_outer_summary(self):
         for name, size in b.STAGES.items():
             folder = self.fixture(name, size)
@@ -153,6 +173,7 @@ class Task06(unittest.TestCase):
             self.assertEqual(validate.call_count, 2)
             item = result['inspect_eight_1']
             self.assertFalse(item['host_exit_verified'])
+            self.assertEqual(item['inner_replay_verdict'], 'inner_summary_missing')
             self.assertTrue(item['observed_only'])
             self.assertEqual(item['unstable_lengths'], [128])
             self.assertEqual(item['lengths']['128']['modes']['single']['delta_mean_ms'], 4.)

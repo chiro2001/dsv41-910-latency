@@ -44,6 +44,14 @@ python3 -B deploy/ascend/b3_review.py "$OUT" --through four --inspect-eight "$BE
 
 只读复算会检查原始主机版本、镜像、模型元数据、输入准备代码、预检记录、引擎选项和请求。它只报告 inspect_eight_1 诊断，始终保留 observed_only 为真和 host_exit_verified 为假。不会补写任何文件，不能替代正常验收。若启动版本或记录不一致，保留错误，分开列出能核对的项目。原始八卡的两次 off 贪心重放见 unstable_lengths 和 first_unstable_token。后者只覆盖有完整前缀记录的 off 重放。
 
+检查 inner_replay_verdict。八卡仅跑一个 dummy 组，report.py 会把不稳定的 off 重放写入内层 summary.json 的 failed_comparisons，然后主动报错。脚本会把该字段、不稳定长度和最早分歧位置与原始诊断交叉核对。
+
+| 结果 | 解释 |
+|---|---|
+| off_greedy_replay_rejected | 内层明确拒绝了不稳定的 off 重放。用终端异常确认它是否导致退出。 |
+| no_replay_rejection | 汇总未拒绝重放，若仍退出异常则继续查其他阶段。 |
+| inner_summary_missing | 没有内层汇总，查容器收尾、报错和校验流程。仅凭原始重放分歧无法确定退出点。 |
+
 两次分别给出 off、fused、single 在两个长度的四个种子均值、P95、接受长度与 flags，给出 rank 0 设备五段及各 rank 到达偏差。inspect_eight_1 的增量参照四卡。两次八卡之间按相同模式、长度与种子另算差值。若已有主机数据，补充 metadata、lookup、after、缺页及各 NUMA 节点的变化。缺失项留空，不再开新测试补数据。各 rank 同步变慢也可能来自共同等待，暂不归因于缓存、通信或特定设备。
 
 ## 单卡启动
