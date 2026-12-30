@@ -1,8 +1,63 @@
 # 当前任务 · A2 无权重快测
 
-**06F 已收到，请先完成 06G 四卡复现，然后只做一次 06H 八卡拷贝对照。已完成或已尝试的步骤不重跑。** 使用独立干净的 main 副本，保留上轮目录和环境。A3 八路仍暂停。先确认已获授权且设备空闲，沿用上轮逻辑设备顺序。禁止清缓存、规整内存、改绑核或加载真实权重。不重建镜像。
+**06F（R60）和 06H（R62）已收到，R61 报告 06G 预检因 `metadata_sha256` 不一致停止。请先按下方步骤核对 06G 元数据来源并执行一次四卡 `off` 复现（若确认无法复原原摘要则脱敏汇报差异项后跳过），随后只做一次 06I（宿主查表与拷贝的 CPU 亲和性交叉对照）。已完成项目不重跑。** 使用独立干净的 `main` 副本，保留上轮目录和环境。A3 八路仍暂停。先确认已获授权且设备空闲，沿用上轮逻辑设备顺序。禁止清缓存、规整内存、改主机系统设置或加载真实权重。不重建镜像。
 
-## A2 · 06H 同一批内存的并发和逐卡拷贝
+## A2 · 06G 四卡 off 贪心复现（预检分歧核对与执行）
+
+**P0** 经核对公开仓库提交历史，`deploy/ascend/weights.py` 中的 `dummy_snapshot` 自 `d9ed699` 至当前 `main` 无任何修改。因此 R61 观测到的 `checkpoint.metadata_sha256` 差异（旧 `501bc8b1...` 对当前 `eee50d36...`）并非快照代码演进所致，而是 `MODEL_DIR` 指向的元数据目录与原 `06` 轮次不同（例如不同版本元数据、`DUMMY_FILES` 可选文件 `chat_template.jinja` / `configuration.json` 增删，或原 `d9ed699-dirty` 工作树存在本地未提交改动）。
+
+1. **只读 CPU 核对（不占 NPU）**：在当前干净 `main` 副本上对本机已有的候选元数据目录逐一计算快照摘要，检查哪一份复现旧摘要 `501bc8b1...`；若原 `06` 轮次工作树仍保留，顺便只读检查其 `git diff -- deploy/ascend/weights.py`。
+   ```bash
+   python3 -B - "$CANDIDATE_MODEL_DIR" <<'PY'
+   import sys
+   sys.path.insert(0, "deploy/ascend")
+   import weights
+   print(weights.dummy_snapshot(sys.argv[1])["metadata_sha256"])
+   PY
+   ```
+2. **执行一次四卡复现**：若找到匹配旧摘要的元数据目录，将其设为 `MODEL_DIR`，按下方原命令先跑 `--plan` 核对四张设备且确认空闲后，只启动一次 `b3_replay.py`。复用原四卡镜像，不要修改 `b3_replay.py` 绕过校验。
+   ```bash
+   set -euo pipefail
+   umask 077
+   : "${BASE06:?含原 four/ 的 06 轮次根目录，不能用 06F 的 OUT}" "${ROUND:?新整数轮号}" "${MODEL_DIR:?复现旧摘要的元数据目录}"
+   export MODEL_DIR
+   NEW="$PWD/runs/06g-r$ROUND"
+   python3 -B deploy/ascend/b3_replay.py "$BASE06" "$NEW" --plan
+   # 核对四张设备后执行
+   python3 -B deploy/ascend/b3_replay.py "$BASE06" "$NEW"
+   ```
+3. **汇报与止损**：
+   - 执行成功后先报 L128、L2048 两次普通重放是否相同、两次 CPU 诊断是否相同、各自与本次首条参考的首个分歧位置，再报新旧 L128 参考是否相同。
+   - 若本机所有候选元数据目录均无法复现 `501bc8b1...`，仅脱敏回报 `DUMMY_FILES` 各文件是否存在及与旧快照的差异类别（不泄露本机路径，不绕过校验，不启动容器），直接转入 06I。
+
+## A2 · 06I 宿主查表与拷贝的 CPU 亲和性交叉对照
+
+**P0** 等 06G 退出并保留结果后执行（06G 跳过或失败不阻塞 06I）。禁止与其他设备测试并行。全程仅用已有 0.35 openEuler 基础镜像，不加载模型、不拉权重、不启动 vLLM。
+
+- **动机**：06H 已证实设备内 `local2m` 全卡稳定在 36–38 µs、单卡 `graph2m` 慢 rank 随会话迁移且换图可恢复（无 16.7 ms 突发），而 06F 的 `host` 路径（含 216 MiB `HostUvaBuffer` 表）同时复现了 rank 1 查表/同步慢 2–3× 与 rank 4 的 16.7 ms `graph2m`。本项使用仓库既有的 `quick-check --host-path --host-nodes ... --host-cross ...`（`stage_version=3`，详见[交换 CPU 节点](quick-ep8.md#04e-交换-cpu-节点)），在同一进程内固定图检验 CPU 亲和性与首次触页位置对 `dma2m`、`uva` 和 `reg` 的因果影响。
+- **执行**：仅在本地只读查出 8 张逻辑设备按顺序对应的近端 CPU NUMA 节点，组成逗号分隔列表 `HOST_NODES`；再构造对调/远端节点列表 `SWAP_NODES`（`SWAP_NODES != HOST_NODES`，至少对调 06F/06H 观测到的慢 rank 与快 rank 所在节点；节点编号保留在本地，不写入回传文本）。依次运行 `cross-ab` 与 `cross-ba` 各一次：
+  ```bash
+  set -euo pipefail
+  umask 077
+  : "${DEVICES:?06F/06H 的八个逻辑设备，沿用原顺序}" "${ROUND:?新整数轮号}"
+  : "${HOST_NODES:?8 个逻辑设备各自近端 CPU 节点，逗号分隔}" "${SWAP_NODES:?对调或远端 CPU 节点，逗号分隔}"
+  [[ "$HOST_NODES" != "$SWAP_NODES" ]]
+  OUT="$PWD/runs/06i-r$ROUND"
+  test ! -e "$OUT"
+  mkdir -p "$OUT"
+  common=(--soc a2 --version 0.35 --offline --comm-world 8 --devices "$DEVICES" --timeout 600)
+  env -u MODEL_DIR ./bench8.sh quick-check --host-path \
+    --host-nodes "$HOST_NODES" --host-cross "$SWAP_NODES" "${common[@]}" --output "$OUT/cross-ab"
+  python3 -B deploy/ascend/feedback.py --quick "$OUT/cross-ab" --round "$ROUND" --dest "$OUT/cross-ab-report"
+  env -u MODEL_DIR ./bench8.sh quick-check --host-path \
+    --host-nodes "$SWAP_NODES" --host-cross "$HOST_NODES" "${common[@]}" --output "$OUT/cross-ba"
+  python3 -B deploy/ascend/feedback.py --quick "$OUT/cross-ba" --round "$ROUND" --dest "$OUT/cross-ba-report"
+  ```
+- **汇报要点**：
+  - 分别标出 `cross-ab` 与 `cross-ba` 的 `stage_version=3`、27 项完整度；给出全部 8 个逻辑 rank 中最慢 rank、对调伙伴和对照 rank 在 `dma2m_{a_a,a_b,a_again,b_a}`、`uva_{a_a,a_b,a_again,b_a}`、`reg_{a_a,a_b,a_again,b_a}`、`local2m` 上的 P50 / P95（单位 µs）。
+  - 明确回答：(1) 近端绑定下（`a_a` in `cross-ab`）是否消除 2–3× 查表偏斜与 16 ms 级 `dma2m` 突发；(2) `a_a → a_b → a_again`（固定源/图、切换调用线程）与 `a_a` 对 `b_a`（固定调用线程、切换分配位置）哪一项主导慢态；(3) 只报脱敏数字、逻辑 rank 和锁页状态，不报物理节点编号与映射地址。完成后待命，不重试、不开新引擎。
+
+## A2 · 06H 同一批内存的并发和逐卡拷贝（已完成，R62）
 
 **P0** 等 06G 退出并保留结果后执行。06G 如失败也可以独立测 06H。禁止和别的设备测试同时跑。全程只用已有 0.35 openEuler 基础镜像，不拉权重，不启动 vLLM。若 06F 的逐 rank 快报尚未复核，另用下方离线脚本补齐 rank 1 和 4 的数字，勿重跑 06F。
 
