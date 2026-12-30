@@ -1,0 +1,299 @@
+--- a/gate/gate.asc
++++ b/gate/gate.asc
+@@ -1,15 +1,146 @@
+-// FFN mHC 204 + gate projection + fused Top6 routing + W1 INT4 nibble quantization.
+-// Round 4 Phase 2 (r4_v2c_q15):
+-// - launch_gate: backward-compatible v03_wnc path (T6:384 and T5:128).
+-// - launch_gate_route: single-stream single-MIX T6:384 (ids: 36 INT32, unchanged).
+-// - launch_gate_route_quant: single-stream single-MIX T6:384 fusing Top6 + 48-bit
+-//   local expert mask (ids: 48 INT32 = 36 ids + 6 UINT64 masks) + W1 INT4 activation
+-//   quantization (bits: 6*5120 int8, q_scale: 6 float) on AIV 30..35 in Phase 3
+-//   directly from normalize()'s UB output yb (0 extra GM reads, 100% hidden behind finish).
+-// - Explicit GM_ADDR y passed from host a[10] (with contiguity assertion) to eliminate
+-//   mssanitizer's contiguous-buffer slice OOB false-positives on vector.h:158.
++// T6 八路 BF16 规约、残差折叠、mHC、门控和量化。
+ #include "cube.h"
+ #include "fast/vector.h"
+ #include <cstdio>
++#define LX_FAST8_GRAPH
++#define LX_FAST8_GROUPED
++#include "transfer.h"
++namespace route165 {
++constexpr int W=8, MAXEL=1024, LANE=128, SLAB=65536;
++constexpr int BANK=2*SLAB+2*1024, STAMP=2*BANK, BAD=STAMP+48*LANE;
++__aicore__ inline void fault(GM_ADDR stats,int block,int gen,int sender){
++    auto p=gm<int>(stats+BAD+block*LANE);
++    p.SetValue(0,1);
++    p.SetValue(1,gen);
++    p.SetValue(2,sender);
++    invalidate(p);
++}
++__aicore__ inline GM_ADDR addr(GM_ADDR table,int idx) {
++    return (GM_ADDR)(uintptr_t)gm<uint64_t>(table).GetValue(idx);
++}
++#if defined(LX_FAST8_GROUPED) || defined(LX_SWEEP_GROUPS)
++// A marker is visible only after all payload writes in its group finish.
++// Every peer gets its own generation marker. Buffer reuse and receive order
++// are unchanged. The final group can be shorter than Batch.
++template<int Batch>
++__aicore__ inline void publish(GM_ADDR table, int base, int block, int rank, int order,
++                                int off, int len, LocalTensor<B> input, LocalTensor<int> tick) {
++    static_assert(Batch == 1 || Batch == 2 || Batch == 4 || Batch == 7);
++#pragma unroll
++    for(int start=0;start<7;start+=Batch) {
++#pragma unroll
++        for(int j=0;j<Batch;j++) if(start+j<7){
++            int peer=(rank+1+(order+start+j)%7)&7;
++            auto dst=addr(table,peer)+base;
++            DataCopy(gm<B>(dst)[off],input[rank*len],len);
++        }
++        fence<HardEvent::MTE3_S>();fence<HardEvent::S_MTE3>();
++#pragma unroll
++        for(int j=0;j<Batch;j++) if(start+j<7){
++            int peer=(rank+1+(order+start+j)%7)&7;
++            auto dst=addr(table,peer)+base;
++            DataCopy(gm<int>(dst+SLAB+block*LANE),tick,8);
++        }
++    }
++}
++#endif
++template<int Parts, int Batch=7> __aicore__ inline void fan(GM_ADDR x, GM_ADDR y, GM_ADDR table, GM_ADDR state, int rank,int toks,int kind, GM_ADDR R,GM_ADDR PRE,GM_ADDR POST,GM_ADDR COMB){
++    const int block=GetBlockIdx();
++    const int len=(toks*5120)/Parts, off=len*block;
++    auto epoch=gm<int>(state+STAMP+block*LANE);
++    invalidate(epoch);
++    int gen=epoch.GetValue(0)+1;
++    epoch.SetValue(0,gen);invalidate(epoch);
++    static_assert(Parts==30 && 6*5120/Parts==MAXEL);
++    static_assert(524288+BANK+SLAB+24*LANE<=786432);
++    static_assert(786432+BANK+SLAB+30*LANE<=1048576);
++    const int base=786432+(gen&1)*BANK;
++    auto input=ub<B>(98304,MAXEL*8);
++    auto val=ub<float>(131072,MAXEL*8);
++    auto result=ub<B>(2048,MAXEL);
++    auto tick=ub<int>(190*1024,8);
++    Duplicate(tick,gen,8);
++    DataCopy(input[rank*len],gm<B>(x)[off],len);
++    fence<HardEvent::V_MTE3>();
++    fence<HardEvent::MTE2_MTE3>();
++    int order=kind ? (block%7) : 0;
++#if defined(LX_FAST8_GROUPED) || defined(LX_SWEEP_GROUPS)
++    publish<Batch>(table,base,block,rank,order,off,len,input,tick);
++#else
++    for(int delta=0;delta<7;delta++) {
++        int peer=(rank+1+(order+delta)%7)&7;
++        auto dst=addr(table,peer)+base;
++        DataCopy(gm<B>(dst)[off],input[rank*len],len);
++        fence<HardEvent::MTE3_S>();fence<HardEvent::S_MTE3>();
++        DataCopy(gm<int>(dst+SLAB+block*LANE),tick,8);
++    }
++#endif
++    // Five 1024-wide tiles per token, at most 30 resident blocks on A3.
++    constexpr int S = 5;
++    constexpr int D = H/S;
++    const uint32_t idx = block, t = idx/S, lane = idx%S;
++    const uint32_t xo = t*H + lane*D, ro = t*4*H + lane*D;
++    const BinaryRepeatParams bc{1,1,0,8,8,0};
++    const DataCopyParams rows{4, D/16, (H-D)/16, 0};
++    const DataCopyParams rows_out{4, D/16, 0, (H-D)/16};
++    auto coeff = ub<float>(0,32);
++    auto scale = ub<float>(256,256);
++    auto raw = ub<B>(2048, 6*D);
++    auto xf = ub<float>(16384, 6*D);
++    auto dst = ub<float>(40960, 4*D);
++    auto p = ub<float>(57344, 4*D);
++    auto newr = ub<B>(73728,4*D);
++    auto yf = ub<float>(81920,D);
++    auto yb = ub<B>(86016,D);
++    auto sq = ub<float>(90112,D);
++    auto rm = ub<float>(94208,128);
++
++    DataCopyPad(coeff, gm<float>(PRE)[t*4], DataCopyExtParams{1,16,0,0,0},
++                DataCopyPadExtParams<float>{false,0,0,0.f});
++    DataCopyPad(coeff[8], gm<float>(POST)[t*4], DataCopyExtParams{1,16,0,0,0},
++                DataCopyPadExtParams<float>{false,0,0,0.f});
++    DataCopy(coeff[16],gm<float>(COMB)[t*16],16);
++
++    DataCopy(raw[D],gm<B>(R)[ro],rows);
++
++    bool ok=true;
++    for(int delta=1;delta<8;delta++){
++        // Each block receives from the sender that publishes to it first.
++        int peer=(rank+7-(order+delta-1)%7)&7;
++        auto in=addr(table,W+peer)+base;
++        if(!wait_for(gm<int>(in+SLAB+block*LANE),gen)){
++            fault(state,block,gen,peer);
++            ok=false;
++            break;
++        }
++        fence<HardEvent::S_MTE2>();
++        DataCopy(input[peer*len],gm<B>(in)[off],len);
++    }
++    fence<HardEvent::MTE2_V>();
++    fence<HardEvent::MTE3_V>();
++    if(ok){
++            // Pair adjacent ranks, rounding to BF16 at each internal node.
++            // Pack the first four pair results in lanes 0..3, then reduce 4 -> 2 -> 1.
++            Cast(val,input,RoundMode::CAST_NONE,len*8);
++            vbar();
++            for(int k=0;k<4;k++) Add(val[2*k*len],val[2*k*len],val[(2*k+1)*len],len);
++            vbar();
++            for(int k=0;k<4;k++) Cast(input[k*len],val[2*k*len],RoundMode::CAST_RINT,len);
++            vbar();Cast(val,input,RoundMode::CAST_NONE,4*len);
++            vbar();
++            Add(val,val,val[len],len);
++            Add(val[2*len],val[2*len],val[3*len],len);
++            vbar();Cast(input,val,RoundMode::CAST_RINT,len);
++            Cast(input[len],val[2*len],RoundMode::CAST_RINT,len);
++            vbar();Cast(val,input,RoundMode::CAST_NONE,2*len);
++            vbar();Add(val,val,val[len],len);
++            vbar();Cast(result,val,RoundMode::CAST_RINT,len);
++        fence<HardEvent::V_MTE3>();
++        DataCopy(gm<B>(y)[off],result,len);
++    }
++    PipeBarrier<PIPE_ALL>();
++}
++}
++
+ #include <cstdlib>
+
+@@ -18,4 +149,6 @@
+ constexpr int GATE_B = 192 * 1024;
+ static_assert(GATE_B + W * H * sizeof(B) == 512 * 1024);
++// 早取从 256 KiB 开始，低 64 KiB 须在 mHC L1B 最后一次 MTE1 后复用。
++static_assert(GATE_B + W * 1024 * sizeof(B) >= 131072 + 32768 * sizeof(float));
+ constexpr float NE = 1.e-20f;
+
+@@ -82,5 +215,5 @@
+ }
+
+-// project() with overlapped gate_read (Early=2048, Mid1=2048, Mid2=1024 -> Prefix=0)
++// project() with overlapped gate_read (Early=4096, Mid1=0, Mid2=1024 -> Prefix=0)
+ template<int Early, int Prefix>
+ __aicore__ inline void project_ovl(GM_ADDR TMP, GM_ADDR proj, int n, int bid, int width) {
+@@ -343,11 +476,11 @@
+ // Fused Gate + Top6 (+ optional 48-bit mask & W1 INT4 quantization) single-stream single-MIX kernel (T6: 6x384)
+ template<bool DO_QUANT>
+-__global__ __aicore__ void lxr_ffn_gate_route_t6(
++__global__ __aicore__ void gate165_2(
+     GM_ADDR x, GM_ADDR r, GM_ADDR pre, GM_ADDR post, GM_ADDR comb,
+     GM_ADDR w, GM_ADDR scale, GM_ADDR base, GM_ADDR gamma,
+     GM_ADDR nr, GM_ADDR y, GM_ADDR np, GM_ADDR proj,
+     GM_ADDR bias, GM_ADDR ids, GM_ADDR scores,
+-    GM_ADDR bits, GM_ADDR q_scale, uint32_t first,GM_ADDR tokens, GM_ADDR vision,uint32_t lo, uint32_t wide) {
+-    constexpr int n = 6, width = 384, D = 512, Early = 2048, Prefix = 0;
++    GM_ADDR bits, GM_ADDR q_scale, uint32_t first,GM_ADDR tokens, GM_ADDR vision,uint32_t lo, uint32_t wide,GM_ADDR table,GM_ADDR flags,GM_ADDR reduced) {
++    constexpr int n = 6, width = 384, D = 512, Early = H - 1024, Prefix = 0;
+     auto nc = np + 32 * sizeof(float);
+     auto na = np + 128 * sizeof(float);
+@@ -357,11 +490,14 @@
+     int id = GetBlockIdx();
+
+-    // Phase 1: post_collapse(0..29) + prepare_gamma(30..35) || load_cube_w_nc + preload_b + gate_read<3072,2048>
++    // Phase 1: post_collapse(0..29) + prepare_gamma(30..35) || load_cube_w_nc + preload_b + gate_read<1024,4096>
+     if ASCEND_IS_AIC {
+         load_cube_w_nc(w);
+         preload_b();
+-        if (id * W < width) gate_read<H - Early, Early>(proj, id);
++        if (id * W < width) gate_read<1024,H-1024>(proj, id);
+     } else {
+-        if (id < 5 * n) post_collapse<false, true>(x, r, pre, post, comb, gamma, nr, y, tmp + n * OFF * sizeof(float), NE, id);
++        if (id < 5 * n) {
++            route165::fan<30>(x,reduced,table,flags,first/48,6,1,r,pre,post,comb);
++            post_collapse<false, true, true>(reduced, r, pre, post, comb, gamma, nr, y, tmp + n * OFF * sizeof(float), NE, id);
++        }
+         else if (id < 6 * n) prepare_gamma(gamma);
+     }
+@@ -411,14 +547,14 @@
+
+ extern "C" {
+-void launch_gate_route_quant(
++void run165_2(
+     void* stream, int n, int width, uint8_t** a,
+     uint8_t* bias, uint8_t* ids, uint8_t* scores,
+-    uint8_t* bits, uint8_t* scale, uint32_t first,uint32_t lo,uint32_t wide) {
++    uint8_t* bits, uint8_t* scale, uint32_t first,uint32_t lo,uint32_t wide,uint8_t* table,uint8_t* flags,uint8_t* reduced) {
+     if (n == 6 && width == 384) {
+         check_y_addr(a, n);
+-        lxr_ffn_gate_route_t6<true><<<20, nullptr, stream>>>(
++        gate165_2<true><<<20, nullptr, stream>>>(
+             a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[9],a[10],a[11],a[15],
+-            bias,ids,scores,bits,scale,first,a[18],a[19],lo,wide);
+-    }
+-}
+-}
++            bias,ids,scores,bits,scale,first,a[18],a[19],lo,wide,table,flags,reduced);
++    }
++}
++}
+--- a/gate/binding.cpp
++++ b/gate/binding.cpp
+@@ -8,8 +8,14 @@
+ using T = at::Tensor;
+ using U = uint8_t*;
+-extern "C" void launch_gate_route_quant(void*,int,int,U*,U,U,U,U,U,uint32_t,uint32_t,uint32_t);
++extern "C" void run165_2(void*,int,int,U*,U,U,U,U,U,uint32_t,uint32_t,uint32_t,U,U,U);
+ namespace {
+-std::vector<T> serve(const at::TensorList x, const T& packed, const T& bias, int64_t first, const T& tokens,const T& vision,int64_t lo) {
++std::vector<T> serve(const at::TensorList x, const T& packed, const T& bias, int64_t first, const T& tokens,const T& vision,int64_t lo,const T& tab,T flags,T reduced) {
+     TORCH_CHECK(x.size()==9 && x[0].dim()==2);
++    TORCH_CHECK(tab.device()==x[0].device() && flags.device()==x[0].device() && reduced.device()==x[0].device());
++    TORCH_CHECK(tab.is_contiguous() && tab.scalar_type()==at::kLong && tab.numel()==16);
++    TORCH_CHECK(flags.is_contiguous() && flags.scalar_type()==at::kByte && flags.numel()==1024*1024);
++    TORCH_CHECK(reduced.is_contiguous() && reduced.scalar_type()==at::kBFloat16 && reduced.sizes()==x[0].sizes());
++    TORCH_CHECK(reinterpret_cast<uintptr_t>(reduced.data_ptr())%32==0);
++    U pt=(U)tab.data_ptr(),pf=(U)flags.data_ptr(),pr=(U)reduced.data_ptr();
+     const int n=x[0].size(0);
+     TORCH_CHECK(n==5 || n==6);
+@@ -76,5 +82,5 @@
+     op.Name("lxr_gate_route_quant").SetCustomHandler([=]() {
+         auto z=args;
+-        launch_gate_route_quant(raw_stream,6,384,z.data(),z[17],i,v,q,s,first,lo,wide);
++        run165_2(raw_stream,6,384,z.data(),z[17],i,v,q,s,first,lo,wide,pt,pf,pr);
+         return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+     });
+@@ -83,6 +89,6 @@
+ }
+ }
+-TORCH_LIBRARY(lxr_gq24,m) {
+-    m.def("serve(Tensor[] x, Tensor packed, Tensor bias, int first, Tensor tokens, Tensor vision, int lo) -> Tensor[]");
++TORCH_LIBRARY(gate165_2,m) {
++    m.def("serve(Tensor[] x, Tensor packed, Tensor bias, int first, Tensor tokens, Tensor vision, int lo, Tensor table, Tensor(a!) flags, Tensor(b!) reduced) -> Tensor[]");
+     m.impl("serve",c10::DispatchKey::PrivateUse1,&serve);
+ }
+--- a/mhc/exact/build/stages.h
++++ b/mhc/exact/build/stages.h
+@@ -1,4 +1,4 @@
+ namespace {
+-template<bool NORMALIZE,bool STORE_XF=false>
++template<bool NORMALIZE,bool STORE_XF=false,bool IN_UB=false>
+ __aicore__ inline void post_collapse(GM_ADDR X,GM_ADDR R,GM_ADDR PRE,GM_ADDR POST,
+     GM_ADDR COMB,GM_ADDR GAMMA,GM_ADDR NEXT,GM_ADDR Y,GM_ADDR TMP,float eps,int block=GetBlockIdx()) {
+@@ -23,4 +23,5 @@
+     auto rm = ub<float>(94208,128);
+
++    if constexpr(!IN_UB) {
+     DataCopyPad(coeff, gm<float>(PRE)[t*4], DataCopyExtParams{1,16,0,0,0},
+                 DataCopyPadExtParams<float>{false,0,0,0.f});
+@@ -30,4 +31,5 @@
+     DataCopy(raw,gm<B>(X)[xo],D);
+     DataCopy(raw[D],gm<B>(R)[ro],rows);
++    }
+     if constexpr(NORMALIZE) DataCopy(raw[5*D],gm<B>(GAMMA)[lane*D],D);
+     fence<HardEvent::MTE2_V>();
+--- a/gate/transfer.h
++++ b/gate/transfer.h
+@@ -9,5 +9,12 @@
+
+ __aicore__ inline bool wait_for(GlobalTensor<int> ready, int phase) {
+-    for(int i=0; i<60000; ++i) {
++    // Independent vLLM workers can enter the first graph at different
++    // times. Keep the standalone probe's shorter polling bound.
++#ifdef LX_FAST8_GRAPH
++    constexpr int limit = 1200000;
++#else
++    constexpr int limit = 60000;
++#endif
++    for(int i=0; i<limit; ++i) {
+         invalidate(ready);
+         if(ready.GetValue(0)==phase) return true;

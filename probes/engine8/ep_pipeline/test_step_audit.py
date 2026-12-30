@@ -1,6 +1,6 @@
 import unittest
 
-from step_audit import check_draft, check_hc, check_peer
+from step_audit import check_draft, check_extra, check_hc, check_peer, path_config
 
 
 def detail():
@@ -15,6 +15,32 @@ def detail():
 
 
 class TestStepAudit(unittest.TestCase):
+    def test_variant(self):
+        self.assertEqual(path_config("hc"), ("hc", set()))
+        self.assertEqual(path_config("hc+out+reduce"), ("hc", {"reduce", "out"}))
+        for name in ("hc+reduce+reduce", "hc+out", "hc+z", "hc+wkv1+wkv2", "draft+down"):
+            self.assertRaises(ValueError, path_config, name)
+
+    def test_projection_generation(self):
+        h = dict(pub175=dict(captured=120, count=200, variant=2), out214=120)
+        check_extra(h, "on", {"reduce", "out"}, 5)
+        self.assertRaises(ValueError, check_extra, h, "on", {"reduce"}, 5)
+        self.assertRaises(ValueError, check_extra, h, "on", {"reduce", "out"}, 6)
+        self.assertRaises(ValueError, check_extra, h, "on", set(), 5)
+
+    def test_down_and_stripes(self):
+        h = dict(down194=dict(strategy=3, grid=20, captures=120, calls=80, diff=0),
+                 wkv216=dict(captured=6, mode=1, calls=4, diff=0))
+        opts = {"down", "wkv1"}
+        check_extra(h, "check", opts, 2)
+        self.assertRaises(ValueError, check_extra, h, "on", opts, 2)
+        self.assertRaises(ValueError, check_extra, h, "check", {"down", "wkv2"}, 2)
+        h["wkv216"]["diff"] = 1
+        self.assertRaises(ValueError, check_extra, h, "check", opts, 2)
+        h["wkv216"]["diff"] = 0
+        h["down194"]["calls"] = 0
+        self.assertRaises(ValueError, check_extra, h, "check", opts, 2)
+
     def test_reference_only_in_canary(self):
         d = detail()
         self.assertEqual(check_draft(d, "on", False), 1)

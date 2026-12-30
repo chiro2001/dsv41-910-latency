@@ -63,8 +63,40 @@ def check_peer(h, mode, dual, twin12=False):
     require(("neon117" in h) != dual, "草稿路径不符")
 
 
+def path_config(variant):
+    """完整路径由基础版本和实际启用的附加选项组成。"""
+    base, *extra = variant.split("+")
+    flags = set(extra)
+    require(base in ("w2", "draft", "hc", "twin12", "logits6"), "未知路径")
+    require(not extra or base == "hc", "新增算子只在三层入口融合对照上验证")
+    require(len(flags) == len(extra) and flags <= {"reduce", "out", "down", "wkv1", "wkv2"},
+            "未知或重复的附加算子")
+    require("out" not in flags or "reduce" in flags, "直接写回需要融合规约")
+    require(not {"wkv1", "wkv2"} <= flags, "不能同时使用两种列恢复路径")
+    return base, flags
+
+
+def check_extra(hooks, mode, flags, steps):
+    """按路由总命中数还原的累计步数，核对每条路径的覆盖次数。"""
+    require(steps > 0 and mode in ("on", "check"), "步数或模式不符")
+    calls = steps if mode == "check" else 0
+    expected = {}
+    if "reduce" in flags:
+        expected["pub175"] = dict(captured=120, count=steps*40, variant=2)
+    if "out" in flags:
+        expected["out214"] = 120
+    if "down" in flags:
+        expected["down194"] = dict(strategy=3, grid=20, captures=120, calls=calls*40, diff=0)
+    for k in (1, 2):
+        if f"wkv{k}" in flags:
+            expected["wkv216"] = dict(captured=6, mode=k, calls=calls*2, diff=0)
+    keys = ("pub175", "out214", "down194", "wkv216")
+    actual = {k: hooks[k] for k in keys if k in hooks}
+    require(actual == expected, "附加算子配置、检查次数或数值不符")
+
+
 def verify(root, reference, mode, variant):
-    require(variant in ("w2", "draft", "hc", "twin12", "logits6"), "未知路径")
+    variant, flags = path_config(variant)
     dual = variant == "w2"
     hc = variant in ("hc", "twin12", "logits6")
     result = audit(root, reference, mode, True, 2 if dual else 4, not dual)
@@ -74,7 +106,12 @@ def verify(root, reference, mode, variant):
     prepared = 0
     for i, row in enumerate(rows):
         counts = []
+        width = 2 if dual else 4
+        hits = sum(d["hooks"]["pair109"]["hits"] for d in row["details"])
+        steps, rem = divmod(hits, 40*36*width)
+        require(not rem, "无法按命中数核对附加算子")
         for d in row["details"]:
+            check_extra(d["hooks"], mode, flags, steps)
             check_peer(d["hooks"], mode, dual, variant == "twin12")
             require(("hcpre123" in d["hooks"]) == hc, "入口路径不符")
             if hc:
@@ -95,6 +132,6 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("reference", type=Path)
     parser.add_argument("mode", choices=("on", "check"))
-    parser.add_argument("variant", choices=("w2", "draft", "hc", "twin12", "logits6"))
+    parser.add_argument("variant", help="基础路径 w2、draft、hc、twin12 或 logits6。hc 可追加 +reduce、+out、+down、+wkv1 或 +wkv2")
     args = parser.parse_args()
     print(json.dumps(verify(**vars(args))))
