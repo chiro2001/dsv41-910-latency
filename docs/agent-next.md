@@ -1,4 +1,25 @@
-# 当前任务 · A2 06ZC 归约执行模式对照
+# 当前任务 · A2 06ZD 同步代码再补一次 AIV
+
+06ZC 回执显示运行目录仍在 `3c275e2`。任务和 `--aiv` 同一提交 `02d3e7c` 发布。请先将执行目录同步到干净的最新 main，**在同一目录核对版本、脚本和选项**。任一步失败就停止，勿重复 inherit、勿改脚本或变更运行环境。设备及软件条件沿用 06ZB，限原八路空闲且仍获授权。若已通过 06ZD 则待命，内网 A3 不参与。
+
+```bash
+set -euo pipefail
+umask 077
+: "${REF:?06Z result root}" "${DEVICES:?06ZB devices}" "${ROUND:?new round}"
+git rev-parse --short HEAD
+git merge-base --is-ancestor 02d3e7c HEAD
+script=probes/engine8/ep_scale/launch.py
+echo "b30e9d71c10be528209a324d8ba02d79b19aefb77c1acefce8169be1d5ee9522  $script" | sha256sum -c -
+python3 -B "$script" --help | grep -- --aiv
+python3 -B "$script" --reference "$REF" --output "$PWD/runs/06zd-r$ROUND" \
+    --devices "$DEVICES" --runtime "${RUNTIME:-auto}" --docker "${DOCKER_BIN:-docker}" --aiv
+```
+
+只回传 `dsv41-910-a2-R<新轮号>-06zd.txt`，给出实际提交、散列检查、首错或完整 scale.json，以及 AIV 是否出现不支持或回退告警。单次限 300 秒，保留确定性。不要提供系统路径、主机设备标识或原始日志。完成后待命。
+
+---
+
+## 已结束 · A2 06ZC 归约执行模式对照（不重复）
 
 06ZB 已收。沿用 06ZB 的八路、原顺序、镜像和负载，仅在有授权且设备空闲时执行。A2 主代理先跑一次 `--aiv`，成功后回到原环境复测一次。无整模、无编译。两轮共用 06Z 的参考目录。每次 300 秒上限，任一失败即停。已做则不重复，内网 A3 不参与。
 
