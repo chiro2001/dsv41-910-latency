@@ -43,7 +43,10 @@ flags=(--soc a3 --version 0.35 --offline --image "${IMG:?}" --model "${MODEL_DIR
 ./bench8.sh run "${flags[@]}" --output "${OUT:?}/ref"
 ./bench8.sh run "${flags[@]}" --ep-prefetch full --output "$OUT/full"
 ./bench8.sh run "${flags[@]}" --ep-prefetch split --ep-shared-d84 --output "$OUT/split-shared"
+python3 -B probes/engine8/ep_prefetch/compare.py "$OUT/ref" "$OUT/split-shared"
 ```
+
+复核脚本只读已有文件，要求上述两种长度、4 个种子、相同镜像、相同准备代码、相同设备顺序和工作负载。它允许启动器修订与预取选项变化，请另行核对修订内容。脚本核对八路 40+3 层覆盖、贪心、输出摘要、计数和步数。差异会中断比较。
 
 可将 `full` 改成 `split` 并更换输出目录。选项只对 A3 八路 dummy 的上述 AllGather 配置生效。候选由同一组装镜像在无网络、未分配设备的容器内单独编译，超时为 180 秒。程序将库只读挂到候选引擎，并把方案、脚本与二进制散列记录到 `plan.json`。预检和默认镜像不变。
 
