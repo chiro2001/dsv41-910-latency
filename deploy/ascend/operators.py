@@ -347,9 +347,30 @@ def feedback(root, plan, profiles):
     return note+'\n\n'+'\n'.join(result)
 
 
+def process_run(base):
+    """Process the ordinary capture and every independently timed prepare arm."""
+    process(base)
+    extra = base/'prepare-trace'
+    if not extra.is_dir():
+        return
+    if (extra/'operators').is_dir():
+        require(not any((extra/m).exists() for m in ('fused','single')),
+                'Mixed single and compare profile layouts')
+        process(extra)
+        return
+    lengths = {p.parent.name for p in (base/'operators').glob('*/capture.json')}
+    for mode in ('single','fused'):
+        dest = extra/mode
+        captures = list((dest/'operators').glob('*/capture.json'))
+        require(lengths and {p.parent.name for p in captures}==lengths,
+                f'Incomplete {mode} profile lengths')
+        for capture in captures:
+            meta = json.loads(capture.read_text())
+            require(meta.get('prepare_mode')==mode and str(meta.get('length'))==capture.parent.name,
+                    f'Mismatched {mode} capture')
+        process(dest)
+
+
 if __name__=='__main__':
     import sys
-    base = Path(sys.argv[1])
-    process(base)
-    if (base/'prepare-trace'/'operators').is_dir():
-        process(base/'prepare-trace')
+    process_run(Path(sys.argv[1]))

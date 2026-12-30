@@ -503,6 +503,43 @@ class TestPrepare(unittest.TestCase):
             cpu_summary(rows)
 
 
+    def test_parse_compare_trace_layout(self):
+        import operators
+        with tempfile.TemporaryDirectory() as name, patch.object(operators,'process') as process:
+            base=Path(name)
+            extra=base/'prepare-trace'
+            for mode in ('off','single','fused'):
+                root=base if mode=='off' else extra/mode
+                for n in (128,2048):
+                    path=root/'operators'/str(n)
+                    path.mkdir(parents=True)
+                    (path/'capture.json').write_text(json.dumps(dict(prepare_mode=mode,length=n)))
+            operators.process_run(base)
+            self.assertEqual([c.args[0] for c in process.call_args_list],
+                             [base,extra/'single',extra/'fused'])
+            f=extra/'single/operators/128/capture.json'
+            f.write_text(json.dumps(dict(prepare_mode='off',length=128)))
+            with self.assertRaisesRegex(ValueError,'Mismatched single'):
+                operators.process_run(base)
+            f.unlink()
+            with self.assertRaisesRegex(ValueError,'Incomplete single'):
+                operators.process_run(base)
+
+    def test_parse_legacy_trace_layout(self):
+        import operators
+        with tempfile.TemporaryDirectory() as name, patch.object(operators,'process') as process:
+            root=Path(name)
+            operators.process_run(root)
+            process.assert_called_once_with(root)
+            process.reset_mock()
+            extra=root/'prepare-trace'
+            (extra/'operators').mkdir(parents=True)
+            operators.process_run(root)
+            self.assertEqual([c.args[0] for c in process.call_args_list],[root,extra])
+            (extra/'single').mkdir()
+            with self.assertRaisesRegex(ValueError,'Mixed single'):
+                operators.process_run(root)
+
     def test_profile_restores_and_isolates(self):
         llm = Engine()
         args = SimpleNamespace(prepare_t6='single')

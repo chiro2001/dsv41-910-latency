@@ -1,4 +1,66 @@
-# 当前任务 · A2 06R 与 A3 07C-b 八路基线补录
+# 当前任务 · 06S / 07D 八路主干分段
+
+A2 主代理执行 06S，A3 子代理执行 07D。两端各一次短输入 dummy，目标是把主干按注意力、专家和两次归约之间的等待拆开。已有基线无需重跑。优先复用同条件同配置的现有完整 trace。只有获准使用原专用测试环境、资源全部空闲且已有镜像支持采集时才新采。检查剩余空间能容纳三个独立请求各八个 rank，空间不足或授权、隔离有疑问就只报阻断。禁止修改容器或系统安全配置、额外放宽权限、重启服务、重建镜像、加载真实权重、接触生产实例。已经采完的不再重跑。任一端失败保留首错，另一端独立推进。
+
+A2 使用原 06R native 的镜像、设备顺序和 Engram 放置。A3 保持 07C-b 的四卡双 DIE 主组、镜像和 MoE 策略。各自设置 SOC、ROUND、DEVICES、IMG、MODEL_DIR、DOCKER_BIN、RUNTIME，A2 再设置 NODES。只测 L128，正式计时在独立采集之前结束。记录正式 step 仅用于判定本次采集环境与原基线差异。不要把 profiler 的周期当成正式时延。
+
+```bash
+set -euo pipefail
+umask 077
+: "${SOC:?a2 或 a3}" "${ROUND:?新轮号}" "${DEVICES:?原八路}" "${IMG:?基线镜像}"
+: "${MODEL_DIR:?1214 元数据目录}" "${DOCKER_BIN:?专用测试环境入口}" "${RUNTIME:?原 runtime}"
+case "$SOC" in
+  a2) task=06s; more=(--kernel-cores 20 --engram-nodes "${NODES:?原放置}") ;;
+  a3) task=07d; more=(--kernel-cores 24 --a3-ep-allgather) ;;
+  *) exit 2 ;;
+esac
+ID=$("$DOCKER_BIN" image inspect "$IMG" --format '{{.Id}}')
+test -n "$ID"
+OUT="$PWD/runs/$task-trace-r$ROUND"
+test ! -e "$OUT"
+PROFILE=fast-qb-wo-tail-ep
+./bench8.sh run --soc "$SOC" --offline --version 0.35 --docker "$DOCKER_BIN" --runtime "$RUNTIME" \
+  --devices "$DEVICES" --image "$ID" --model "$MODEL_DIR" --weights dummy --profiles "$PROFILE" \
+  --draft graph --context 8192 --tokens 256 --lengths 128 --repeat 2 --temperature 1 --seed 77 \
+  --memory 0.90 --hccl-mode deterministic --sum-method native --prepare-t6 compare --triton-cache \
+  --rank-trace --prepare-trace --timeout 1800 "${more[@]}" --output "$OUT"
+```
+
+离线读取三个独立采集目录。使用 `prepare-trace/single` 作为主结果，确认捕获模式、覆盖和周期有效性。每端只提供脱敏汇总，勿发送原始 trace、路径、设备序号或输入。
+
+```bash
+python3 -B - "$OUT/$PROFILE" <<'PY'
+import sys,json
+from pathlib import Path
+sys.path.insert(0,'deploy/ascend')
+from rank_trace import validate
+root=Path(sys.argv[1])
+read=lambda f:json.loads(f.read_text())
+p=read(root/'prepare.json')
+row=p['lengths']['128']
+print('check',p['greedy_match'],p['checked_steps'],row['same_output'],row['same_counters'])
+for mode in ('single','off','fused'):
+    path=(root if mode=='off' else root/'prepare-trace'/mode)/'operators/128'
+    trace=read(path/'summary.json')
+    data=read(path/'ranks.json')
+    assert trace['prepare_mode']==mode and trace['rank_trace']
+    validate(data,8,trace['cycles'])
+    print(mode,'formal ms',row[mode]['mean'],row[mode]['p95'],'profile ms',trace['device_cycle_ms'])
+    for k,v in data['sections'].items():
+        print(k,*(round(v[m],4) for m in ('mean_gap_ms','mean_reduce_ms','spread_ms','residual_ms','cycle_ms')))
+    if mode=='single':
+        print('calls',trace['records_per_cycle'],'shared',trace.get('shared_side_ms'),trace.get('shared_concurrent_ms'))
+        print('stages',trace.get('stage_cycle_ms'))
+        for op in trace['by_name'][:12]:
+            print(op['op'],round(op['calls_per_step'],2),round(op['mean_us_per_step'],2))
+PY
+```
+
+回报平台、轮次、提交、正式数值及上述摘要。重点是 single 的 target_att、target_ffn 各 40 处、draft 与 other 的分段，附首要耗时内核。spread 是局部间隔差异，residual 包含其他开销，两者都不能单独当作实际链路时间。若解析失败，先留存正式 `prepare.json` 及 capture 模式、原始 CSV 是否齐全和第一条异常，不重采。A2 命名 `dsv41-910-a2-R<轮号>-06s.txt`，A3 命名 `dsv41-910-a3-R<轮号>-07d.txt`。本轮后空闲待命。
+
+---
+
+## 已完成 · 06R 与 07C-b 八路基线补录
 
 **仅离线复核。** 两个任务均已完成。主代理负责 A2，子代理负责 A3，禁止重跑、启动容器、触发设备作业、更改系统配置或重启服务。只用已有数据。若前次已明确回报某字段则无需重复，只补齐缺项。完成后待命。
 
