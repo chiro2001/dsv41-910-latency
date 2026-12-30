@@ -1,4 +1,15 @@
-# 当前任务 · A2 06Z 八路路由预取与共享投影，内网 A3 已结束
+# 当前任务 · A2 06ZA 只读核对两次旧测量
+
+06Z 已收。两轮主机状态不同，不能从整步差值推算预取效果。**A2 主代理只读取 06Y、06Z 的存量文件，不占设备、不构建、不重跑。** 内网 A3 已结束。已回传 06ZA 就保持待命。
+
+1. 对比两组 `fast-qb-wo-tail-ep` 下的 `canary.json`、`requests.jsonl` 和 `prepare.jsonl`。逐文件报告总条数。按文件、请求序号、mode、prompt、seed、tokens、temperature 对齐，分别统计输出摘要（output_sha256 或 sha256）、counters、步数（details 各 rank 的 rows 长度或 step_ms 长度）一致数。无步数的检查行只比较已有字段。列第一处不符的模式与字段。另报 prepare.json 中 same_output 和 same_counters 的实际值。
+2. 从两轮 `prepare-cpu.jsonl` 逐请求找出同一路四段 wall_us 之和最大的逻辑 rank，列出该路 inputs、tables、metadata、engram 的 wall_us 和 cpu_us、缺页数及上下文切换。比较最慢路与该请求的八路中位数。分开报告两轮、off 和 single。核对最慢路是否相同、是否集中在 inputs，以及长尾更多落在运行 CPU 还是线程等待。不要把独立诊断相位与正式请求直接相减。
+3. 从 06Z 结果根目录的 plan.json 读取 ep_prefetch.library_sha256、d84_libraries 前缀。若缺失，只在同一结果目录确认编译日志的首个散列和产物散列是否吻合。检查 inspection.json 各 rank 的 stream_ep.target、draft 中 validated、seen、captured 分别是否为 40、3。
+4. 回传 `dsv41-910-a2-R<新轮号>-06za.txt`，缺项注明即可。不要回传具体主机、设备和节点编号、绝对路径、输出内容或完整日志。之后待命。
+
+---
+
+## 已完成 · A2 06Z 八路路由预取与共享投影（不重复）
 
 06Y 已收。该会话 single 均值 17.18 ms，P95 24.81 ms。先在同一配置下测 20 核候选，记录主机状态。**A2 主代理只执行一次，完成即待命**。此前做过 06Z 则不因文档更新重跑。内网 A3 无任务。
 
