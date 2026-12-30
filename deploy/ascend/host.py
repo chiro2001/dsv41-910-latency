@@ -383,6 +383,9 @@ def prepare_overlay():
 
 
 PREFETCH_DIR = 'probes/engine8/ep_prefetch'
+SHARED_D84_FILES = ('runner/share8.py',) + tuple('probes/engine8/shared_down/'+f
+                                           for f in ('pair_build.sh','binding.cpp','up.asc','down.asc'))
+SHARED_D84_LIBS = ('op.so','down.so','up.so')
 
 
 def prefetch_sources():
@@ -390,23 +393,34 @@ def prefetch_sources():
             for name in ('build.sh', 'emit.py')}
 
 
+def shared_d84_sources():
+    return {f:hashlib.sha256((ROOT/f).read_bytes()).hexdigest() for f in SHARED_D84_FILES}
+
+
 def build_prefetch(a, plan, dest):
     """Compile only the EP library in the inspected image, without devices."""
     record = plan['ep_prefetch']
-    if record['plan'] not in ('split','full') or record['sources'] != prefetch_sources():
+    if record['plan'] not in ('split','full','stagger') or record['sources'] != prefetch_sources():
         raise ValueError('EP prefetch plan or source changed')
+    shared = getattr(a, 'ep_shared_d84',False)
+    if shared and (record['plan']=='full' or record.get('d84_sources')!=shared_d84_sources()):
+        raise ValueError('D84 requires 18 W1 blocks and matching sources')
     folder = dest/'ep-prefetch'
     folder.mkdir()
     inside = '/opt/dsv41/'+PREFETCH_DIR
     name = 'dsv41-ep-'+uuid.uuid4().hex[:12]
     cmd = [a.docker, 'run', '--pull=never', '--rm', '--name', name, '--network=none']
-    for file in record['sources']:
-        src = ROOT/PREFETCH_DIR/file
+    paths = [PREFETCH_DIR+'/'+file for file in record['sources']]
+    for file in (paths + (list(SHARED_D84_FILES) if shared else [])):
+        src = ROOT/file
         if not src.is_file() or src.is_symlink() or not src.resolve().is_relative_to(ROOT) or ':' in str(src):
             raise ValueError('Invalid EP prefetch source '+file)
-        cmd += ['-v', str(src)+':'+inside+'/'+file+':ro']
+        if file!='runner/share8.py':
+            cmd += ['-v', str(src)+':/opt/dsv41/'+file+':ro']
     cmd += ['-v', str(folder)+':/candidate:rw', a.image_id, 'bash', inside+'/build.sh',
             '/candidate', record['plan']]
+    if shared:
+        cmd.append('d84')
     with (folder/'build.log').open('w') as log:
         try:
             subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=180)
@@ -417,6 +431,13 @@ def build_prefetch(a, plan, dest):
     if not lib.is_file() or lib.is_symlink() or not lib.stat().st_size:
         raise RuntimeError('Missing compiled EP prefetch library')
     record['library_sha256'] = hashlib.sha256(lib.read_bytes()).hexdigest()
+    if shared:
+        record['d84_libraries'] = {}
+        for name in SHARED_D84_LIBS:
+            item=folder/name
+            if not item.is_file() or item.is_symlink() or not item.stat().st_size:
+                raise RuntimeError('Missing D84 library '+name)
+            record['d84_libraries'][name]=hashlib.sha256(item.read_bytes()).hexdigest()
     (dest/'plan.json').write_text(json.dumps(plan,indent=2)+'\n')
     return lib
 
@@ -443,6 +464,11 @@ def run_one(a,flags,path,profile):
             raise ValueError('Unexpected EP prefetch profile')
         pos = cmd.index(a.image_id)
         cmd[pos:pos] = ['-v', str(a.ep_library)+':/opt/dsv41/probes/w4a8/libep8.so:ro']
+        if getattr(a,'ep_shared_d84',False):
+            cmd[pos:pos] = ['-e','LX_EP_SHARED_D84=1','-v',
+                            str(ROOT/'runner/share8.py')+':/opt/dsv41/runner/share8.py:ro']
+            for lib in SHARED_D84_LIBS:
+                cmd[pos:pos]=['-v',str(a.ep_library.parent/lib)+':/opt/dsv41/d84/'+lib+':ro']
     if getattr(a, 'triton_cache', False) and profile != 'check':
         volume = triton_volume(a.soc, a.image_id)
         pos = cmd.index(a.image_id)
@@ -509,8 +535,10 @@ def main():
     p.add_argument('--paired-dummy',action='store_true',help=argparse.SUPPRESS)
     p.add_argument('--a3-ep-allgather',action='store_true',
                    help='A3 dummy tail-ep only: use the AllGather MoE policy on eight real ranks')
-    p.add_argument('--ep-prefetch',choices=('split','full'),
+    p.add_argument('--ep-prefetch',choices=('split','full','stagger'),
                    help='Opt in to T6 EP8 cross-expert reads on the A3 dummy AllGather path')
+    p.add_argument('--ep-shared-d84',action='store_true',
+                   help='Pair split or stagger EP8 with a six-block shared up and two-block down')
     p.add_argument('--runtime',choices=['auto','ascend','manual'],default='auto')
     p.add_argument('--docker',default='docker')
     p.add_argument('--offline',action='store_true')
@@ -584,6 +612,8 @@ def main():
                             or a.operators or a.rank_trace or a.diagnose or a.record_routes
                             or a.prepare_trace or a.prepare_cpu or not 1<=a.timeout<=600):
         p.error('--compile-probe requires dummy overlap-ep 128,2048 x 256 x 2, graph, cache, no traces, timeout <=600, --prepare-t6 compare only with observe/static')
+    if a.ep_shared_d84 and a.ep_prefetch not in ('split','stagger'):
+        p.error('--ep-shared-d84 requires --ep-prefetch split or stagger')
     if a.ep_prefetch and not a.a3_ep_allgather:
         p.error('--ep-prefetch requires --a3-ep-allgather')
     if a.a3_ep_allgather and not (
@@ -751,6 +781,8 @@ def main():
     if a.a3_ep_allgather:plan['a3_ep_allgather']=True
     if a.ep_prefetch:
         plan['ep_prefetch']=dict(plan=a.ep_prefetch,sources=prefetch_sources())
+        if a.ep_shared_d84:
+            plan['ep_prefetch']['d84_sources']=shared_d84_sources()
     if a.prepare_t6 or a.compile_probe:
         if a.compile_probe:plan['compile_probe']=a.compile_probe
         if a.prepare_t6:plan['prepare_t6']=a.prepare_t6

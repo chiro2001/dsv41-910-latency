@@ -11,3 +11,13 @@ bisheng -x asc --npu-arch=dav-2201 -O3 -fPIC -std=c++17 -shared \
     "$dir"/ep8_{dispatch,stream,activate}.asc "$root/probes/w4a8/ep8end.asc" \
     -o "$dir/libep8_cross.so" -L"$ASCEND_HOME_PATH/lib64" -lascendcl -lruntime
 sha256sum "$dir/libep8_cross.so"
+if [[ ${3:-} == d84 ]]; then
+    # The pair build writes to its own source directory. Use a fresh copy.
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    cp "$here"/../shared_down/{pair_build.sh,binding.cpp,up.asc,down.asc} "$work/"
+    for part in up down binding link; do
+        bash "$work/pair_build.sh" "$part"
+    done
+    cp "$work"/build/{op,up,down}.so "$dir/"
+fi

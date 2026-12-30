@@ -84,10 +84,17 @@ class A3PolicyTests(unittest.TestCase):
                 self.plan(*changes)
 
     def test_prefetch_options(self):
-        for mode in ('split','full'):
+        for mode in ('split','full','stagger'):
             p=self.plan('--ep-prefetch',mode)
             self.assertEqual(p['ep_prefetch']['plan'],mode)
             self.assertEqual(set(p['ep_prefetch']['sources']),{'emit.py','build.sh'})
+        for mode in ('split','stagger'):
+            p=self.plan('--ep-prefetch',mode,'--ep-shared-d84')
+            self.assertEqual(p['ep_prefetch']['d84_sources'],host.shared_d84_sources())
+        with self.assertRaises(SystemExit):
+            self.plan('--ep-prefetch','full','--ep-shared-d84')
+        with self.assertRaises(SystemExit):
+            self.plan('--ep-shared-d84')
         with self.assertRaises(SystemExit):
             self.plan('--ep-prefetch','full','--soc','a2')
         with patch.object(sys,'argv',['host.py','plan','--ep-prefetch','split']), \
@@ -124,12 +131,15 @@ class A3PolicyTests(unittest.TestCase):
             proc.return_value.wait.return_value=0
             (Path(tmp)/'done.json').write_text('{}')
             a.ep_prefetch='split'
+            a.ep_shared_d84=True
             a.ep_library=Path(tmp)/'libep8_cross.so'
             for profile in ('check',host.TAIL_EP):
                 host.run_one(a,[],Path(tmp),profile)
                 cmd=proc.call_args.args[0]
                 mount=str(a.ep_library)+':/opt/dsv41/probes/w4a8/libep8.so:ro'
                 self.assertEqual(mount in cmd,profile!='check')
+                self.assertEqual('LX_EP_SHARED_D84=1' in cmd,profile!='check')
+                self.assertEqual(sum(':/opt/dsv41/d84/' in v for v in cmd),3 if profile!='check' else 0)
                 if profile!='check':
                     self.assertLess(cmd.index(mount),cmd.index(a.image_id))
                 self.assertEqual('--a3-ep-allgather' in cmd,profile!='check')

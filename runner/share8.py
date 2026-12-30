@@ -37,7 +37,7 @@ def _swiglu(self,raw,sx):
 
 def _forward(self,x,state,verify=False,routed=None,hold=None):
     u,d,up,down=state
-    if x.shape[0]==6 and _overlap is not None and _overlap.tp:
+    if x.shape[0]==6 and _overlap is not None and (_overlap.tp or _overlap.ep_d84):
         u,d=_overlap.modes
     a,b=self.layer.gate_up_proj,self.layer.down_proj
     prior=_from_gate(x,'shared') if _from_gate is not None else None
@@ -48,7 +48,12 @@ def _forward(self,x,state,verify=False,routed=None,hold=None):
         hold.extend((q,s))
     raw=torch.ops.lxr_share8.up(q,up,u)
     act,scale=_swiglu(self,raw,s)
-    out=torch.ops.lxr_share8.down(act,down,b.weight_scale,scale,d,routed)
+    if d==4:
+        if routed is not None or x.shape!=(6,5120) or u!=17 or not _overlap.ep_d84:
+            raise ValueError('D84 requires an independent T6 shared branch')
+        out=torch.ops.lxr_d84.down(act,down,b.weight_scale,scale,4)
+    else:
+        out=torch.ops.lxr_share8.down(act,down,b.weight_scale,scale,d,routed)
     if verify:
         ref=n.npu_quant_matmul(q,a.weight,a.weight_scale,output_dtype=torch.int32)
         ra,rs=_swiglu(self,ref,s)
@@ -90,6 +95,15 @@ class _SharedBranch:
         self.seen=set()
         self.hold=[]
         self.tp=os.getenv('LX_TP_OVERLAP')=='1'
+        self.ep_d84=os.getenv('LX_EP_SHARED_D84')=='1'
+        if self.ep_d84:
+            if (self.tp or os.getenv('LX_A3_EP_ALLGATHER')!='1' or os.getenv('LX_EP_OVERLAP')!='1'
+                    or os.getenv('LX_KERNEL_CORES')!='24' or os.getenv('LX_SHARE_MODE')!='1,1'
+                    or os.getenv('LX_TAIL')!='1' or os.getenv('DSV41_REAL_BENCH')!='1'):
+                raise ValueError('D84 requires the A3 EP8 T6 overlap benchmark')
+            torch.ops.load_library(str(Path(__file__).resolve().parents[1]/'d84/op.so'))
+            self.modes=(17,4)
+            print('LX_EP_SHARED_D84 T6 shared 6 2',flush=True)
         if self.tp:
             import nz8910
             grid=nz8910._core_plan
