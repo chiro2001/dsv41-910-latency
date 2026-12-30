@@ -6,6 +6,8 @@
 
 本项目研究如何降低昇腾 A2 和 A3 上 DeepSeek V4.1 Flash 的单请求解码时延。目标配置为八路 TP8、BS=1、DSpark K=5，路由专家分别验证 EP8 与纯 TP8。仓库包含 Ascend C 算子、vLLM-Ascend worker 插件、路由回放和可离线复核的测量数据。
 
+**[A3 同机 1 / 2 / 4 / 8 DIE 归因](probes/engine8/ep_scale/README.md)**　固定每路分片和八路候选算子，L128 dummy 引擎短测为 9.14 / 11.50 / 11.72 / 12.99 ms。增量主要出现在主干图。附专家负载、规约节奏、主机和拓扑对照。
+
 **[A3 八路 TP8 + EP8](probes/engine8/ep_prefetch/README.md)**　使用 8 个 910C DIE、W4A8 dummy 权重和确定性归约。BS=1、DSpark K=5。跨专家预取、共享专家分流与稀疏注意力调整后，L128 / L2048 的平均步时从 **13.827 / 15.151 ms** 降至 **13.046 / 14.178 ms**。37 条合成请求对照一致。基线已开启本项目的单次输入准备等优化，真实权重精度与吞吐待验。
 
 **[A3 单 DIE 最新实测](docs/a3-single-die.md)**　单请求、DSpark K=5、真实拒绝采样。在按行交接和提前读取 KV 的基础上合并草稿输入准备，两次启动合并后，L128 / L2048 平均 **6.1425 / 6.5152 ms**，P95 为 **7.2421 / 7.5919 ms**。可[核验草稿投影取行](probes/engine8/draft_ordered/README.md)。裁剪 dummy 模型模拟 EP8 的一个分片，不含八路通信。可[单测草稿 W1](probes/engine8/draft_w1/README.md)、[离线复算](bench/a3_single_die.py)、[单测投影和注意力](probes/engine8/qa_attention/README.md)、[单测共享下投影](probes/engine8/shared_down/README.md)、[单测 6V 注意力](probes/engine8/attention6/README.md)、[单测 W2](probes/engine8/w2_layout/README.md)、[单测 W1](probes/engine8/w1_stagger/README.md)或[单测 Engram WKV](probes/engine8/engram_wkv/README.md)。

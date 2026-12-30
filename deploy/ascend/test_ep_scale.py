@@ -56,3 +56,21 @@ class ScaleTest(unittest.TestCase):
         self.assertEqual(stats['sample_p50'],(.5,2))
         self.assertEqual(stats['sample_p95'],(2.,0))
         self.assertEqual(stats['first_rank'],3)
+
+    def test_host_maxima(self):
+        summarize=module('summary').host_maxima
+        with TemporaryDirectory() as folder:
+            dest=Path(folder)
+            f=dest/'prepare-cpu.jsonl'
+            rows=[dict(mode='single',repeat=i,greedy_match=True,ranks=[
+                dict(rank=j,stats={k:dict(wall_us=10+i+j)
+                     for k in ('inputs','metadata','lookup')}) for j in range(2)])
+                  for i in range(2)]
+            f.write_text(''.join(json.dumps(r)+'\n' for r in rows))
+            self.assertEqual(summarize(dest,2)['lookup'],12.)
+            with self.assertRaises(ValueError):
+                summarize(dest,4)
+            rows[1]['greedy_match']=False
+            f.write_text(''.join(json.dumps(r)+'\n' for r in rows))
+            with self.assertRaises(ValueError):
+                summarize(dest,2)
