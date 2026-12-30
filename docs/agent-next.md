@@ -1,44 +1,37 @@
-# 当前任务 · A2 慢态快测（06O）与 A3 16-DIE 八路零权重快测（07A）
+# 当前任务 · A2 单卡零重编提速快测（06P）与 A3 16-DIE 八路零权重快测（07A）
 
-**A3 八路测试已正式解除暂停，本轮双机（A2 与 16-DIE A3）均可独立推进零权重快测，不加载真实权重、不重建镜像、不清缓存、不修改系统设置。**
-- **A2 侧（06O，~45 秒）**：针对 `06N-1 (R69)` 揭示的慢态卡全栈退化（`local_a` 亦慢 3–6×、`uva` 慢 15×、`dma2m` 慢 300×），运行修复后的 `b3_dma_bypass.py`（新增 `vec_local2m` 纯 AIV 拷贝对照）+ 跑前/跑后只读 `npu-smi` 频率/功耗/温度核查。
-- **A3 侧（07A，16-DIE 机型取 8 个空闲 DIE，~2–3 分钟）**：复用已有 `v0.35.0rc1-a3-openeuler` 基础镜像，直接完成 8 路 A3 核心算子 + 88 次归约（`core`）、宿主查表/拷贝（`host`）与确定性归约开销（`comm-det`）三项零权重快测，建立 A3 八路硬件通信与宿主通路基线。
+**A2 `06O`（R70）已闭环定性（主机/PCIe 通路退化）：**
+- `local2m (SDMA)` 与 `vec_local2m (AIV HBM)` 全 8 卡稳定 `35–39 µs`，8 卡频率（`1800 MHz`）/功耗（`89.6–104.4 W`）正常 → 排除 SDMA 故障与芯片降频。
+- 5 条跨主机拷贝路径（`pin_before / pin_after / acl_host_dma / reg_dma / uva_kernel`）完全同步：r4–r7 `99–108 µs`，r1–r3 `245–324 µs`（统一慢 2.5–3×），证实设备端核绕行无法规避跨主机通路退化。
+- **A2 侧立刻切入单卡真实算子降时延（向 7–8 ms 推进）**：先跑零重编单卡快测 **`06P`**（测试既有镜像已内置的 `fast-qb-wo-tail-ep` 相对 `overlap-ep` `10.04 / 11.04 ms` 的单卡实测收益与 `Target / Between / Draft` 细分，约 2 分钟）。
+- **A3 侧（16-DIE）`07A`** 如仍在执行请继续完成并独立回传，不受 A2 侧更新影响。
 
-使用独立干净的最新 `main` 副本。已完成项（A2 06F–06M、06N-1）不重跑。
+使用独立干净的最新 `main` 副本。禁止加载真实权重、清缓存、改系统设置或重建镜像。已完成项（A2 06F–06O）不重跑。
 
 ---
 
-## A2 · 06O 8 卡 SDMA vs AIV 绕行快测 + 芯片频率/功耗只读核查（零权重，~45 秒）
+## A2 · 06P 单卡 `fast-qb-wo-tail-ep` 零重编对比快测（~2 分钟）
 
-**P0** 按顺序执行一次（只读采集脱敏数值，不修改任何系统设置）：
-- 核心判据一目了然：
-  - 若慢态卡上 `local2m`（SDMA）慢 3–6× 而 **`vec_local2m`（AIV HBM）与 `uva_kernel`（AIV UVA）保持快态** → 坐实为 **SDMA 通道退化**，且 `uva_kernel` 可软件绕行；
-  - 若连 **`vec_local2m` 也慢 3–6×** 且 `npu-smi` 显示 AICore/HBM 降频或功耗受限 → 坐实为 **芯片级降频/限功**；
-  - 若 `vec_local2m` 快而 `pin_*` 与 `uva_kernel` 均慢 → 坐实为 **PCIe 链路降速/主机侧通路退化**。
+**P0** 使用现有组装镜像 `IMG_H`、复现 `501bc8b1...` 的 dummy 元数据目录与单张空闲设备（原 `DEVICES` 首卡），直接运行一次单卡 `fast-qb-wo-tail-ep`，与单卡基线 `overlap-ep`（R51/R52：`10.04 / 11.04 ms`，`Target 8.93 / Between 0.40 / Draft 1.22 ms`）做同口径对照：
 
 ```bash
 set -euo pipefail
 umask 077
-: "${DEVICES:?原 8 路逻辑设备顺序}" "${ROUND:?新整数轮号}"
-OUT="$PWD/runs/06o-r$ROUND"
+: "${IMG_H:?原组装镜像 ID}" "${MODEL_DIR:?复现 501bc8b1... 的 dummy 元数据目录}"
+: "${DEVICES:?原 8 路逻辑设备顺序（单卡取首卡）}" "${NODES:?原 8 路 Engram 节点列表}"
+: "${ROUND:?新整数轮号}"
+export IMG_H MODEL_DIR DEVICES NODES
+OUT="$PWD/runs/06p-r$ROUND"
 test ! -e "$OUT"
-# 1) 跑前只读记录各卡频率/功耗/温度（本地留存，汇报时仅脱敏报逻辑 rank 对应 MHz/W/C）
-mkdir -p "$OUT"
-npu-smi info > "$OUT/smi-before.txt" 2>&1 || true
-for dev in ${DEVICES//,/ }; do
-  echo "=== dev $dev ===" >> "$OUT/freq-before.txt"
-  npu-smi info -t common -i "$dev" >> "$OUT/freq-before.txt" 2>&1 || true
-done
-# 2) 运行 8 卡零权重 8 路径绕行快测（新目录 $OUT/bypass）
-env -u MODEL_DIR python3 -B deploy/ascend/b3_dma_bypass.py --devices "$DEVICES" --output "$OUT/bypass" --timeout 300
-# 3) 跑后只读复核频率/功耗/温度
-npu-smi info > "$OUT/smi-after.txt" 2>&1 || true
+python3 -B deploy/ascend/b3_compare.py plan --output "$OUT" --profile fast-qb-wo-tail-ep
+# 核对首卡空闲后执行（单卡约 2 分钟）：
+python3 -B deploy/ascend/b3_compare.py one --output "$OUT" --profile fast-qb-wo-tail-ep --standalone
 ```
 
-- **A2 汇报要点**（命名 `dsv41-910-a2-R<轮号>-06o.txt`，脱敏，仅报逻辑 rank 0..7 与数值，不报物理卡号/Bus-Id/路径）：
-  1. `bypass/summary.json` 中全部 8 项（`pin_before`、`pin_after`、`pin_18k`、`acl_host_dma`、`reg_dma`、`uva_kernel`、`local2m`、`vec_local2m`）以及 `uva_pair_p50_us` 的 8 路 P50 / P95 / max 与 `spikes_ge_1ms`。
-  2. 对比慢态 rank（若有）的 `local2m`（SDMA）vs `vec_local2m`（AIV HBM），以及 `pin_before/pin_after/acl_host_dma/reg_dma` vs `uva_kernel`（AIV UVA），直接回答上面三条判据落入哪一类。
-  3. 脱敏汇报跑前/跑后各逻辑 rank 的 AICore/HBM 频率（MHz）、功耗（W）、温度（C）是否存在个别卡异常或降频。完成后待命，不重试。
+- **A2 汇报要点**（命名 `dsv41-910-a2-R<轮号>-06p.txt`，脱敏）：
+  1. L128 与 L2048 下 `single` 与 `fused` 的 `greedy_match`、`checked_steps`、4 种子 `same_output` 与 `same_counters`。
+  2. L128 与 L2048 下 `off / fused / single` 的 `mean / p50 / p95 / norm / accept`（对照 R51/R52 `overlap-ep` 的 `10.04 / 11.04 ms` 净省多少 ms）。
+  3. L128 与 L2048 下 `single` 模式的设备分段事件 `before_target / target_graph / between / draft_graph`（ms），用于定位 `tail-ep` 省在 Target 哪一段、还剩多少空间给下一步 Draft+Verify 融合。完成后待命，不重试。
 
 ---
 

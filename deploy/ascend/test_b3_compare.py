@@ -65,6 +65,8 @@ class Task06(unittest.TestCase):
         self.assertIn('deterministic', b.workload(det))
         cmd_det = b.shard_command(det, self.image, self.args.devices.split(',')[:4], '/staged', '/output', 'task')
         self.assertEqual(cmd_det[cmd_det.index('--hccl-mode')+1], 'deterministic')
+        tail = argparse.Namespace(**vars(self.args), profile='fast-qb-wo-tail-ep', standalone=True)
+        self.assertEqual(b.workload(tail)[1], 'fast-qb-wo-tail-ep')
 
     def fixture(self, key, size):
         base = self.root/key

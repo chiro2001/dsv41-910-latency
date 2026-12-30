@@ -20,6 +20,7 @@ from report import ACCEPTED, DRAFTS
 
 STAGES = {'one':1,'two':2,'four':4,'eight':8}
 PROFILE = 'fast-qb-wo-overlap-ep'
+PROFILES = (PROFILE, 'fast-qb-wo-tail-ep')
 MODES = ('off', 'fused', 'single')
 CAPABILITIES = ('weights-v2','core','ep-grid','ep-overlap','kernels','stream-ep','reuse',
                 'aux','share8','wkv','boundary','paged','sparse','inverse','shared-add','diagnose')
@@ -28,8 +29,14 @@ EXTRA = ('probes/engine8/run.py', 'probes/engine8/shard910.py',
          'deploy/ascend/inside.sh')
 
 
+def profile_of(a):
+    prof = getattr(a, 'profile', PROFILE)
+    require(prof in PROFILES, 'Unsupported profile: ' + str(prof))
+    return prof
+
+
 def workload(a):
-    return ['--profile', PROFILE, '--kernel-cores', '20', '--tokens', '256',
+    return ['--profile', profile_of(a), '--kernel-cores', '20', '--tokens', '256',
             '--repeat', '4', '--hccl-mode', getattr(a, 'hccl_mode', 'inherit'),
             '--prepare-t6', 'compare', '--prepare-cpu', '--prepare-events',
             '--engram-nodes', a.nodes]
@@ -93,11 +100,11 @@ def save(path, data):
         f.write('\n')
 
 
-def summary(folder, physical):
+def summary(folder, physical, profile=PROFILE):
     """Use only interleaved requests. Require both audit arms and the full request matrix."""
     result = read(folder/'prepare.json')
     require(result.get('physical', 8)==physical and result.get('logical',8)==8 and result['candidate']=='compare'
-            and result['weights']=='dummy' and result['profile']==PROFILE, 'Wrong crossover')
+            and result['weights']=='dummy' and result['profile']==profile, 'Wrong crossover')
     out = dict(physical=physical, logical=8, observed_only=True, audit={}, lengths={})
     for mode, obj in [('single',result), ('fused',result['fused_audit'])]:
         out['audit'][mode] = {}
@@ -156,10 +163,11 @@ def summary(folder, physical):
 
 
 def shard_summary(first, inputs, size):
-    path = first/'bench'/PROFILE
+    prof = inputs['workload'][1]
+    path = first/'bench'/prof
     shard = read(path/'shard.json')
     require(shard['physical']==size and shard['logical']==8 and shard['soc']=='a2'
-            and shard['profile']==PROFILE and shard['kernel_cores']=='20'
+            and shard['profile']==prof and shard['kernel_cores']=='20'
             and shard['snapshot']==inputs['checkpoint'] and shard['engram_nodes']==inputs['nodes']
             and shard['kv_cache_memory_bytes']==2**30, 'Unexpected partial-rank launch')
     require([x['rank'] for x in shard['shards']]==list(range(size)), 'Incomplete physical world')
@@ -168,17 +176,18 @@ def shard_summary(first, inputs, size):
             group = x['groups'][key]
             require((group['physical'],group['logical'],group['rank'])==(size,8,x['rank'])
                     and (size==1 or 'hccl' in group['backend'].lower()), 'Unexpected partial group')
-    return summary(path,size)
+    return summary(path,size,prof)
 
 
 def eight_bench_summary(bench, inputs):
+    prof = inputs['workload'][1]
     actual = read(bench/'plan.json')
     require(actual['checkpoint']==inputs['checkpoint'] and actual['image_id']==inputs['image_id']
             and actual['devices']==inputs['devices'] and actual['kernel_cores']=='20'
-            and actual['engram_nodes']==inputs['nodes'] and actual['profiles']==[PROFILE]
+            and actual['engram_nodes']==inputs['nodes'] and actual['profiles']==[prof]
             and actual['prepare_overlay']=={p:inputs['files'][p] for p in host.PREPARE_FILES},
             'Unexpected eight-rank launch')
-    return summary(bench/PROFILE,8)
+    return summary(bench/prof,8,prof)
 
 
 def eight_summary(last, inputs):
@@ -230,7 +239,7 @@ def run(a):
     save(folder/'inputs.json', run_plan)
     ids = run_plan['devices'][:size]
     if size<8:
-        dest = bench/PROFILE
+        dest = bench/profile_of(a)
         dest.mkdir(parents=True)
         name = 'dsv41-shard-'+uuid.uuid4().hex[:12]
         with tempfile.TemporaryDirectory(prefix='dsv41-one-') as source:
@@ -269,6 +278,7 @@ def main():
     p.add_argument('--devices',default=os.getenv('DEVICES'))
     p.add_argument('--engram-nodes',dest='nodes',default=os.getenv('NODES'))
     p.add_argument('--runtime',choices=('auto','manual','ascend'),default='auto')
+    p.add_argument('--profile',choices=PROFILES,default=PROFILE)
     p.add_argument('--hccl-mode',choices=('inherit','default','aiv','deterministic'),default='inherit')
     p.add_argument('--standalone',action='store_true',
                    help='Run a single stage (e.g. four or eight) without requiring prior stages in --output')
