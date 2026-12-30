@@ -93,12 +93,12 @@ def install():
             assert not any(any(v) for v in checks),checks
     print('HOP_PREFLIGHT_OK',r,mode,flush=True)
     counter=Counter()
-    merge = os.getenv('DSV41_FAST8_SCHEDULE') in ('merge','both','grouped')
+    merge = os.getenv('DSV41_FAST8_SCHEDULE') in ('merge','both','grouped','pipeline')
     groups = [1, 1]
     if merge:
         lib = c.CDLL(str(Path(__file__).resolve().parent/'reduce/hop.so'))
         groups = [lib.fast8_publication_group(i) for i in (0, 1)]
-        assert groups == ([7, 4] if os.environ['DSV41_FAST8_SCHEDULE']=='grouped' else [1, 1])
+        assert groups == ([7, 4] if os.environ['DSV41_FAST8_SCHEDULE'] in ('grouped','pipeline') else [1, 1])
     epstates=torch.zeros_like(states) if merge else None
     pending=[]
     old_combine=torch.ops.lxr_ep8.combine

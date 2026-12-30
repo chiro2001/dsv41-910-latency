@@ -180,13 +180,13 @@ class A3PolicyTests(unittest.TestCase):
                                   '--operators')['operators'])
         with self.assertRaises(SystemExit):
             self.plan(*args, '--ep-fast8-schedule','both')
-        for name in ('base','merge','index','both','grouped'):
+        for name in ('base','merge','index','both','grouped','pipeline'):
             p = self.plan(*args,'--ep-bitmap','on','--ep-fast8','on',
                           '--ep-fast8-schedule',name)['ep_prefetch']
             self.assertEqual(p['fast8_schedule'],name)
             self.assertEqual(p['fast8_sources'],host.fast8_sources(name))
-            self.assertEqual('index/entry.so' in host.fast8_libs(name),name in ('index','both','grouped'))
-            self.assertEqual(any(f.endswith('/merged.cpp') for f in p['fast8_sources']),name in ('merge','both','grouped'))
+            self.assertEqual('index/entry.so' in host.fast8_libs(name),name in ('index','both','grouped','pipeline'))
+            self.assertEqual(any(f.endswith('/merged.cpp') for f in p['fast8_sources']),name in ('merge','both','grouped','pipeline'))
         row = dict(details=[dict(rank=i,hooks=dict(
             gate8=dict(captures=dict(launch=120,take=120),audit={}),
             join8=dict(layers=30,auxiliary=3,audit={}),
@@ -238,6 +238,30 @@ class A3PolicyTests(unittest.TestCase):
         for part in row['details']:
             part['hooks']['peer8']['groups']=[7,4]
         check_fast8(row,'check','grouped')
+        with self.assertRaisesRegex(ValueError, 'pipeline captures'):
+            check_fast8(row,'check','pipeline')
+        for part in row['details']:
+            counters = dict.fromkeys(('qi qs query quant scale weights key_norm key_rope key_quant key_scale '
+                                      'long_rope key_saved scale_saved long_saved c2_wkv c2_gate head_raw '
+                                      'norm512 pool_value pool_state pool_inv weight_block').split(),0)
+            counters.update(published=8,norm_calls=8,pool_calls=6,c2_calls=6,head_calls=8,weight_calls=8)
+            part['hooks']['pipeline'] = dict(
+                captures={str(k):3 if k<=20 else 2 for k in (2,8,14,20,24,28,32,36)},audit=counters)
+        check_fast8(row,'check','pipeline')
+        counters.update(head_calls=7,weight_calls=7)
+        with self.assertRaisesRegex(ValueError,'replay count'):
+            check_fast8(row,'check','pipeline')
+        counters.update(head_calls=8,weight_calls=8)
+        for key,bad in [('key_saved',1),('norm_calls',4),('head_calls',0),('c2_calls',5)]:
+            original = counters[key]
+            counters[key] = bad
+            with self.assertRaises(ValueError):
+                check_fast8(row,'check','pipeline')
+            counters[key] = original
+        with self.assertRaisesRegex(ValueError, 'Undeclared'):
+            check_fast8(row,'check','grouped')
+        for part in row['details']:
+            del part['hooks']['pipeline']
         with self.assertRaisesRegex(ValueError, 'publication groups'):
             check_fast8(row,'check','both')
         for part in row['details']:

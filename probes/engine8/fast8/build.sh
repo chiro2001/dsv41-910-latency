@@ -31,17 +31,26 @@ compile join "$here/join/p8.asc" joined p8 -I"$here/join" &
 pids+=("$!")
 schedule=${2:-base}
 publish=()
-if [[ "$schedule" == grouped ]]; then publish=(-DLX_FAST8_GROUPED); fi
-if [[ "$schedule" == merge || "$schedule" == both || "$schedule" == grouped ]]; then
+if [[ "$schedule" == grouped || "$schedule" == pipeline ]]; then publish=(-DLX_FAST8_GROUPED); fi
+if [[ "$schedule" == merge || "$schedule" == both || "$schedule" == grouped || "$schedule" == pipeline ]]; then
     compile reduce "$here/reduce/merge.asc" hop merged "${publish[@]}" -DLX_FAST8_GRAPH -I"$here/../direct_sum" &
 else
     compile reduce "$here/../direct_sum/hop.asc" hop op -DLX_FAST8_GRAPH -I"$here/../direct_sum" &
 fi
 pids+=("$!")
-if [[ "$schedule" == index || "$schedule" == both || "$schedule" == grouped ]]; then
+if [[ "$schedule" == index || "$schedule" == both || "$schedule" == grouped || "$schedule" == pipeline ]]; then
     mkdir -p "$out/index"
     compile index "$here/index/ixli.asc" ixsort binding &
     pids+=("$!")
+fi
+if [[ "$schedule" == pipeline ]]; then
+    for op in ixop ixpool ixcache ixc2; do
+        kernel=$op
+        if [[ "$op" == ixop ]]; then kernel=ixq; fi
+        mkdir -p "$out/$op"
+        compile "$op" "$here/$op/$kernel.asc" "$kernel" binding &
+        pids+=("$!")
+    done
 fi
 rc=0
 for pid in "${pids[@]}"; do wait "$pid" || rc=1; done

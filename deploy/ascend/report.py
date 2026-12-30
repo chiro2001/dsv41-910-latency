@@ -95,7 +95,7 @@ def check_bitmap(row, mode):
 
 
 def check_fast8(row, mode, schedule='base'):
-    require(schedule in ('base','index','merge','both','grouped'), 'Unknown fast8 schedule')
+    require(schedule in ('base','index','merge','both','grouped','pipeline'), 'Unknown fast8 schedule')
     require(mode in ('check','on'), 'Invalid fast8 mode')
     for rank in ranks(row['details']):
         hooks = rank['hooks']
@@ -108,11 +108,11 @@ def check_fast8(row, mode, schedule='base'):
         require((peer.get('t6'),peer.get('t5')) == (243,7)
                 and peer.get('errors') == peer.get('diff') == 0, 'Invalid peer sum')
         audited = mode == 'check'
-        require(peer.get('groups',[1,1]) == ([7,4] if schedule=='grouped' else [1,1]),
+        require(peer.get('groups',[1,1]) == ([7,4] if schedule in ('grouped','pipeline') else [1,1]),
                 'Incorrect publication groups')
-        require(peer.get('merged',0) == (120 if schedule in ('both','merge','grouped') else 0),
+        require(peer.get('merged',0) == (120 if schedule in ('both','merge','grouped','pipeline') else 0),
                 'Incomplete W2 peer fusion')
-        if schedule in ('index','both','grouped'):
+        if schedule in ('index','both','grouped','pipeline'):
             index = hooks.get('ix1', {})
             require(index.get('captures') == {'1':2,'2':8,'3':3}, 'Invalid index capture count')
             stats = index.get('audit')
@@ -126,6 +126,27 @@ def check_fast8(row, mode, schedule='base'):
                 require(stats == {}, 'Unexpected index reference in timed run')
         else:
             require('ix1' not in hooks, 'Undeclared index worker')
+        if schedule=='pipeline':
+            pipe = hooks.get('pipeline', {})
+            layers = {str(i):3 if i<=20 else 2 for i in (2,8,14,20,24,28,32,36)}
+            require(pipe.get('captures')==layers, 'Missing index pipeline captures')
+            stats = pipe.get('audit')
+            if audited:
+                keys = ('qi qs query quant scale weights key_norm key_rope key_quant key_scale long_rope '
+                        'key_saved scale_saved long_saved c2_wkv c2_gate head_raw norm512 pool_value '
+                        'pool_state pool_inv weight_block').split()
+                require(isinstance(stats,dict) and all(stats.get(k)==0 for k in keys),
+                        'Index projection or cache mismatch')
+                n = stats.get('published',-1)
+                h = stats.get('head_calls',-1)
+                require(n>0 and n%4==0 and stats.get('norm_calls')==n and
+                        stats.get('c2_calls')==stats.get('pool_calls')==3*n//4 and
+                        h==stats.get('weight_calls') and h>=0 and (row['prompt']<=1025 or h>0),
+                        'Incomplete index pipeline audit')
+            else:
+                require(stats=={}, 'Unexpected index pipeline audit')
+        else:
+            require('pipeline' not in hooks, 'Undeclared index pipeline')
         require(peer.get('calls',-1)>0 if audited else peer.get('calls')==0, 'Missing peer audit')
         for op, keys in [(gate, 'tokens nr y post comb pre logits scores raw q s'),
                          (join, 'residual y post comb pre q kv attention auxiliary')]:
@@ -139,6 +160,9 @@ def check_fast8(row, mode, schedule='base'):
             # Each T6 replay visits 40 gates, 30 attention groups and 81 sums.
             # T5 can run a different number of times and contributes 7 sums.
             steps, remainder = divmod(gate['audit']['calls'], 40)
+            if schedule=='pipeline':
+                require(stats['published']==4*steps and stats['head_calls']==index['audit']['calls'],
+                        'Index pipeline replay count mismatch')
             draft_sums = peer['calls'] - 81 * steps
             require(not remainder and join['audit']['calls'] == 30 * steps
                     and draft_sums >= 0 and draft_sums % 7 == 0, 'Incomplete fast8 replay')
