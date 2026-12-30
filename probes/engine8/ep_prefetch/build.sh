@@ -21,3 +21,11 @@ if [[ ${3:-} == d84 ]]; then
     done
     cp "$work"/build/{op,up,down}.so "$dir/"
 fi
+if [[ ${4:-} == sparse6 ]]; then
+    cd "$dir"
+    python3 -B "$here/../attention6/emit.py" . --sparse-only
+    bisheng -x asc --npu-arch=dav-2201 -O3 -fPIC -std=c++17 -shared -DLX_PREFIX \
+        ref/shortkv.asc six/shortkv.asc -o libprefix.so \
+        -L"$ASCEND_HOME_PATH/lib64" -lascendcl -lruntime
+    sha256sum libprefix.so
+fi

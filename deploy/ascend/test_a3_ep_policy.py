@@ -120,6 +120,40 @@ class A3PolicyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'source changed'):
                 host.build_prefetch(a,plan,dest)
 
+    def test_sparse6(self):
+        args=['--ep-prefetch','stagger','--ep-shared-d84','--ep-sparse6']
+        plan=self.plan(*args)
+        self.assertEqual(plan['ep_prefetch']['sparse6_sources'],host.sparse6_sources())
+        for bad in (args[:2]+args[3:],['--ep-sparse6'],[*args,'--ep-prefetch','split']):
+            with self.assertRaises(SystemExit):
+                self.plan(*bad)
+        a=NS(docker='docker',image_id='sha256:'+'a'*64,ep_shared_d84=True,ep_sparse6=True)
+        with TemporaryDirectory() as tmp,patch.object(host.subprocess,'run') as run:
+            def compile_libs(*args,**kw):
+                for name in ('libep8_cross.so',*host.SHARED_D84_LIBS,'libprefix.so'):
+                    (Path(tmp)/'ep-prefetch'/name).write_bytes(b'test')
+            run.side_effect=compile_libs
+            host.build_prefetch(a,plan,Path(tmp))
+            self.assertEqual(run.call_args.args[0][-3:],['stagger','d84','sparse6'])
+            self.assertEqual(len(plan['ep_prefetch']['sparse6_sha256']),64)
+            plan['ep_prefetch']['sparse6_sources'].clear()
+            with self.assertRaisesRegex(ValueError,'matching sources'):
+                host.build_prefetch(a,plan,Path(tmp))
+
+    def test_sparse6_entry_points(self):
+        src=host.ROOT/'probes/engine8/attention6/emit.py'
+        spec=importlib.util.spec_from_file_location('sparse_emit',src)
+        emit=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(emit)
+        with TemporaryDirectory() as tmp:
+            emit.emit_sparse_only(Path(tmp))
+            ref=(Path(tmp)/'ref/paged_prefix.h').read_text()
+            six=(Path(tmp)/'six/paged_prefix.h').read_text()
+            for name,which,other in (('prefix',ref,six),('sparse',six,ref)):
+                symbol='extern "C" void lx_'+name+'('
+                self.assertEqual(which.count(symbol),1)
+                self.assertNotIn(symbol,other)
+
     def test_only_engine_uses_probe(self):
         a=NS(docker='docker',model=Path('/weights-test'),image_id='sha256:test',
              soc='a3',lengths='128,2048',tokens=256,repeat=4,context=8192,memory=.90,
@@ -144,6 +178,12 @@ class A3PolicyTests(unittest.TestCase):
                     self.assertLess(cmd.index(mount),cmd.index(a.image_id))
                 self.assertEqual('--a3-ep-allgather' in cmd,profile!='check')
                 self.assertEqual(any(x.endswith('/runner/trace910.py:ro') for x in cmd),profile!='check')
+            a.ep_prefetch,a.ep_sparse6='stagger',True
+            host.run_one(a,[],Path(tmp),host.TAIL_EP)
+            cmd=proc.call_args.args[0]
+            self.assertIn(str(Path(tmp)/'libprefix.so')+':/opt/dsv41/qkv/build/libprefix.so:ro',
+                          cmd[:cmd.index(a.image_id)])
+            a.ep_sparse6=False
             a.soc,a.kernel_cores,a.a3_ep_allgather='a2','20',False
             a.prepare_t6,a.worker_launch,a.ep_prefetch='single',True,'stagger20'
             host.run_one(a,[],Path(tmp),host.TAIL_EP)
@@ -160,6 +200,12 @@ class A3PolicyTests(unittest.TestCase):
     def test_d84_coverage(self):
         rows=[dict(rank=i,hooks=dict(share8=dict(d84_t6=40))) for i in range(8)]
         host.verify_d84(rows)
+        for row in rows:
+            row['hooks']['paged910']=dict(sparse_c1=20,sparse_c2=18,sparse_checked=3735552,gathers=8,reused=30)
+        host.verify_d84(rows,sparse6=True)
+        rows[1]['hooks']['paged910']['rejected']={'c1':True}
+        with self.assertRaisesRegex(RuntimeError,'rank 1'):
+            host.verify_d84(rows,sparse6=True)
         rows[2]['hooks']['share8'].clear()
         with self.assertRaises(RuntimeError):
             host.verify_d84(rows)

@@ -386,6 +386,9 @@ PREFETCH_DIR = 'probes/engine8/ep_prefetch'
 SHARED_D84_FILES = ('runner/share8.py',) + tuple('probes/engine8/shared_down/'+f
                                            for f in ('pair_build.sh','binding.cpp','up.asc','down.asc'))
 SHARED_D84_LIBS = ('op.so','down.so','up.so')
+SPARSE6_FILES = ('probes/engine8/attention6/emit.py','probes/engine8/attention6/paged_prefix.h',
+                 'probes/engine8/attention6/prefix_gather.h','qkv/paged_binding.cpp',
+                 'probes/w4a8/shortkv.asc','probes/w4a8/paged_prefix.h','probes/w4a8/prefix_gather.h')
 
 
 def prefetch_sources():
@@ -397,20 +400,29 @@ def shared_d84_sources():
     return {f:hashlib.sha256((ROOT/f).read_bytes()).hexdigest() for f in SHARED_D84_FILES}
 
 
+def sparse6_sources():
+    return {f:hashlib.sha256((ROOT/f).read_bytes()).hexdigest() for f in SPARSE6_FILES}
+
+
 def build_prefetch(a, plan, dest):
-    """Compile only the EP library in the inspected image, without devices."""
+    """Build the selected kernel libraries in the inspected image, without devices."""
     record = plan['ep_prefetch']
     if record['plan'] not in ('split','full','stagger','stagger20') or record['sources'] != prefetch_sources():
         raise ValueError('EP prefetch plan or source changed')
     shared = getattr(a, 'ep_shared_d84',False)
     if shared and (record['plan']=='full' or record.get('d84_sources')!=shared_d84_sources()):
         raise ValueError('D84 requires 18 W1 blocks and matching sources')
+    sparse6=getattr(a,'ep_sparse6',False)
+    if sparse6 and (not shared or record['plan']!='stagger' or record.get('sparse6_sources')!=sparse6_sources()):
+        raise ValueError('Sparse6 requires stagger, D84 and matching sources')
     folder = dest/'ep-prefetch'
     folder.mkdir()
     inside = '/opt/dsv41/'+PREFETCH_DIR
     name = 'dsv41-ep-'+uuid.uuid4().hex[:12]
     cmd = [a.docker, 'run', '--pull=never', '--rm', '--name', name, '--network=none']
     paths = [PREFETCH_DIR+'/'+file for file in record['sources']]
+    if sparse6:
+        paths.extend(SPARSE6_FILES)
     for file in (paths + (list(SHARED_D84_FILES) if shared else [])):
         src = ROOT/file
         if not src.is_file() or src.is_symlink() or not src.resolve().is_relative_to(ROOT) or ':' in str(src):
@@ -421,6 +433,8 @@ def build_prefetch(a, plan, dest):
             '/candidate', record['plan']]
     if shared:
         cmd.append('d84')
+    if sparse6:
+        cmd.append('sparse6')
     with (folder/'build.log').open('w') as log:
         try:
             subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=180)
@@ -438,6 +452,11 @@ def build_prefetch(a, plan, dest):
             if not item.is_file() or item.is_symlink() or not item.stat().st_size:
                 raise RuntimeError('Missing D84 library '+name)
             record['d84_libraries'][name]=hashlib.sha256(item.read_bytes()).hexdigest()
+    if sparse6:
+        prefix=folder/'libprefix.so'
+        if not prefix.is_file() or prefix.is_symlink() or not prefix.stat().st_size:
+            raise RuntimeError('Missing sparse attention library')
+        record['sparse6_sha256']=hashlib.sha256(prefix.read_bytes()).hexdigest()
     (dest/'plan.json').write_text(json.dumps(plan,indent=2)+'\n')
     return lib
 
@@ -467,6 +486,10 @@ def run_one(a,flags,path,profile):
         pos = cmd.index(a.image_id)
         target='libep20.so' if b3 else 'libep8.so'
         cmd[pos:pos] = ['-v', str(a.ep_library)+':/opt/dsv41/probes/w4a8/'+target+':ro']
+        if getattr(a,'ep_sparse6',False):
+            if a.ep_prefetch!='stagger' or not a.ep_shared_d84:
+                raise ValueError('Unexpected sparse attention configuration')
+            cmd[pos:pos]=['-v',str(a.ep_library.parent/'libprefix.so')+':/opt/dsv41/qkv/build/libprefix.so:ro']
         if getattr(a,'ep_shared_d84',False):
             cmd[pos:pos] = ['-e','DSV41_EP_SHARED_D84=1','-v',
                             str(ROOT/'runner/share8.py')+':/opt/dsv41/runner/share8.py:ro']
@@ -549,6 +572,8 @@ def main():
                    help='T6 EP8 cross-expert reads on A3 dummy AllGather or A2 stagger20')
     p.add_argument('--ep-shared-d84',action='store_true',
                    help='Pair 18-block EP8 W1 with a limited shared up and a resident two-block down')
+    p.add_argument('--ep-sparse6',action='store_true',
+                   help='A3 stagger + D84 only: use six Vector workers in sparse T6 attention')
     p.add_argument('--runtime',choices=['auto','ascend','manual'],default='auto')
     p.add_argument('--docker',default='docker')
     p.add_argument('--offline',action='store_true')
@@ -624,6 +649,8 @@ def main():
                             or a.operators or a.rank_trace or a.diagnose or a.record_routes
                             or a.prepare_trace or a.prepare_cpu or not 1<=a.timeout<=600):
         p.error('--compile-probe requires dummy overlap-ep 128,2048 x 256 x 2, graph, cache, no traces, timeout <=600, --prepare-t6 compare only with observe/static')
+    if a.ep_sparse6 and not (a.ep_shared_d84 and a.ep_prefetch=='stagger'):
+        p.error('--ep-sparse6 requires --ep-prefetch stagger --ep-shared-d84')
     if a.ep_shared_d84 and a.ep_prefetch not in ('split','stagger','stagger20'):
         p.error('--ep-shared-d84 requires --ep-prefetch split, stagger or stagger20')
     if a.ep_prefetch=='stagger20':
@@ -805,6 +832,8 @@ def main():
         plan['ep_prefetch']=dict(plan=a.ep_prefetch,sources=prefetch_sources())
         if a.ep_shared_d84:
             plan['ep_prefetch']['d84_sources']=shared_d84_sources()
+        if a.ep_sparse6:
+            plan['ep_prefetch']['sparse6_sources']=sparse6_sources()
     if a.prepare_t6 or a.compile_probe:
         if a.compile_probe:plan['compile_probe']=a.compile_probe
         if a.prepare_t6:plan['prepare_t6']=a.prepare_t6
@@ -950,7 +979,8 @@ def run_profiles(a,ids,profiles,plan,dest):
             folder.mkdir()
             run_one(a,flags,folder,profile)
             if getattr(a,'ep_shared_d84',False):
-                verify_d84(json.loads((folder/'canary.json').read_text())['details'])
+                verify_d84(json.loads((folder/'canary.json').read_text())['details'],
+                           sparse6=getattr(a,'ep_sparse6',False))
             if getattr(a,'prepare_t6',None):
                 saved=json.loads((folder/'prepare.json').read_text())
                 if saved['candidate']!=a.prepare_t6 or saved['profile']!=profile:
@@ -962,10 +992,18 @@ def run_profiles(a,ids,profiles,plan,dest):
         report(dest)
 
 
-def verify_d84(rows):
+def verify_d84(rows, *, sparse6=False):
     if (sorted(r['rank'] for r in rows)!=list(range(8)) or
             any(r['hooks']['share8'].get('d84_t6')!=40 for r in rows)):
         raise RuntimeError('Missing captured T6 D84 coverage on 40 layers and eight ranks')
+    if sparse6:
+        from report import SPARSE_CHECKS
+        for row in rows:
+            stats=row['hooks'].get('paged910',{})
+            if stats.get('rejected') or any(stats.get(k)!=v for k,v in (
+                    ('sparse_c1',20),('sparse_c2',18),('sparse_checked',SPARSE_CHECKS),
+                    ('gathers',8),('reused',30))):
+                raise RuntimeError('Missing T6 sparse attention coverage on rank '+str(row['rank']))
 
 
 if __name__=='__main__':

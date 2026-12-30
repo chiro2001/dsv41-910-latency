@@ -7,6 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]/'deploy/ascend'))
 from b3_compare import summary, read  # noqa: E402
+from host import verify_d84  # noqa: E402
 from report import TAIL_EP  # noqa: E402
 from weights import require  # noqa: E402
 
@@ -52,9 +53,9 @@ def collect(root):
                 details=sorted(r['details'],key=lambda t:t['rank'])
                 require([d['rank'] for d in details]==list(range(8)) and all(
                     d['hooks']['share8']['overlap']==43 for d in details),'Missing shared coverage')
-                if plan.get('ep_prefetch',{}).get('d84_sources'):
-                    require(all(d['hooks']['share8'].get('d84_t6')==40 for d in details),
-                            'Missing T6 shared D84 coverage')
+                exp=plan.get('ep_prefetch',{})
+                if exp.get('d84_sources') or exp.get('sparse6_sha256'):
+                    verify_d84(details,sparse6=bool(exp.get('sparse6_sha256')))
                 steps=[len(d['rows']) for d in details]
             fingerprints.append((r.get('mode'),r['prompt'],r.get('prompt_sha256'),r['seed'],
                                  r['temperature'],r['tokens'],digest,r['counters'],steps))

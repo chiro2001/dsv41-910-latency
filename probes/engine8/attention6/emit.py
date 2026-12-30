@@ -42,6 +42,27 @@ def emit(dest, lanes):
         (dest/name).write_text((here/name).read_text().replace('attn6_',prefix))
 
 
+def emit_sparse_only(dest):
+    """Keep the original dense entry. Both sparse producer and consumer use 6V."""
+    base=Path(__file__).resolve().parents[2]/'w4a8'
+    emit(dest/'six',1)
+    ref=dest/'ref'
+    ref.mkdir()
+    for name in ('shortkv.asc','prefix_gather.h','paged_prefix.h'):
+        src=(base/name).read_text()
+        if name=='paged_prefix.h':
+            src=change(src,'extern "C" void lx_sparse(', 'extern "C" void nz_unused_sparse(')
+        (ref/name).write_text(src)
+    header=dest/'six/paged_prefix.h'
+    header.write_text(change(header.read_text(),'extern "C" void attn6v1_lx_sparse(',
+                             'extern "C" void lx_sparse('))
+
+
 if __name__=='__main__':
-    for n in (1,2):
-        emit(Path(sys.argv[1])/str(n),n)
+    if sys.argv[2:]==['--sparse-only']:
+        emit_sparse_only(Path(sys.argv[1]))
+    elif len(sys.argv)==2:
+        for n in (1,2):
+            emit(Path(sys.argv[1])/str(n),n)
+    else:
+        raise SystemExit('Usage: emit.py OUTPUT [--sparse-only]')
