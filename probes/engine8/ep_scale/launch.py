@@ -59,6 +59,9 @@ def run(a):
     require(n in (1,2,4,8),'Expected 1/2/4/8 DIEs')
     ids=host.devices(a.devices,n)
     flags=host.runtime_flags(a,ids)
+    if a.aiv:
+        require(n>1,'AIV control requires multiple ranks')
+        flags+=['-e','HCCL_OP_EXPANSION_MODE=AIV']
     target='ep20' if grid==20 else 'ep8'
     folder='/opt/dsv41/probes/w4a8/'
     name='ep-scale-'+uuid.uuid4().hex[:12]
@@ -80,6 +83,7 @@ def run(a):
             subprocess.run([a.docker,'stop','--time','10',name],check=False,timeout=30)
             raise
     data=summarize(dest)
+    data['requested_expansion']='AIV' if a.aiv else 'inherit'
     (dest/'scale.json').write_text(json.dumps(data,indent=2)+'\n')
     print(json.dumps(data))
 
@@ -90,6 +94,7 @@ if __name__=='__main__':
     p.add_argument('--output',type=Path,required=True)
     p.add_argument('--devices',required=True)
     p.add_argument('--step',type=int,default=0)
+    p.add_argument('--aiv',action='store_true',help='Request AIV expansion, keep deterministic flag')
     p.add_argument('--docker',default='docker')
     p.add_argument('--runtime',choices=['manual','ascend','auto'],default='auto')
     args=p.parse_args()

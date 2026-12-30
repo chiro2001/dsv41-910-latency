@@ -1,4 +1,25 @@
-# 当前任务 · A2 06ZB 同一八路的短图回放
+# 当前任务 · A2 06ZC 归约执行模式对照
+
+06ZB 已收。沿用 06ZB 的八路、原顺序、镜像和负载，仅在有授权且设备空闲时执行。A2 主代理先跑一次 `--aiv`，成功后回到原环境复测一次。无整模、无编译。两轮共用 06Z 的参考目录。每次 300 秒上限，任一失败即停。已做则不重复，内网 A3 不参与。
+
+```bash
+set -eu
+umask 077
+: "${REF:?06Z result root}" "${DEVICES:?06ZB devices}" "${ROUND:?new round}"
+for mode in aiv inherit; do
+    extra=()
+    if [ "$mode" = aiv ]; then extra=(--aiv); fi
+    python3 -B probes/engine8/ep_scale/launch.py --reference "$REF" \
+        --output "$PWD/runs/06zc-r$ROUND-$mode" --devices "$DEVICES" \
+        --runtime "${RUNTIME:-auto}" --docker "${DOCKER_BIN:-docker}" "${extra[@]}"
+done
+```
+
+两轮均保留 `HCCL_DETERMINISTIC=true`。只通过容器环境请求 AIV，未证明底层一定采纳。若不支持、数值不一致或报错，请留首次错误类型和阶段，勿关闭确定性或跳过检查。回传 `dsv41-910-a2-R<新轮号>-06zc.txt`，给两轮 scale.json（如有）及有无降级警告，不带原始日志、绝对路径、主机和设备号。完成后待命。
+
+---
+
+## 已完成 · A2 06ZB 同一八路的短图回放（不重复）
 
 06ZA 已收，保留 06Z 数据，不再跑整模。**只做一次零模型回放**。沿用 06Z 获准且空闲的八路、原设备顺序、同一台机器与现成镜像。没有八路授权、设备忙或缺少产物即停止并说明。内网 A3 不参与。已做 06ZB 则不重复。
 
