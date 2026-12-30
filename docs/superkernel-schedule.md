@@ -1,5 +1,7 @@
 # 昇腾 910 多层 SuperKernel 调度设计与两层验证
 
+后续实验见 [整层依赖与核内时间线](superkernel-pipeline.pdf) 和 [分批专家实现及复现方法](../probes/engine8/ep_pipeline/)。
+
 2026-12-27 · DeepSeek V4.1 Flash 1214 W4A8 · BS=1 · DSpark K=5 · 主干 T6
 
 **W2 在路由激活就绪后启动，到合并时才等共享专家。** 两条分支都依赖当前层的输入，但 W2 不读取共享专家的输出。把等待放到 W2 之前，会让路由分支空等。两层原型据此保留双流，把 Wo_B、跨卡交换和 Gate 放在同一段，并按阶段分配 Cube 和 Vector。
