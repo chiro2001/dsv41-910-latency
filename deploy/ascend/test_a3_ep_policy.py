@@ -168,21 +168,25 @@ class A3PolicyTests(unittest.TestCase):
     def test_fast8_plan_and_evidence(self):
         from report import check_fast8
         args = ['--ep-prefetch','stagger','--ep-shared-d84','--ep-sparse6']
-        for bad in ([], ['--ep-bitmap','check'], ['--ep-bitmap','on','--operators']):
+        for bad in ([], ['--ep-bitmap','check'], ['--ep-bitmap','on','--rank-trace']):
             with self.assertRaises(SystemExit):
                 self.plan(*args,*bad,'--ep-fast8','on')
         p = self.plan(*args,'--ep-bitmap','on','--ep-fast8','check')['ep_prefetch']
         self.assertEqual(p['fast8_sources'],host.fast8_sources())
         self.assertEqual(p['fast8'],'check')
         with self.assertRaises(SystemExit):
+            self.plan(*args,'--ep-bitmap','on','--ep-fast8','check','--operators')
+        self.assertTrue(self.plan(*args,'--ep-bitmap','on','--ep-fast8','on',
+                                  '--operators')['operators'])
+        with self.assertRaises(SystemExit):
             self.plan(*args, '--ep-fast8-schedule','both')
-        for name in ('base','merge','index','both'):
+        for name in ('base','merge','index','both','grouped'):
             p = self.plan(*args,'--ep-bitmap','on','--ep-fast8','on',
                           '--ep-fast8-schedule',name)['ep_prefetch']
             self.assertEqual(p['fast8_schedule'],name)
             self.assertEqual(p['fast8_sources'],host.fast8_sources(name))
-            self.assertEqual('index/entry.so' in host.fast8_libs(name),name in ('index','both'))
-            self.assertEqual(any(f.endswith('/merged.cpp') for f in p['fast8_sources']),name in ('merge','both'))
+            self.assertEqual('index/entry.so' in host.fast8_libs(name),name in ('index','both','grouped'))
+            self.assertEqual(any(f.endswith('/merged.cpp') for f in p['fast8_sources']),name in ('merge','both','grouped'))
         row = dict(details=[dict(rank=i,hooks=dict(
             gate8=dict(captures=dict(launch=120,take=120),audit={}),
             join8=dict(layers=30,auxiliary=3,audit={}),
@@ -229,6 +233,15 @@ class A3PolicyTests(unittest.TestCase):
         for part in row['details']:
             part['hooks']['ix1']['audit']['calls']=8
         check_fast8(row,'check','both')
+        with self.assertRaisesRegex(ValueError, 'publication groups'):
+            check_fast8(row,'check','grouped')
+        for part in row['details']:
+            part['hooks']['peer8']['groups']=[7,4]
+        check_fast8(row,'check','grouped')
+        with self.assertRaisesRegex(ValueError, 'publication groups'):
+            check_fast8(row,'check','both')
+        for part in row['details']:
+            del part['hooks']['peer8']['groups']
         hooks['ix1']['audit']['positions']=1
         with self.assertRaisesRegex(ValueError, 'Invalid index audit'):
             check_fast8(row,'check','both')

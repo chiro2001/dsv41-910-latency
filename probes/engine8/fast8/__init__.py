@@ -15,6 +15,6 @@ def install():
     route.install()
     peer.install()
     attention.install()
-    if os.getenv('DSV41_FAST8_SCHEDULE') in ('index', 'both'):
+    if os.getenv('DSV41_FAST8_SCHEDULE') in ('index', 'both','grouped'):
         from . import fastix
         fastix.install()

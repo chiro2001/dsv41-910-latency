@@ -93,7 +93,12 @@ def install():
             assert not any(any(v) for v in checks),checks
     print('HOP_PREFLIGHT_OK',r,mode,flush=True)
     counter=Counter()
-    merge = os.getenv('DSV41_FAST8_SCHEDULE') in ('merge','both')
+    merge = os.getenv('DSV41_FAST8_SCHEDULE') in ('merge','both','grouped')
+    groups = [1, 1]
+    if merge:
+        lib = c.CDLL(str(Path(__file__).resolve().parent/'reduce/hop.so'))
+        groups = [lib.fast8_publication_group(i) for i in (0, 1)]
+        assert groups == ([7, 4] if os.environ['DSV41_FAST8_SCHEDULE']=='grouped' else [1, 1])
     epstates=torch.zeros_like(states) if merge else None
     pending=[]
     old_combine=torch.ops.lxr_ep8.combine
@@ -132,7 +137,7 @@ def install():
         err=errors()+(errors(epstates) if merge else 0)
         print('HOP_TRACE',r,dict(counter),vals,err,flush=True)
         assert counter[6] and counter[5] and not err and not vals[0] and (mode=='on' or vals[1]>0)
-        ret['hooks']['peer8']=dict(merged=counter["merged"],t6=counter[6],t5=counter[5],errors=err,diff=vals[0],calls=vals[1])
+        ret['hooks']['peer8']=dict(groups=groups,merged=counter["merged"],t6=counter[6],t5=counter[5],errors=err,diff=vals[0],calls=vals[1])
         return ret
     d.all_reduce=captured
     trace910.fetch=collect

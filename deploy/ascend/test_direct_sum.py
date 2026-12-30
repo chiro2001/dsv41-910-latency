@@ -48,3 +48,16 @@ class SumTests(unittest.TestCase):
                 direct.report(rows)
         with self.assertRaisesRegex(ValueError, 'Need all ranks'):
             direct.report(rows[:7])
+
+    def test_publication_groups(self):
+        rows = [[dict(parts=p, rows=t, kind=k, us=[10+r]*32)
+                 for k in (1,7,4,2) for p in (16,20,24)
+                 for t in (6,5) if p != 24 or t == 6] for r in range(8)]
+        result = direct.report(rows, sweep=True)['results']
+        self.assertEqual(len(result), 20)
+        self.assertEqual([x['batch'] for x in result[4::5]], [1,7,4,2])
+        with self.assertRaises(ValueError):
+            direct.report(rows)
+        rows[3][14]['kind'] = 7
+        with self.assertRaises(ValueError):
+            direct.report(rows, sweep=True)

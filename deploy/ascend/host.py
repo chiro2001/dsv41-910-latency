@@ -393,7 +393,7 @@ FAST8_LIBS = ('gate/entry.so', 'gate/gate_q.so', 'join/entry.so', 'join/joined.s
 
 
 def fast8_libs(schedule):
-    return FAST8_LIBS + (('index/entry.so','index/ixsort.so') if schedule in ('index','both') else ())
+    return FAST8_LIBS + (('index/entry.so','index/ixsort.so') if schedule in ('index','both','grouped') else ())
 
 
 def fast8_sources(schedule='base'):
@@ -401,9 +401,9 @@ def fast8_sources(schedule='base'):
              'gate/gate.asc', 'join/p8.cpp', 'join/p8.asc', 'join/basic.h',
              'join/projection.h', 'join/qa.h', 'join/quant.h', 'join/stages.h',
              'join/vector.h', 'reduce/op.cpp')]
-    if schedule in ('index', 'both'):
+    if schedule in ('index', 'both','grouped'):
         files.extend(FAST8_DIR+'/'+f for f in ('fastix.py','index/ixli.asc','index/binding.cpp'))
-    if schedule in ('merge', 'both'):
+    if schedule in ('merge', 'both','grouped'):
         files.extend(FAST8_DIR+'/'+f for f in ('reduce/merged.cpp','reduce/merge.asc'))
     files += ['probes/engine8/direct_sum/'+f for f in ('basic.h', 'transfer.h', 'hop.asc')]
     return {f:hashlib.sha256((ROOT/f).read_bytes()).hexdigest() for f in files}
@@ -454,7 +454,7 @@ def build_prefetch(a, plan, dest):
         raise ValueError('Bitmap requires sparse6 and matching sources')
     fast8 = getattr(a,'ep_fast8',None)
     schedule = getattr(a,'ep_fast8_schedule','base')
-    if (schedule not in ('base','merge','index','both') or schedule!=record.get('fast8_schedule','base')
+    if (schedule not in ('base','merge','index','both','grouped') or schedule!=record.get('fast8_schedule','base')
             or (schedule!='base' and not fast8)):
         raise ValueError('Unexpected fast8 schedule')
     if fast8 != record.get('fast8') or (fast8 and (
@@ -572,7 +572,7 @@ def run_one(a,flags,path,profile):
             overlay=['-e','DSV41_FAST8='+a.ep_fast8]
             schedule = getattr(a,'ep_fast8_schedule','base')
             overlay.extend(['-e','DSV41_FAST8_SCHEDULE='+schedule])
-            extra = ('fastix.py',) if schedule in ('index','both') else ()
+            extra = ('fastix.py',) if schedule in ('index','both','grouped') else ()
             for filename in (*FAST8_PY, *extra):
                 overlay.extend(['-v',str(ROOT/FAST8_DIR/filename)+':'+target+filename+':ro'])
             for filename in fast8_libs(schedule):
@@ -662,8 +662,8 @@ def main():
                    help='A2 stagger20 dummy only, request AIV expansion and keep deterministic HCCL')
     p.add_argument('--ep-shared-d84',action='store_true',
                    help='Pair 18-block EP8 W1 with a limited shared up and a resident two-block down')
-    p.add_argument('--ep-fast8-schedule',choices=('base','merge','index','both'),default='base',
-                   help='A3 fast8 only. Fuse W2 combine and peer sum, replace T6 indexing, or both')
+    p.add_argument('--ep-fast8-schedule',choices=('base','merge','index','both','grouped'),default='base',
+                   help='A3 fast8 only. Fuse W2 combine and peer sum, replace T6 indexing, or combine with grouped peer writes')
     p.add_argument('--ep-fast8', choices=('check','on'),
                    help='A3 dummy only, gate routing, eight-rank sum and residual to attention fusion')
     p.add_argument('--ep-bitmap',choices=('check','on'),
@@ -747,10 +747,11 @@ def main():
         p.error('--compile-probe requires dummy overlap-ep 128,2048 x 256 x 2, graph, cache, no traces, timeout <=600, --prepare-t6 compare only with observe/static')
     if a.ep_fast8_schedule!='base' and not a.ep_fast8:
         p.error('--ep-fast8-schedule requires --ep-fast8')
-    if a.ep_fast8_schedule in ('index','both') and a.context!=8192:
+    if a.ep_fast8_schedule in ('index','both','grouped') and a.context!=8192:
         p.error('fast8 T6 indexing needs context 8192')
-    if a.ep_fast8 and (a.ep_bitmap!='on' or a.operators or a.rank_trace or a.prepare_trace):
-        p.error('--ep-fast8 requires --ep-bitmap on and unprofiled runs')
+    if a.ep_fast8 and (a.ep_bitmap!='on' or a.rank_trace or a.prepare_trace
+                       or (a.operators and a.ep_fast8!='on')):
+        p.error('--ep-fast8 requires --ep-bitmap on; only on supports rank-zero --operators')
     if a.ep_bitmap and (not a.ep_sparse6 or a.record_routes):
         p.error('--ep-bitmap requires --ep-sparse6 without route recording')
     if a.ep_sparse6 and not (a.ep_shared_d84 and a.ep_prefetch=='stagger'):

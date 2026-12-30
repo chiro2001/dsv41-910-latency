@@ -23,3 +23,23 @@ microseconds per reduction. These timings exclude intervening computation.
 Check the reduction order with `../ep_scale/sum_order.py` before interpreting
 results. This experiment does not replace HCCL in vLLM or certify full-model
 equivalence.
+
+## A3 notification grouping
+
+Use a separate output directory for the optional sweep. The reference plan
+supplies the local image ID. This does not load the model or change the default
+probe. Use the same exclusive eight-DIE allocation as for the engine.
+
+```bash
+python3 -B probes/engine8/direct_sum/launch.py \
+    --reference "${REFERENCE:?}" --output "${OUT:?}/sum-groups" \
+    --devices "${DEVICES:?}" --runtime manual --sweep-groups
+```
+
+For each of 1, 7, 4 and 2 destinations per group, the probe measures T6 and T5
+on 16 and 20 vector blocks and T6 on 24 blocks. A completion fence covers all
+payloads in each group before any of its generation markers is sent. The
+24-block case tests only the stripe size of the fused W2 path. Its inputs are
+already combined. Use the engine for the cost of W2 combination, expert
+imbalance, and the effects of overlapping streams. For the 910B3 use the
+deterministic native engine path pending resolution of the peer timeout.

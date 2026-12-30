@@ -13,8 +13,13 @@ import host
 from weights import require
 
 
-def report(rows):
+def report(rows, sweep=False):
     shapes = [(p,t) for p in (16,20) for t in (6,5)]
+    batches = (1, 7, 4, 2) if sweep else (1,)
+    if sweep:
+        shapes.append((24,6))
+    expected = [k for k in batches for _ in shapes]
+    shapes *= len(batches)
     require(len(rows)==8 and all([(x['parts'],x['rows']) for x in rank]==shapes
                                   for rank in rows), 'Need all ranks and shapes')
     results = []
@@ -22,11 +27,13 @@ def report(rows):
         values = []
         for rank in rows:
             samples = rank[i]['us']
-            require(rank[i]['kind']==1 and len(samples)==32 and
+            require(rank[i]['kind']==expected[i] and len(samples)==32 and
                     all(math.isfinite(x) and x>0 for x in samples), 'Invalid device timing')
             values.append(statistics.median(samples))
         results.append(dict(lanes=parts,tokens=t,rank_median_us=round(statistics.median(values),4),
                             slowest_median_us=round(max(values),4)))
+        if sweep:
+            results[-1]["batch"] = expected[i]
     return dict(checked_replays=8,sums_per_graph=88,results=results)
 
 
@@ -37,8 +44,11 @@ def main():
     p.add_argument('--output',type=Path,required=True)
     p.add_argument('--docker',default='docker')
     p.add_argument('--runtime',choices=['manual','ascend','auto'],default='auto')
+    p.add_argument('--sweep-groups', action='store_true',
+                   help='A3 only. Compare notification group sizes with no model load')
     a=p.parse_args()
     plan=json.loads((a.reference/'plan.json').read_text())
+    require(not a.sweep_groups or plan.get('soc')=='a3', 'Group sweep requires A3')
     image=plan['image_id']
     require(subprocess.check_output([a.docker,'image','inspect','--format','{{.Id}}',image],
                                     text=True).strip()==image,'Image missing')
@@ -50,6 +60,7 @@ def main():
     cmd=[a.docker,'run','--pull=never','--rm','--name',name,'--network=host','--ipc=host',
          '--ulimit','memlock=-1:-1','--init',*flags,'-e','OMP_NUM_THREADS=1',
          '-e','HCCL_BUFFSIZE=256','-e','HCCL_DETERMINISTIC=true','-e','TASK_QUEUE_ENABLE=0',
+         '-e',f'LX_SWEEP_GROUPS={int(a.sweep_groups)}',
          '-v',str(Path(__file__).resolve().parent)+':/test:ro',
          '-v',str(dest)+':/out:rw',image,'bash','/test/build.sh']
     with (dest/'engine.log').open('x') as log:
@@ -58,7 +69,7 @@ def main():
         except (KeyboardInterrupt,subprocess.TimeoutExpired):
             subprocess.run([a.docker,'stop','--time','10',name],check=False,timeout=30)
             raise
-    result = report([json.loads((dest/'samples'/f'r{i}.json').read_text()) for i in range(8)])
+    result = report([json.loads((dest/'samples'/f'r{i}.json').read_text()) for i in range(8)], sweep=a.sweep_groups)
     (dest/'direct.json').write_text(json.dumps(result,indent=2,allow_nan=False)+'\n')
     print(json.dumps(result))
 

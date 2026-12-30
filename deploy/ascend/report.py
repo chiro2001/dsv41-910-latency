@@ -95,7 +95,7 @@ def check_bitmap(row, mode):
 
 
 def check_fast8(row, mode, schedule='base'):
-    require(schedule in ('base','index','merge','both'), 'Unknown fast8 schedule')
+    require(schedule in ('base','index','merge','both','grouped'), 'Unknown fast8 schedule')
     require(mode in ('check','on'), 'Invalid fast8 mode')
     for rank in ranks(row['details']):
         hooks = rank['hooks']
@@ -108,9 +108,11 @@ def check_fast8(row, mode, schedule='base'):
         require((peer.get('t6'),peer.get('t5')) == (243,7)
                 and peer.get('errors') == peer.get('diff') == 0, 'Invalid peer sum')
         audited = mode == 'check'
-        require(peer.get('merged',0) == (120 if schedule in ('both','merge') else 0),
+        require(peer.get('groups',[1,1]) == ([7,4] if schedule=='grouped' else [1,1]),
+                'Incorrect publication groups')
+        require(peer.get('merged',0) == (120 if schedule in ('both','merge','grouped') else 0),
                 'Incomplete W2 peer fusion')
-        if schedule in ('index','both'):
+        if schedule in ('index','both','grouped'):
             index = hooks.get('ix1', {})
             require(index.get('captures') == {'1':2,'2':8,'3':3}, 'Invalid index capture count')
             stats = index.get('audit')

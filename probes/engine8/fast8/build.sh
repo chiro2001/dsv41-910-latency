@@ -30,13 +30,15 @@ pids+=("$!")
 compile join "$here/join/p8.asc" joined p8 -I"$here/join" &
 pids+=("$!")
 schedule=${2:-base}
-if [[ "$schedule" == merge || "$schedule" == both ]]; then
-    compile reduce "$here/reduce/merge.asc" hop merged -DLX_FAST8_GRAPH -I"$here/../direct_sum" &
+publish=()
+if [[ "$schedule" == grouped ]]; then publish=(-DLX_FAST8_GROUPED); fi
+if [[ "$schedule" == merge || "$schedule" == both || "$schedule" == grouped ]]; then
+    compile reduce "$here/reduce/merge.asc" hop merged "${publish[@]}" -DLX_FAST8_GRAPH -I"$here/../direct_sum" &
 else
     compile reduce "$here/../direct_sum/hop.asc" hop op -DLX_FAST8_GRAPH -I"$here/../direct_sum" &
 fi
 pids+=("$!")
-if [[ "$schedule" == index || "$schedule" == both ]]; then
+if [[ "$schedule" == index || "$schedule" == both || "$schedule" == grouped ]]; then
     mkdir -p "$out/index"
     compile index "$here/index/ixli.asc" ixsort binding &
     pids+=("$!")

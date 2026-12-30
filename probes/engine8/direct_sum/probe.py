@@ -130,9 +130,10 @@ def sweep(parts,kind,t):
     return dict(parts=parts,kind=kind,rows=t,median=m,us=us)
 try:
     results=[]
-    for kind in [1]:
-        for parts in [16,20]:
-            for t in [6,5]:
+    grouped=os.getenv('LX_SWEEP_GROUPS')=='1'
+    for kind in ((1,7,4,2) if grouped else (1,)):
+        for parts in ((16,20,24) if grouped else (16,20)):
+            for t in ((6,) if parts==24 else (6,5)):
                 results.append(sweep(parts,kind,t))
     (root/f'r{r}.json').write_text(json.dumps(results))
 finally:
