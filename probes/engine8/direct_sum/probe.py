@@ -128,14 +128,27 @@ def sweep(parts,kind,t):
             inp=torch.randn((8,count,t,5120),generator=rng).bfloat16()
         inputs.copy_(inp[r]);outputs.zero_()
         return ((inp[0]+inp[1])+(inp[2]+inp[3]))+((inp[4]+inp[5])+(inp[6]+inp[7]))
-    def verify(expected,k):
+    def verify(expected,k,stage,iteration=0):
         s.synchronize()
         discrepancy=int((outputs[:k].cpu().view(torch.int16)!=expected[:k].view(torch.int16)).sum())
-        errors=int(states[2*(2*65536+2*1024)+48*128:][:48*128].cpu().sum())
-        bad=[t.tolist() for t in gather(torch.tensor([discrepancy,errors],dtype=torch.int64))]
-        if prime and k==1 and any(err for _,err in bad):
-            first_round(parts,states)
-        assert not any(any(x) for x in bad),bad
+        start=2*(2*65536+2*1024)+48*128
+        flags=states[start:start+48*128].cpu().view(torch.int32).reshape(48,32)
+        failed=flags[flags[:,0]!=0,1]
+        row=[discrepancy,int(flags.any()),failed.numel(),
+             int(failed.min()) if failed.numel() else 0,
+             int(failed.max()) if failed.numel() else 0]
+        bad=torch.stack(gather(torch.tensor(row,dtype=torch.int64)))
+        if bad[:,:2].any():
+            if r==0:
+                gens=bad[bad[:,2]>0,3:]
+                print('VERIFY_FAILED',json.dumps(dict(stage=stage,iteration=iteration,
+                      parts=parts,tokens=t,sums=k,affected=int(bad[:,:2].any(dim=1).sum()),
+                      diff_elements=int(bad[:,0].sum()),timeout_lanes=int(bad[:,2].sum()),
+                      min_last_gen=int(gens[:,0].min()) if len(gens) else None,
+                      max_last_gen=int(gens[:,1].max()) if len(gens) else None)),flush=True)
+            if prime and k==1 and bad[:,1].any():
+                first_round(parts,states)
+            raise AssertionError(('reduction verification failed',stage,iteration))
     gold=update(0)
     if prime:
         x0,y0=inputs[0],outputs[0]
@@ -148,8 +161,8 @@ def sweep(parts,kind,t):
     else:
         s.synchronize();d.barrier()
         launch(inputs[0],outputs[0])
-    verify(gold,1)
-    launch(inputs[1],outputs[1]);verify(gold,2)
+    verify(gold,1,"first")
+    launch(inputs[1],outputs[1]);verify(gold,2,"second")
     g=torch.npu.NPUGraph()
     with torch.npu.graph(g,stream=s):
         for a,b in zip(inputs.unbind(),outputs.unbind()):launch(a,b)
@@ -157,14 +170,14 @@ def sweep(parts,kind,t):
         gold=update(i)
         s.synchronize();d.barrier()
         g.replay()
-        verify(gold,count)
+        verify(gold,count,"graph",i)
     pairs=[]
     d.barrier()
     for i in range(40):
         a,b=[torch.npu.Event(enable_timing=True) for _ in range(2)]
         a.record();g.replay();b.record()
         if i>=8:pairs.append((a,b))
-    verify(gold,count)
+    verify(gold,count,"timing",i)
     us=[a.elapsed_time(b)*1000/count for a,b in pairs]
     m=statistics.median(us)
     if not r:print('HOP',parts,kind,t,round(m,3),flush=True)

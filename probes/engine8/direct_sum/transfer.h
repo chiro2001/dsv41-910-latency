@@ -10,7 +10,7 @@ __aicore__ inline void invalidate(GlobalTensor<int> a) {
 __aicore__ inline bool wait_for(GlobalTensor<int> ready, int phase) {
     // Independent vLLM workers can enter the first graph at different
     // times. Keep the standalone probe's shorter polling bound.
-#ifdef LX_FAST8_GRAPH
+#if defined(LX_FAST8_GRAPH) || defined(LX_DIRECT_GRAPH_POLL)
     constexpr int limit = 1200000;
 #else
     constexpr int limit = 60000;

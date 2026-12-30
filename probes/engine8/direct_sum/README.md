@@ -53,3 +53,11 @@ first sum times out, each process reads the generation markers of its own
 local inbox after all streams finish. The report distinguishes markers that
 became visible after the wait from markers still missing. Neither outcome
 makes a timed-out run valid. No model or engine settings change.
+
+For a second run add `--graph-poll` to `--prime-entry`. This uses the engine's
+1,200,000 poll bound in the standalone probe, including eager sends.
+`VERIFY_FAILED` identifies the failed check and the number of affected lanes
+across ranks. Each lane retains only the latest fault generation. The extrema
+of these values do not give the first fault or the number of polling failures.
+The final timing check covers all timed replays for sticky faults and the last
+replay for output values. All checks must pass to emit timings.

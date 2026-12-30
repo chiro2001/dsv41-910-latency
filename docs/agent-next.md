@@ -1,4 +1,29 @@
-# 当前任务 · A2 06ZL 八路通信首次启动诊断，内网 A3 继续暂停
+# 当前任务 · A2 06ZM 八路图重放诊断，内网 A3 继续暂停
+
+06ZL 已收。单次 T6 只有 30,720 个元素，上轮差异量指向后续整图校验。请用干净最新 main、原 06Z 镜像及原八路顺序，仅在已获授权且空闲时执行以下一次零权重探针。保留空载启动和逐位门限，将轮询上限从 60,000 调到引擎使用的 1,200,000。仅编译一个库，不启动整模，不改系统策略。完成或首错后回传待命，缺资源只报阻塞。
+
+```bash
+set -euo pipefail
+umask 077
+: "${REF:?06Z result root}" "${DEVICES:?06Z order}" "${ROUND:?new round}"
+git rev-parse --short HEAD
+OUT="$PWD/runs/06zm-r$ROUND"
+test ! -e "$OUT"
+rc=0
+python3 -B probes/engine8/direct_sum/launch.py --reference "$REF" \
+    --output "$OUT" --devices "$DEVICES" --prime-entry --graph-poll \
+    --runtime "${RUNTIME:-auto}" --docker "${DOCKER_BIN:-docker}" || rc=$?
+printf 'exit=%d\n' "$rc"
+grep -E '^(MAPPINGS_READY|ENTRY_PRIMED|FIRST_MARKERS|VERIFY_FAILED|HOP )' "$OUT/engine.log" || true
+if [[ $rc == 0 ]]; then cat "$OUT/direct.json"; fi
+exit "$rc"
+```
+
+回传 `dsv41-910-a2-R<新轮号>-06zm.txt`，写版本、退出码、筛选行，成功附 direct.json。保留 VERIFY_FAILED，stage 为 first、second、graph 或 timing。timeout_lanes 是留有错误的分块总数，min_last_gen 和 max_last_gen 统计各分块最后一次超时代号的范围。出现超时或数值不一致均不报成绩。仅发脱敏摘要，勿发主机、设备号、进程号、IPC 信息、路径或原始日志。
+
+---
+
+## 已结束 · A2 06ZL 八路通信首次启动诊断，内网 A3 继续暂停
 
 A2 主代理请执行一次 06ZL，完成或首错后回报并待命。06ZK 已完成映射，首轮部分分块等待超时，没有有效时延。本轮在首轮通信前让每路本地空载启动同一个核，预先解析首轮参数，流同步并做 CPU 屏障。保留 60,000 次轮询上限、进程白名单、相邻 BF16 树和完整逐位检查。只验证首次启动对齐，不切换整模路径。
 
