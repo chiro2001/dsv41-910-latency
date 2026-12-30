@@ -1,39 +1,45 @@
-# 当前任务 · A2 四卡确定性 `off / fused / single` 精确门限对照（06L）
+# 当前任务 · A2 八卡确定性 `off / fused / single` 精确门限对照（06M）
 
-**06K（R65）与 06J（R66）已全部核验归档，两项关键机制已彻底闭环：**
-- **06K（R65）**：决定性排除首触瞬态——`cross-ab`/`cross-ba` 中受影响 rank（r2/r3）的 `dma2m` 在全部 6 个 case 上均为 **32/32 持续慢态（23.8–41.3 ms）**，而同一 rank 同窗口内的 `uva`/`reg` 微读始终保持 `19–23 µs`。证实慢态是特定于 pinned→device DMA 路径的会话级持续退化（~300×）。
-- **06J（R66）**：**决定性突破**——开启 `HCCL_DETERMINISTIC=true` 后，四卡 `off` 同进程 10 条固定贪心请求在 **L128 与 L2048 均 100% 恢复 `all_equal=True`**（`first_different_token=null`），证实同进程分歧 100% 源自 HCCL 非确定性归约顺序。
+**06L（R67）四卡精确门限全部绿灯通过：**
+- 开启 `--hccl-mode deterministic` 后，四卡 `fused` 与 `single` 在 L128 与 L2048 全部通过 **`greedy_match=True`**（`checked=[63,63,63,63]`）、**4 种子 `same_output=[True,True,True,True]`** 与 `same_counters=True`。
+- L128：`off 19.98 ms` → **`fused 14.85 ms`（P95 `17.01`）** / **`single 14.91 ms`（P95 `15.87`，尾时延较 `fused` 低 `1.14 ms`）**，逐种子省 `4.5–4.6 ms`。
+- L2048：`off 19.66 ms` → **`fused 16.00 ms`（P95 `19.93`）** / **`single 15.98 ms`（P95 `17.62`，尾时延较 `fused` 低 `2.31 ms`）**，逐种子省 `3.6–3.9 ms`。
+- 确定性归约额外开销仅 **`+0.27–0.28 ms`**（对比 R53 `14.57 / 15.73 ms`）。
 
-**本轮唯一任务：06L —— 在四卡上开启 `--hccl-mode deterministic --standalone` 运行一次完整 `b3_compare.py four`（`off / fused / single` 同进程交叉对照与双长度贪心审计）。** 使用独立干净的最新 `main` 副本、原有四卡组装镜像与复现 `501bc8b1...` 的 dummy 元数据目录，沿用原四卡设备顺序。禁止加载真实权重、清缓存、改系统设置或重建镜像。已完成项（06F–06K）不重跑。A3 八路仍暂停。
+**本轮唯一任务：06M —— 在八卡上开启 `--hccl-mode deterministic --standalone` 运行一次完整 `b3_compare.py eight`（`off / fused / single` 同进程交叉对照与双长度贪心审计）。** 使用独立干净的最新 `main` 副本、原有组装镜像与复现 `501bc8b1...` 的 dummy 元数据目录，沿用原 8 路设备顺序与 `NODES`。禁止加载真实权重、清缓存、改系统设置或重建镜像。已完成项（06F–06L）不重跑。A3 八路仍暂停。
 
-## A2 · 06L 四卡 `HCCL_DETERMINISTIC=true` 完整交叉对照（`off / fused / single`）
+## A2 · 06M 八卡 `HCCL_DETERMINISTIC=true` 完整交叉对照（`off / fused / single`）
 
-**P0** 验证在消除 HCCL 归约非确定性后，四卡 `fused` 与 `single` 相对 `off` 是否在 L128 和 L2048 全部通过 `greedy_match=True` 与逐种子 `same_output=True` / `same_counters=True`，并实测确定性归约模式下的真实步长开销（对照 R53 四卡 `fused 14.57 / 15.73 ms`）。
+**P0** 在真实 8 路（`8×910B3`）上一次性完成：
+1. 验证 `HCCL_DETERMINISTIC=true` 下八卡 `fused` 与 `single` 相对 `off` 的双长度 `greedy_match` 与 4 种子 `same_output` / `same_counters` 是否同样全绿；
+2. 对比八卡 `off / fused / single` 的均值、P50、P95（重点观察 `single` 的 P95 收敛优势是否在八卡进一步放大）；
+3. 核对八卡各 rank 的设备分段事件（`before_target / target / between / draft / after_draft`）与主机 CPU `lookup` 分布，判断本轮落入健康态还是慢态。
 
 ```bash
 set -euo pipefail
 umask 077
-: "${IMG_H:?原四卡组装镜像 ID}" "${MODEL_DIR:?复现 501bc8b1... 的 dummy 元数据目录}"
-: "${DEVICES:?原 8 路逻辑设备顺序（四卡取前 4 项）}" "${NODES:?原 8 路 Engram 节点列表}"
+: "${IMG_H:?原组装镜像 ID}" "${MODEL_DIR:?复现 501bc8b1... 的 dummy 元数据目录}"
+: "${DEVICES:?原 8 路逻辑设备顺序}" "${NODES:?原 8 路 Engram 节点列表}"
 : "${ROUND:?新整数轮号}"
 export IMG_H MODEL_DIR DEVICES NODES
-OUT="$PWD/runs/06l-r$ROUND"
+OUT="$PWD/runs/06m-r$ROUND"
 test ! -e "$OUT"
 python3 -B deploy/ascend/b3_compare.py plan --output "$OUT" --hccl-mode deterministic
-# 核对前 4 张设备空闲后执行：
-python3 -B deploy/ascend/b3_compare.py four --output "$OUT" --hccl-mode deterministic --standalone
+# 核对全部 8 张设备空闲后执行：
+python3 -B deploy/ascend/b3_compare.py eight --output "$OUT" --hccl-mode deterministic --standalone
 ```
 
-- **汇报要点**：
-  - 报告 L128 与 L2048 下 `single` 与 `fused` 的 `greedy_match` 与 `checked_steps`；
-  - 报告 L128 与 L2048 下 `off / fused / single` 的 `mean / p50 / p95 / norm / accept`，以及 `fused` 和 `single` 相对 `off` 的逐种子 `paired_ms_saved`、`same_output`、`same_counters`；
-  - 报告设备诊断窗口 `before_target / between / after_draft` 与主机 CPU `lookup` 概况（脱敏，不泄露路径与物理节点编号）；
-  - 若 `06L` 四卡双长度 `greedy_match` 与 `same_output` 全部通过，请直接汇报并待命，等待下一轮下发八卡 `06M`。如遇失败，保留目录和首条异常并汇报，不重试。
+- **汇报要点**（脱敏，不泄露本机路径与物理节点编号）：
+  - L128 与 L2048 下 `single` 与 `fused` 的 `greedy_match` 与 `checked_steps`（8 路）；
+  - L128 与 L2048 下 `off / fused / single` 的 `mean / p50 / p95 / norm / accept`，以及 `fused` 和 `single` 相对 `off` 的逐种子 `paired_ms_saved`、`same_output`、`same_counters`；
+  - 设备诊断事件汇总（`before_target / between / after_draft` 与最慢 rank 概况）及主机 CPU `lookup` 中位/最慢 rank 概况（区分健康态与慢态）；
+  - 若某一步报错或退出非零，保留完整目录、首条异常与已完成部分汇总并汇报，不重试。完成后待命。
 
 ---
 
 ## 历史已完成项（不重跑）
 
+### A2 · 06L 四卡 `HCCL_DETERMINISTIC=true` 完整交叉对照（已完成，R67，全绿通过）
 ### A2 · 06K 既有 06I `dma2m` 突发样本位次离线复核（已完成，R65）
 ### A2 · 06J 四卡 `off` 开启 `HCCL_DETERMINISTIC=true` 贪心重复性测试（已完成，R66）
 
