@@ -268,6 +268,11 @@ def triton_snapshot(phase):
 
 
 def run(a):
+    boot_start = perf_counter()
+
+    def boot(stage):
+        print('BOOT_S', stage, f'{perf_counter()-boot_start:.3f}', flush=True)
+
     for k in list(os.environ):
         if k.startswith('LX_'):
             del os.environ[k]
@@ -287,16 +292,20 @@ def run(a):
         os.environ['LX_HIDDEN_SUM']=a.sum_method
         os.environ['LX_PATCH']=(os.getenv('LX_PATCH','')+',reduce910').lstrip(',')
     from vllm import LLM, SamplingParams
+    boot('import')
     options = llm_options(a)
     if os.getenv('DSV41_COMPILE_PROBE'):
         import compile910
         compile910.configure(options)
+    boot('options')
     start = perf_counter()
     # vLLM may enrich nested dictionaries with live config objects.
     llm = LLM(**deepcopy(options))
     loaded = perf_counter() - start
+    boot('llm')
     inspection = llm.collective_rpc('lx_install', args=(False,))
     save(ROOT / 'inspection.json', inspection)
+    boot('install')
     if getattr(a,'a3_ep_allgather',False):
         require(len(inspection)==8 and all(r.get('moe_policy')=='ALLGATHER' for r in inspection),
                 'Missing A3 AllGather policy on one or more workers')
@@ -304,8 +313,13 @@ def run(a):
     from placement910 import engram_plan
     check_inspection(inspection, a.profile, a.soc, a.w2_k, settings(os.environ), a.sum_method,
                      engram_plan(a.engram_nodes))
+    boot('inspection')
     tokenizer = llm.get_tokenizer()
-    canary = generate(llm, SamplingParams, prompt(tokenizer, 128), 64, 0., a.seed)
+    boot('tokenizer')
+    canary_ids = prompt(tokenizer, 128)
+    boot('canary_begin')
+    canary = generate(llm, SamplingParams, canary_ids, 64, 0., a.seed)
+    boot('canary_done')
     save(ROOT / 'canary.json', canary)
     triton_snapshot('warmup')
     print('Warmup complete', canary['output_sha256'], flush=True)

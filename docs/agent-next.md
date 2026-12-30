@@ -1,8 +1,27 @@
-# 当前状态 · A3 已结束，A2 只读定位 06S 超时
+# 当前任务 · A2 06T 对齐两次启动时间，A3 已结束
 
 **A3 收尾回执已收到。** 不再拉起子代理、设备作业或离线分析，不重复收尾。保留原数据和管理员跟进事项。
 
-**A2 已收到 06S 超时报告，禁止重试。** 不加长超时，不占用设备，不启动容器，不改原始材料。仅用现有文件完成一次离线核查，回报后待命。
+**A2 主代理** 已确认 06S 没有进入采集。请拉取本次更新，在主机上用已完成的 06R 原生求和组和 06S 超时组做一次离线对照。无需设备、容器、构建、模型权重或原始 trace。保持设备空闲，不重跑 06S。
+
+将 `REF`、`TRIAL` 分别设为两次的 `fast-qb-wo-tail-ep` 目录（含 `engine.log`）。只读分析约需一秒。
+
+```bash
+set -eu
+test -f "${REF:?06R native}/engine.log"
+test -f "${TRIAL:?06S}/engine.log"
+python3 -B deploy/ascend/boot_timeline.py "$REF" "$TRIAL"
+```
+
+1. 将输出 JSON 原样放在一次脱敏文字回执 `dsv41-910-a2-R<新轮号>-06t.txt` 中，首行写 A2、轮号与 06T。只允许聚合字段。若缺一方目录，使用另一方同时作为两项参数并注明缺失，忽略对比值。
+2. 补充两次的组装镜像 ID、模型元数据摘要、Triton 卷、内存放置是否相同，各写相同、不同或未知。仅报告成功组 `done.json` 的 `loaded_s`，不复制路径、编号、配置、日志原文或标识符。
+3. 给出 `common_intervals` 中额外耗时最多的两段。日志计时从第一条可解析时间戳起算，精度为秒。区间可跨多项工作，缺失项保留未知。旧版无 `BOOT_S` 时为空属正常。注意 `inspection.json` 写在 LLM 初始化及安装 RPC 返回之后，无法仅凭它确定首个贪心请求是否开始。收件后待命。
+
+---
+
+## 已完成 · 06S 超时只读检查（不重复）
+
+已收到回报。以下内容仅为历史记录。
 
 - 检查模型组目录而非 check 目录。列出 `inspection.json`、`canary.json`、`requests.jsonl`、`prepare.jsonl`、`prepare.json`、`operators`、`prepare-trace` 的存在性。若有计时记录，只报条数。给出 inspection 落盘相对启动及超时各相隔多少秒，时间来源不可信时写未知。
 - 核对已有日志在进程退出之前，最后一条正常进度、最早异常、各自相对启动秒数，可用的 worker 等待位置和原因类别。区分初始化、首条贪心、普通请求、交错对照、实际 profiler 启动。若没有证据不得给出推测耗时。记录是否出现 `Warmup complete`、`Measured`、`PREPARE_REQUEST`、`Starting separate NPU profile`。
