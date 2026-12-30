@@ -62,6 +62,36 @@ class TestStepAudit(unittest.TestCase):
         h["mark229"]["calls"] = 0
         check_extra(h, "on", opts, 5, (5, 162))
 
+    def test_kv3(self):
+        self.assertRaises(ValueError, path_config, "hc+kv3")
+        rows = [dict(draft_graph=5, new=1), {}, dict(draft_graph=5, new=0)]
+        proof = dict(kv3_diff=0, kv3_calls=2, embed5_diff=0, embed5_calls=0, map6_diff=0, map6_calls=0)
+        z = dict(mode="check", cfg=dict(kv3=True, embed5=False, map6=False),
+                 kv3=dict(enabled=True, mode=12, captured=1, bound_via="speculator_attr", preflight=3),
+                 embed5=dict(enabled=False, captured=0, shared_embed=False, preflight=0, shard_info={}),
+                 map6=dict(enabled=False), extra_weight_bytes=0, audit=proof)
+        h = {"neon241": z}
+        check_extra(h, "check", {"kv3"}, 5, rows=rows)
+        self.assertRaises(ValueError, check_extra, h, "check", set(), 5, rows=rows)
+        for key in proof:
+            proof[key] += 1
+            self.assertRaises(ValueError, check_extra, h, "check", {"kv3"}, 5, rows=rows)
+            proof[key] -= 1
+        z["mode"] = "on"
+        self.assertRaises(ValueError, check_extra, h, "on", {"kv3"}, 5, rows=rows)
+        z["audit"] = {}
+        check_extra(h, "on", {"kv3"}, 5, rows=rows)
+
+    def test_select_and_instrumentation(self):
+        self.assertRaises(ValueError, path_config, "hc+select")
+        h = {"select254": {"2-1-2-0": 15, "1-1-2-0": 24, "1-1-3-1": 6,
+                           "2-0-2-0": 30, "1-0-2-1": 16, "1-0-3-0": 3}}
+        check_extra(h, "on", {"select"}, 5)
+        for key in ("neon252", "q225", "neon248", "wogate255"):
+            self.assertRaises(ValueError, check_extra, {**h, key: {}}, "on", {"select"}, 5)
+        h["select254"].update({"1-1-3-1": 5, "1-0-2-1": 17})
+        self.assertRaises(ValueError, check_extra, h, "on", {"select"}, 5)
+
     def test_draft_shards_and_sparse(self):
         for name in ("hc+markov", "hc+sparse", "hc+reduce+out+markov"):
             self.assertRaises(ValueError, path_config, name)

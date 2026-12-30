@@ -70,13 +70,15 @@ def path_config(variant):
     flags = set(extra)
     require(base in ("w2", "draft", "hc", "twin12", "logits6"), "未知路径")
     require(not extra or base == "hc", "新增算子只在三层入口融合对照上验证")
-    require(len(flags) == len(extra) and flags <= {"reduce", "out", "down", "wkv1", "wkv2", "next", "markov", "sparse"},
+    require(len(flags) == len(extra) and flags <= {"reduce", "out", "down", "wkv1", "wkv2", "next", "markov", "sparse", "kv3", "select"},
             "未知或重复的附加算子")
     require("out" not in flags or "reduce" in flags, "直接写回需要融合规约")
     require(not {"wkv1", "wkv2"} <= flags, "不能同时使用两种列恢复路径")
     require("next" not in flags or "out" in flags, "跨层规约在直写路径上验证")
     require(not flags.intersection({"markov", "sparse"}) or "next" in flags,
             "草稿分列和稀疏投影仅在跨层入口上验证")
+    require(not flags.intersection({"kv3", "select"}) or "markov" in flags,
+            "三层 KV 和形状选择仅在草稿分列路径上验证")
     return base, flags
 
 
@@ -124,7 +126,7 @@ def bridge_counts(root, records):
     return result
 
 
-def check_extra(hooks, mode, flags, steps, bridge=None):
+def check_extra(hooks, mode, flags, steps, bridge=None, rows=()):
     """按路由总命中数还原的累计步数，核对每条路径的覆盖次数。"""
     require(steps > 0 and mode in ("on", "check"), "步数或模式不符")
     calls = steps if mode == "check" else 0
@@ -165,8 +167,23 @@ def check_extra(hooks, mode, flags, steps, bridge=None):
             weight_source={"reuse": 5}, extra_weight_bytes=0,
             captures=dict(prefix=0, sparse=10, woa=10),
             by_layer={f"s{i}": 2 for i in (20, 24, 28, 32, 36)}, audit=proof)
-    keys = ("pub175", "out214", "down194", "wkv216", "next223", "mark229", "spwo139")
-    require("q225" not in hooks, "不能将核内时标作为正式成绩")
+    if "select" in flags:
+        expected["select254"] = {"2-1-2-0": 15, "1-1-2-0": 24, "1-1-3-1": 6,
+                                 "2-0-2-0": 30, "1-0-2-1": 16, "1-0-3-0": 3}
+    if "kv3" in flags:
+        # 草稿图含非稳态首步。KV 计数在每次请求重置，分列投影计数则会累积。
+        n = sum(r.get("draft_graph") == 5 for r in rows)
+        require(n > 0, "缺少草稿图回放")
+        proof = {} if mode == "on" else dict(kv3_diff=0, kv3_calls=n, embed5_diff=0,
+                                             embed5_calls=0, map6_diff=0, map6_calls=0)
+        expected["neon241"] = dict(
+            mode=mode, cfg=dict(kv3=True, embed5=False, map6=False),
+            kv3=dict(enabled=True, mode=12, captured=1, bound_via="speculator_attr", preflight=3),
+            embed5=dict(enabled=False, captured=0, shared_embed=False, preflight=0, shard_info={}),
+            map6=dict(enabled=False), extra_weight_bytes=0, audit=proof)
+    keys = ("select254", "neon241", "neon248", "wogate255",
+            "pub175", "out214", "down194", "wkv216", "next223", "mark229", "spwo139")
+    require(not {"q225", "neon252"}.intersection(hooks), "不能将核内时标作为正式成绩")
     actual = {k: hooks[k] for k in keys if k in hooks}
     require(actual == expected, "附加算子配置、检查次数或数值不符")
 
@@ -188,7 +205,7 @@ def verify(root, reference, mode, variant):
         steps, rem = divmod(hits, 40*36*width)
         require(not rem, "无法按命中数核对附加算子")
         for d in row["details"]:
-            check_extra(d["hooks"], mode, flags, steps, bridges[i])
+            check_extra(d["hooks"], mode, flags, steps, bridges[i], d["rows"])
             check_peer(d["hooks"], mode, dual, variant == "twin12")
             require(("hcpre123" in d["hooks"]) == hc, "入口路径不符")
             if hc:
@@ -209,6 +226,6 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("reference", type=Path)
     parser.add_argument("mode", choices=("on", "check"))
-    parser.add_argument("variant", help="基础路径 w2、draft、hc、twin12 或 logits6。hc 可追加 +reduce、+out、+down、+wkv1、+wkv2、+next、+markov 或 +sparse")
+    parser.add_argument("variant", help="基础路径 w2、draft、hc、twin12 或 logits6。hc 可追加 +reduce、+out、+down、+wkv1、+wkv2、+next、+markov、+sparse、+kv3 或 +select")
     args = parser.parse_args()
     print(json.dumps(verify(**vars(args))))
