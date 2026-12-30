@@ -1,8 +1,46 @@
-# 当前任务 · A3 07C-b 与 A2 06R 离线复核
+# 当前任务 · A2 06R 与 A3 07C-b 八路基线补录
 
-主代理先转交 A3 07C-b，自己只读复核已经完成的 A2 06R。两方确认使用当前提交，分别以新轮号回报。不要重新执行前一版任务。汇报仅含脱敏指标与首错，不含原始文件、主机名、设备序号、路径或凭据。
+**仅离线复核。** 两个任务均已完成。主代理负责 A2，子代理负责 A3，禁止重跑、启动容器、触发设备作业、更改系统配置或重启服务。只用已有数据。若前次已明确回报某字段则无需重复，只补齐缺项。完成后待命。
 
-## A3 子代理 · 07C-b 一次八路 dummy 验证
+* A2 用 06R-sum 的 native 目录，补齐两长度 single 的设备五段、主机到达偏差和种子一致性。
+* A3 用 07C-b 的 base 目录，补齐 single 的吞吐与接受长度、设备五段和四种子逐项布尔结果。核对已有启动记录，确认本次报告中的容器级隔离设置有无证据。区分启动命令显式选项、本地包装器、守护进程默认与推测。只报告证据类别、是否有显式放宽、是否仍待管理员处理。若证据不足则填未知，不做任何运行时实验。
+* 两端都使用同一工具重算。正式 single 吞吐用 single 自己的数据。独立事件诊断不能与正式计时相加减。88 次归约微测含主干和草稿，不能当成主干图实测通信耗时。
+
+```bash
+set -euo pipefail
+python3 -B - "${ROOT8:?已有的 native 或 base 目录，内含 plan.json}" <<'PY'
+import sys
+from pathlib import Path
+from statistics import mean
+sys.path.insert(0,'deploy/ascend')
+from b3_compare import summary,read
+from b3_review import PHASES
+root=Path(sys.argv[1])
+p=read(root/'plan.json')
+profile='fast-qb-wo-tail-ep'
+assert (p['weights'],p['sum_method'],p['hccl_mode'],p['profiles'])==('dummy','native','deterministic',[profile])
+info=summary(root/profile,8,profile)
+for mode in ('off','single','fused'):
+    for length in ('128','2048'):
+        perf=info['lengths'][length][mode]
+        print(mode,length,{k:perf[k] for k in ('mean','p95','accept','decode_tps','norm4661','same_output','same_counters') if k in perf})
+        if mode!='single':continue
+        diag=info['events'][mode][length]
+        print('cycles',diag['samples'])
+        for k in ('cycle_ms', *PHASES):
+            times=[r[k] for r in diag['ranks']]
+            print(k,'rank0/min/mean/max',*[round(t,4) for t in (times[0],min(times),mean(times),max(times))])
+        print('skew',{k:v for k,v in diag.get('worker',{}).items() if k.endswith('skew_ms')})
+    cpu=info['cpu'][mode]
+    print(mode,'cpu greedy',cpu['greedy_match'],'lookup_us',cpu['phases'].get('lookup',{}).get('wall_mean_us'))
+PY
+```
+
+分别回报 `dsv41-910-a2-R<轮号>-06r-base.txt` 和 `dsv41-910-a3-R<轮号>-07cb-base.txt`。首行注明平台和轮号。不要包含地址、路径、设备号、原始命令或配置。
+
+---
+
+## 已完成 · A3 07C-b 八路 dummy 验证（勿重跑）
 
 本次仅放行已获准的专用测试环境中下面的一次实验。使用 07C 原有镜像、原四卡各双 DIE 布局和相同运行时。只使用隔离的专用测试资源。保持生产环境不动。不得修改系统、容器安全策略、守护进程、运行时参数、驱动或重启服务。不得重新构建、重新拉取镜像、启用特权容器或运行其他工作负载。先查占用、本机授权及测试配置是否允许，条件不满足则报阻断。测试结束后保持空闲，报告运行环境是否仍需管理员收尾。
 
@@ -40,7 +78,7 @@ PY
 * 先确认 8 个 worker 的 `LX_A3_EP_POLICY` 与 `inspection.json` 中的 `moe_policy`；同时检查各 rank 主干 40 层、草稿 3 层实际覆盖、共享专家合并与并行覆盖。若失败立即停止，保留上述检查能取得的内容及最早异常；不准移除断言、伪造 world size、替换通信或自动回退重跑。
 * 回报两长度 off/fused/single 的 mean、P95、实际吞吐、接受长度、每种子输出和计数一致性、8 路检查覆盖以及独立 target / draft / between 分段。若只完成引擎未通过报告，标明具体失败阶段。回报 `dsv41-910-a3-R<轮号>-07cb.txt`。
 
-## A2 主代理 · 06R-sum 离线证据
+## 已完成 · A2 06R-sum 离线证据（勿重跑）
 
 只读原结果，不用设备，不启动容器。先列出 Gather 组最早的 report 异常类别及具体校验字段。下列分析只读取现有的两套输出，不修改原件。若任一步缺文件或断言中止，先报已有信息和首个缺项，保留所有门限。
 
