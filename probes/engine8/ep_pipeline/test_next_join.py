@@ -21,6 +21,17 @@ class NextJoin(unittest.TestCase):
             self.assertIn("x.size()==18", (target/"join/p8.cpp").read_text())
             self.assertTrue((target/"join/woa_bridge.h").is_file())
 
+    def test_preload(self):
+        with TemporaryDirectory() as folder:
+            target = Path(folder) / "early"
+            stage(target, early_qkv=True)
+            text = (target/"join/p8.asc").read_text()
+            start = text.index("packed_mhc(w,id);")
+            end = text.index("CrossCoreWaitFlag(6);", start)
+            for i in range(3):
+                self.assertEqual(text[start:end].count(f"load_part(b,id,{i})"), 1)
+            self.assertNotIn("load_part(qb,bid,", (target/"join/projection.h").read_text())
+
     def test_blocks(self):
         written = []
         for t in range(6):
