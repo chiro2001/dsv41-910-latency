@@ -1,0 +1,352 @@
+--- a/pair.asc
++++ b/pair.asc
+@@ -14,5 +14,6 @@
+
+ struct Data {
+-    GlobalTensor<int8_t> x, w;
++    GlobalTensor<int8_t> x, w, helper;
++    uint32_t half_side=0;
+     GlobalTensor<uint32_t> info;
+     GlobalTensor<uint64_t> scale;
+@@ -49,8 +50,16 @@
+     // One transfer handles all column planes of a slice. Lengths/strides are
+     // in 32-byte units, so one NZ plane at one K position is one unit.
+-    template<uint32_t K, uint32_t W, uint32_t SL>
++    template<uint32_t K, uint32_t W, uint32_t SL, bool ModeSplit>
+     __aicore__ inline void read_b(uint64_t base, uint32_t part, uint32_t slot, uint32_t schedule) {
+         WaitFlag<HardEvent::MTE1_MTE2>(slot);
+-        auto src = w[base + part * SL * 32];
++        constexpr uint64_t local_bytes=48ull*1152*(K/2);
++        GlobalTensor<int8_t> src;
++        if constexpr(ModeSplit) {
++            uint64_t quarter=576ull*(K/2);
++            if(base<local_bytes){
++                uint64_t mapped=base+(3*(base/quarter)+half_side)*quarter;
++                src=w[mapped+part*SL*32];
++            } else src=helper[base-local_bytes+part*SL*32];
++        } else src=w[base+part*SL*32];
+         if (!(schedule & 1)) src.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
+         auto dest = LocalTensor<int8_t>(TPosition::B1,2*A_BYTES,2*B_BYTES)[slot*B_BYTES];
+@@ -78,5 +87,5 @@
+         uint32_t phase = schedule & 4 ? GetBlockIdx()%count : 0;
+         if constexpr(Mode&1) if(init_b)
+-            read_b<K,W,SL>(base, phase, b_slot, schedule);
++            read_b<K,W,SL,N==1152>(base, phase, b_slot, schedule);
+         if constexpr(Mode&32){
+         WaitFlag<HardEvent::FIX_MTE2>(side);
+@@ -104,13 +113,13 @@
+         // accumulation. Each 5120-wide dot has magnitude <= 327680.
+         if constexpr(!(Mode & 1)) if(init_b)
+-            read_b<K,W,SL>(base, phase, b_slot, schedule);
++            read_b<K,W,SL,N==1152>(base, phase, b_slot, schedule);
+         for (uint32_t part=0; part<count; ++part) {
+             uint32_t at = (part+phase)%count;
+             uint32_t next = (at+1)%count;
+             if (part+1<count && !(schedule & 2))
+-                read_b<K,W,SL>(base, next, b_slot^1, schedule);
++                read_b<K,W,SL,N==1152>(base, next, b_slot^1, schedule);
+             if constexpr(Mode&(4|16)){
+                 if(part+1==count && following!=~0ull)
+-                    read_b<K,W,SL>(following, phase, b_slot^1, schedule);
++                    read_b<K,W,SL,N==1152>(following, phase, b_slot^1, schedule);
+             }
+             auto bx = LocalTensor<int8_t>(TPosition::B1,2*A_BYTES,2*B_BYTES)[b_slot*B_BYTES].ReinterpretCast<I4>();
+@@ -152,5 +161,5 @@
+             b_slot ^= 1;
+             if (part+1<count && (schedule & 2))
+-                read_b<K,W,SL>(base, next, b_slot, schedule);
++                read_b<K,W,SL,N==1152>(base, next, b_slot, schedule);
+         }
+         SetFlag<HardEvent::MTE1_MTE2>(bank+2);
+@@ -189,4 +198,23 @@
+                 active|=(e<48 ? 1ull<< (e&63) : 0ull);
+             }
++        }
++        if constexpr(N==1152){
++            unsigned skip=GetBlockIdx()/6, col=(GetBlockIdx()%6)*W;
++            for(unsigned group=0;group<4;group++){
++                uint64_t bits=0;
++#pragma unroll
++                for(unsigned j=0;j<6;j++){
++                    unsigned off=36+2*group+8*j;
++                    bits|=info.GetValue(off)|(uint64_t(info.GetValue(off+1))<<32);
++                }
++                bits&=(1ull<<48)-1;
++                while(bits){
++                    unsigned e=group*48+__builtin_ctzll(bits);
++                    bits&=bits-1;
++                    if(!skip)product<K,N,W,SL,VK,Mode>(0,12,e,col,schedule);
++                    skip=(skip+3)&3;
++                }
++            }
++            return;
+         }
+         uint32_t cursor = GetBlockIdx();
+@@ -391,2 +419,187 @@
+     lx_e15_pack<<<36,nullptr,stream>>>(raw,info,bias,scales,out,ts,labels,idx,first);
+ }
++
++#include "transfer.h"
++
++__aicore__ inline GM_ADDR channel115(GM_ADDR table,unsigned i) {
++    GlobalTensor<uint64_t> t;
++    t.SetGlobalBuffer((__gm__ uint64_t*)table);
++    return reinterpret_cast<GM_ADDR>(t.GetValue(i));
++}
++__global__ __aicore__ void quad_act(
++    GM_ADDR raw_addr, GM_ADDR info_addr, GM_ADDR bias_addr, GM_ADDR scales_addr, GM_ADDR out_addr,
++    GM_ADDR ts_addr, GM_ADDR labels_addr, GM_ADDR idx_addr, uint32_t first, GM_ADDR local, GM_ADDR remote, GM_ADDR state, uint32_t layer, uint32_t side) {
++    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
++    TPipe pipe;
++    constexpr uint32_t n=1152, experts=48, split=1;
++    uint32_t row = GetBlockIdx();
++    GlobalTensor<half> raw;
++    GlobalTensor<uint32_t> info;
++    GlobalTensor<float> bias, scales;
++    raw.SetGlobalBuffer((__gm__ half*)raw_addr);
++    info.SetGlobalBuffer((__gm__ uint32_t*)info_addr);
++    bias.SetGlobalBuffer((__gm__ float*)bias_addr);
++    scales.SetGlobalBuffer((__gm__ float*)scales_addr);
++    LocalTensor<half> src(TPosition::VECCALC, 256, 2*H);
++    LocalTensor<float> offset(TPosition::VECCALC, 256+4*H, H);
++    LocalTensor<float> value(TPosition::VECCALC, 256+8*H, 2*H);
++    constexpr unsigned N=36;
++    const unsigned r=row;
++    GlobalTensor<uint32_t> g,idx;
++    g.SetGlobalBuffer((__gm__ uint32_t*)labels_addr);
++    idx.SetGlobalBuffer((__gm__ uint32_t*)idx_addr);
++    LocalTensor<uint32_t> labels(TPosition::VECCALC,181248,64);
++    LocalTensor<uint32_t> meta(TPosition::VECCALC,181504,16);
++    DataCopyPad(labels,g,DataCopyExtParams{1,144,0,0,0},DataCopyPadExtParams<uint32_t>{false,0,0,0});
++    sync_once<HardEvent::MTE2_S>();
++    uint32_t eid=labels.GetValue(r)-first;
++    if(eid>=48){
++        unsigned rem=0;
++        for(unsigned j=0;j<r;j++)rem+=uint32_t(labels.GetValue(j)-first>=48);
++        meta.SetValue(0,~0u);
++        sync_once<HardEvent::S_MTE3>();
++        store_one(idx[r],meta);
++        store_one(info[N-1-rem],meta);
++        if(eid>=192)return;
++    }
++    DataCopy(src,raw[(eid*6+(r/6))*2*n],2*n);
++    DataCopy(offset,bias[eid*n],n);
++    float scale=scales.GetValue(r/6);
++    unsigned rank=0,hits=0;
++#pragma unroll 6
++    for(unsigned j=0;j<N;++j){
++        unsigned v=labels.GetValue(j)-first;
++        rank+=uint32_t(v*64u+j<eid*64u+r);
++        hits+=uint32_t(v==eid);
++    }
++    if(eid<48){
++    meta.SetValue(0,rank);
++    meta.SetValue(8,(eid<<8)|hits);
++    sync_once<HardEvent::S_MTE3>();
++    store_one(idx[r],meta);
++    store_one(info[rank],meta[8]);
++    row=rank;
++    }
++    sync_once<HardEvent::MTE2_V>();
++    sync_once<HardEvent::S_V>();
++    Cast(value, src, RoundMode::CAST_NONE, 2*n);
++    PipeBarrier<PIPE_V>();
++    Muls(value, value, 16.0f, n);
++    PipeBarrier<PIPE_V>();
++    Add(value, value, value[n], n);
++    PipeBarrier<PIPE_V>();
++    Add(value, value, offset, n);
++    PipeBarrier<PIPE_V>();
++    Muls(value, value, scale, n);
++    PipeBarrier<PIPE_V>();
++    if (n == H) {
++        GlobalTensor<bfloat16_t> result;
++        result.SetGlobalBuffer((__gm__ bfloat16_t*)out_addr);
++        Cast(src.ReinterpretCast<bfloat16_t>(), value, RoundMode::CAST_RINT, n);
++        sync_once<HardEvent::V_MTE3>();
++        DataCopy(result[row*n], src.ReinterpretCast<bfloat16_t>(), n);
++        return;
++    }
++    GlobalTensor<int8_t> result;
++    GlobalTensor<float> ts;
++    result.SetGlobalBuffer((__gm__ int8_t*)out_addr);
++    ts.SetGlobalBuffer((__gm__ float*)ts_addr);
++    uint32_t i = n/2;
++    LocalTensor<float> peak(TPosition::VECCALC, 0, 8);
++    LocalTensor<float> scalar(TPosition::VECCALC, 32, 8);
++    LocalTensor<float> act(TPosition::VECCALC, 256+16*H, 2304);
++    LocalTensor<uint8_t> work(TPosition::VECCALC, HUB, 80*1024);
++    act=act[side*576];
++    auto gate = value[0];
++    auto up = value[i];
++    Mins(up, up, 10.0f, i);
++    PipeBarrier<PIPE_V>();
++    Maxs(up, up, -10.0f, i);
++    Mins(gate, gate, 10.0f, i);
++    PipeBarrier<PIPE_V>();
++    SwiGLU<float, false>(act, up, gate, 1.0f, work, i);
++    PipeBarrier<PIPE_V>();
++    // 本路计算原始 FP32 行中与组内序号对应的四分之一。
++    unsigned slot=layer*36+r;
++    GlobalTensor<int> counter;
++    counter.SetGlobalBuffer((__gm__ int*)(state+slot*128));
++    invalidate(counter);
++    int generation=counter.GetValue(0)+1;
++    counter.SetValue(0,generation);
++    invalidate(counter);
++    unsigned off=(slot*2+(generation&1))*2560;
++    GlobalTensor<float> data;
++    GlobalTensor<int> ready;
++    auto base=channel115(local,4+eid/48)+off;
++    data.SetGlobalBuffer((__gm__ float*)base);
++    ready.SetGlobalBuffer((__gm__ int*)(base+2304));
++    if(eid>=48){
++        sync_once<HardEvent::V_MTE3>();
++        DataCopy(data,act,i);
++        LocalTensor<int> msg(TPosition::VECCALC,183040,8);
++        msg.SetValue(0,generation);
++        sync_once<HardEvent::S_MTE3>();
++        PipeBarrier<PIPE_MTE3>();
++        DataCopy(ready,msg,8);
++        return;
++    }
++    sync_once<HardEvent::V_MTE2>();
++    LocalTensor<float> full(TPosition::VECCALC,256+16*H,2304);
++#pragma unroll
++    for(unsigned p=1;p<4;p++){
++        auto src=channel115(local,p)+off;
++        ready.SetGlobalBuffer((__gm__ int*)(src+2304));
++        if(!wait_for(ready,generation)){
++            counter.SetValue(1,1);
++            invalidate(counter);
++            return;
++        }
++        data.SetGlobalBuffer((__gm__ float*)src);
++        DataCopy(full[(side^p)*576],data,576);
++    }
++    sync_once<HardEvent::MTE2_V>();
++    i=2304;
++    Abs(offset, full, i);
++    PipeBarrier<PIPE_V>();
++    WholeReduceMax(value,offset,64,36,1,1,8,ReduceOrder::ORDER_ONLY_VALUE);
++    PipeBarrier<PIPE_V>();
++    WholeReduceMax(peak,value,36,1,1,1,0,ReduceOrder::ORDER_ONLY_VALUE);
++    sync_once<HardEvent::V_S>();
++    float s = peak.GetValue(0)/127.0f;
++    scalar.SetValue(0, s);
++    sync_once<HardEvent::S_MTE3>();
++    store_one(ts[row], scalar);
++    sync_once<HardEvent::S_V>();
++    Muls(full, full, 1.0f/s, i);
++    PipeBarrier<PIPE_V>();
++    Cast(src, full, RoundMode::CAST_RINT, i);
++    PipeBarrier<PIPE_V>();
++    auto bytes = offset.ReinterpretCast<int8_t>();
++    Cast(bytes, src, RoundMode::CAST_RINT, i);
++    PipeBarrier<PIPE_V>();
++    if (split) {
++        lx_split::split_row(bytes, result[row*i], i);
++    } else {
++        sync_once<HardEvent::V_MTE3>();
++        DataCopy(result[row*i], bytes, i);
++    }
++}
++
++template<unsigned M>
++__global__ __aicore__ void pair_up(GM_ADDR x,GM_ADDR labels,GM_ADDR w,GM_ADDR helper,GM_ADDR scales,GM_ADDR raw,unsigned side){
++    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIC_ONLY);
++    Data a;
++    a.init(x,labels,w,scales,raw);
++    a.half_side=side;
++    a.helper.SetGlobalBuffer((__gm__ int8_t*)helper);
++    a.run<5120,1152,192,1280,256,M>(36,0,0);
++    a.end();
++}
++extern "C" void pair109(void* stream,GM_ADDR x,GM_ADDR ids,GM_ADDR labels,GM_ADDR w,GM_ADDR helper,GM_ADDR sc,GM_ADDR raw,
++    GM_ADDR tags,GM_ADDR bias,GM_ADDR sx,GM_ADDR mid,GM_ADDR ts,GM_ADDR idx,GM_ADDR incoming,GM_ADDR outgoing,GM_ADDR state,
++    unsigned rank,unsigned layer,unsigned prefetch){
++    labels=ids+48*4;
++    if(prefetch)pair_up<465><<<24,nullptr,stream>>>(x,labels,w,helper,sc,raw,rank&3);
++    else pair_up<209><<<24,nullptr,stream>>>(x,labels,w,helper,sc,raw,rank&3);
++    quad_act<<<36,nullptr,stream>>>(raw,tags,bias,sx,mid,ts,labels,idx,0,incoming,outgoing,state,layer,rank&3);
++}
+--- a/gate/gate.asc
++++ b/gate/gate.asc
+@@ -189,14 +189,26 @@
+     fence<HardEvent::V_S>();
+     if constexpr (MAKE_MASK) {
+-        uint64_t bm = 0;
++        uint64_t m0=0,m1=0,m2=0,m3=0;
++        auto ids4=ub<int32_t>(33024,8);
+         #pragma unroll
+-        for (unsigned i = 0; i < 6; ++i) {
+-            uint32_t e = static_cast<uint32_t>(idx.GetValue(i)) - first;
+-            bm |= (e < 48 ? (1ull << (e & 63)) : 0ull);
++        for(unsigned i=0;i<6;i++){
++            uint32_t id=static_cast<uint32_t>(idx.GetValue(i));
++            uint32_t rel=(id/48)^(first/48), e=id%48;
++            ids4.SetValue(i,rel<4?48*rel+e:255);
++            uint64_t bit=1ull<<e;
++            m0|=rel==0?bit:0;
++            m1|=rel==1?bit:0;
++            m2|=rel==2?bit:0;
++            m3|=rel==3?bit:0;
+         }
+-        auto dest = ub<uint64_t>(32768, 4);
+-        dest.SetValue(0, bm);
++        auto dest=ub<uint64_t>(32768,4);
++        dest.SetValue(0,m0);
++        dest.SetValue(1,m1);
++        dest.SetValue(2,m2);
++        dest.SetValue(3,m3);
+         fence<HardEvent::S_MTE3>();
+-        DataCopyPad(gm<uint64_t>(ids)[18 + row], dest, DataCopyExtParams{1, 8, 0, 0, 0});
++        DataCopyPad(gm<uint64_t>(ids)[18+row],dest,DataCopyExtParams{1,8,0,0,0});
++        DataCopyPad(gm<int32_t>(ids)[48+row*K],ids4,DataCopyExtParams{1,24,0,0,0});
++        DataCopyPad(gm<uint64_t>(ids)[42+4*row],dest,DataCopyExtParams{1,32,0,0,0});
+     }
+     float norm = sum.GetValue(0) + 1.0e-20f;
+--- a/gate/binding.cpp
++++ b/gate/binding.cpp
+@@ -63,9 +63,9 @@
+     TORCH_CHECK(args[14]==args[11]+160*sizeof(float));
+     TORCH_CHECK(args[16]==args[14]+rawlen*sizeof(float));
+-    auto ids=at::empty({48},x[0].options().dtype(at::kInt));
++    auto ids=at::empty({136},x[0].options().dtype(at::kInt));
+     auto scores=at::empty({6,6},bias.options());
+     auto bits=at::empty({6,5120},x[0].options().dtype(at::kChar));
+     auto scale=at::empty({6},bias.options());
+-    out.insert(out.end(),{logits,scores,ids,bits,scale});
++    out.insert(out.end(),{logits,scores,ids.narrow(0,0,48),bits,scale});
+     auto i=static_cast<U>(ids.data_ptr()), v=static_cast<U>(scores.data_ptr());
+     auto q=static_cast<U>(bits.data_ptr()), s=static_cast<U>(scale.data_ptr());
+--- a/peer.py
++++ b/peer.py
+@@ -35,4 +35,5 @@
+         exports=[];incoming=[];handles=[];outgoing=[];imports=[]
+         for i in range(W):
++            size=c.c_size_t((12 if 0<(r^i)<4 else 2)*1024*1024)
+             buf=c.c_void_p()
+             acl('aclrtMalloc',c.byref(buf),size,3)
+@@ -43,4 +44,5 @@
+                 topo=c.c_uint64()
+                 acl('aclrtGetDevicesTopo',r,i,c.byref(topo))
++                if i==(r^1):assert topo.value & 32
+                 assert topo.value & (32|64), "Expected same-card or switched eight-DIE topology"
+                 acl('aclrtIpcMemGetExportKey',buf,size,key,c.c_size_t(128),c.c_uint64(0))
+@@ -69,4 +71,7 @@
+         return torch.tensor([p.value for p in outgoing+incoming],dtype=torch.int64,device='npu'),finish
+     table,finish=remote_setup()
++    pair=table.cpu().tolist()
++    trace910._quad116=torch.tensor([pair[base+(r^x)]+2*1024*1024 for base in (8,0) for x in range(4)],dtype=torch.int64,device='npu')
++    trace910._pair109=(trace910._quad116.data_ptr(),trace910._quad116.data_ptr(),acl)
+     states=torch.zeros(1024*1024,dtype=torch.uint8,device='npu')
+     run=torch.ops.lxhop.reduce
+--- a/trace910.py
++++ b/trace910.py
+@@ -333,4 +333,5 @@
+             if os.getenv('DSV41_FAST8'):
+                 importlib.import_module('fast8').install()
++                importlib.import_module('quad_hook').install()
+
+     def lx_prepare_t6(self, mode):

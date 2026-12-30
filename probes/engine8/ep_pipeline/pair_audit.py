@@ -18,20 +18,40 @@ def require(test, msg):
         raise ValueError(msg)
 
 
-def check_pair(details, mode, fused, prev):
+def check_woa(hooks, mode):
+    z = hooks["bridge_woa"]
+    require(z["mode"] == "on" and (z["always"], z["short_only"], z["total"]) == (30, 4, 94),
+            "注意力尾部融合覆盖不符")
+    require((z["early_ahead"], z["late_ahead"], z["wo_mode"]) == (4, 4, 73)
+            and z["weight_source"] == {"reuse": 34}, "预取或权重来源不符")
+    a, b = z["audit"], hooks["join8"]["audit"]
+    if mode == "on":
+        require(a == b == {}, "正式计时混入注意力参考计算")
+    else:
+        require(a["wo_a"] == b["wo_a"] == 0
+                and a["wo_a_calls"] == b["wo_a_calls"] == b["calls"] > 0, "Wo_A 对照失败或缺失")
+
+
+def check_pair(details, mode, fused, prev, width=2, woa=False):
+    require(width in (2, 4) and (width == 2 or fused), "协作宽度或门控配置不符")
+    require(mode in ("on", "check") and len(prev) == 8, "计时模式或前序计数不符")
     ranks = sorted(details, key=lambda item: item["rank"])
     require([item["rank"] for item in ranks] == list(range(8)), "八路记录缺失或重复")
     hooks = [item["hooks"] for item in ranks]
-    require(not any("p112" in h for h in hooks), "禁止将逐核诊断作为正式计时")
+    require(not any("p112" in h or "bridge121" in h for h in hooks), "禁止将逐核诊断作为正式计时")
     parts = [h["pair109"] for h in hooks]
     hits = [z["hits"] for z in parts]
     require(all(type(n) is int and n >= a for n, a in zip(hits, prev)), "命中计数回退")
-    require(hits[::2] == hits[1::2], "配对两端的有效行计数不一致")
-    steps, rem = divmod(sum(hits), 40 * 36 * 2)
+    for i in range(0, 8, width):
+        require(len(set(hits[i:i + width])) == 1, "协作组内有效行计数不一致")
+    steps, rem = divmod(sum(hits), 40 * 36 * width)
     require(not rem and sum(hits) > sum(prev), "无法还原完整 T6 步数")
     for z, h in zip(parts, hooks):
+        require(("bridge_woa" in h) == woa, "注意力尾部配置不符")
+        if woa:
+            check_woa(h, mode)
         require(z.get("gate_pair", False) is fused and z["prefetch"] == 0
-                and z.get("width", 2) == 2, "调度配置不符")
+                and z.get("width", 2) == width, "调度配置不符")
         require(z["capture"] == 120 and z["errors"] == [0] * 4, "捕图或逐位核对失败")
         calls = steps * 40 if mode == "check" else 0
         require(z["calls"] == calls, "逐层对照次数不符")
@@ -54,7 +74,7 @@ def intervals(records, length):
     return values
 
 
-def audit(root, ref, mode, fused):
+def audit(root, ref, mode, fused, width=2, woa=False):
     ranks = prefix_lane.audit(root, mode, "dedicated")
     groups = pair_outputs.compare(ref, root)["groups"]
     require(all(x["rows"] == x["output_matches"] == x["counter_matches"] for x in groups.values()),
@@ -65,7 +85,7 @@ def audit(root, ref, mode, fused):
     rows += read_rows(root / "requests.jsonl") + read_rows(root / "prepare-events.jsonl")
     hits = [0] * 8
     for row in rows:
-        hits, steps = check_pair(row["details"], mode, fused, hits)
+        hits, steps = check_pair(row["details"], mode, fused, hits, width, woa)
     t = json.loads((root / "prepare.json").read_text())
     require(t["weights"] == "dummy", "权重配置不符")
     for audit_row in (t, t["fused_audit"]):
@@ -106,5 +126,7 @@ if __name__ == "__main__":
     p.add_argument("reference", type=Path)
     p.add_argument("mode", choices=("on", "check"))
     p.add_argument("--gate-pair", action="store_true")
+    p.add_argument("--width", type=int, choices=(2, 4), default=2, help="每个 W1 协作组的路数")
+    p.add_argument("--woa", action="store_true", help="核对 4+4 预取的核内 Wo_A")
     a = p.parse_args()
-    print(json.dumps(audit(a.root, a.reference, a.mode, a.gate_pair)))
+    print(json.dumps(audit(a.root, a.reference, a.mode, a.gate_pair, a.width, a.woa)))
