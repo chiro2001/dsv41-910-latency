@@ -348,6 +348,9 @@ def run(a):
         for row in rows:
             save(ROOT/f"launch-{row['rank']}.json",row)
         save(ROOT/'launch.json',launch_summary(ROOT,8))
+    if getattr(a, 'real_scenes', False):
+        import real_scenes
+        real_scenes.run(llm, SamplingParams, tokenizer, a, ROOT, counters, save)
     if a.diagnose:
         print('Starting untimed greedy repeats and separate device event diagnostics', flush=True)
         diagnose(llm, SamplingParams, tokenizer, a)
@@ -387,6 +390,7 @@ def main():
     p.add_argument('profile', choices=['check', *PROFILES])
     p.add_argument('--w2-k', type=int, choices=(288, 320, 2304))
     p.add_argument('--kernel-cores', choices=('auto','20','24'), default='auto')
+    p.add_argument('--real-scenes',action='store_true',help='真权重 EP8 固定长度及自然结束任务')
     p.add_argument('--a3-ep-allgather',action='store_true')
     p.add_argument('--sum-method',choices=('native','gather','fp32'),default='native')
     p.add_argument('--hccl-mode', choices=('inherit','default','aiv','deterministic'), default='inherit')

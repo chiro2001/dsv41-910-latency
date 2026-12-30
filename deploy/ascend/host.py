@@ -624,6 +624,16 @@ def run_one(a,flags,path,profile):
             cmd.append('--worker-launch')
         if getattr(a,'prepare_events',False):cmd+=['--prepare-events']
         if getattr(a,'prepare_trace',False):cmd+=['--prepare-trace']
+    if getattr(a, 'real_scenes', False) and profile!='check':
+        overlay=prepare_overlay()
+        for name in ('real_scenes.py','report.py','weights.py'):
+            src=ROOT/'deploy/ascend'/name
+            if not src.is_file() or src.is_symlink() or not src.resolve().is_relative_to(ROOT) or ':' in str(src):
+                raise ValueError('Invalid scene source '+name)
+            overlay.extend(['-v',str(src)+':/opt/dsv41/deploy/ascend/'+name+':ro'])
+        pos=cmd.index(a.image_id)
+        cmd[pos:pos]=overlay
+        cmd+=['--real-scenes']
     if a.weights=='dummy':cmd+=['--weights','dummy']
     if getattr(a,'engram_nodes',None) and profile!='check':cmd+=['--engram-nodes',a.engram_nodes]
     if getattr(a,'paired_dummy',False) and profile!='check':cmd+=['--paired-dummy']
@@ -666,6 +676,7 @@ def main():
     p.add_argument('--model',type=Path,default=os.getenv('MODEL_DIR'))
     p.add_argument('--weights',choices=('real','dummy'),default='real',
                    help='dummy mounts only text-model metadata and uses small host Engram tables')
+    p.add_argument('--real-scenes',action='store_true',help='真权重 EP8 固定长度及自然结束任务')
     p.add_argument('--eval-prepare-t6',choices=('single','fused'),
                    help='also evaluate this audited compare arm on the same real-weight engine')
     p.add_argument('--eval-prompts',type=Path,
@@ -755,6 +766,10 @@ def main():
     p.add_argument('--record-routes',action='store_true',help='take untimed Top-K load samples after the benchmark')
     a=p.parse_args()
     short_probe = a.compile_probe in ('control','one')
+    if a.real_scenes and not (a.action in ('plan','run') and a.weights=='real' and a.soc=='a3'
+            and a.draft=='graph' and a.context>=1024 and a.profiles
+            and set(a.profiles.split(',')) <= {'native-ep','fast-qb-wo-ep'}):
+        p.error('--real-scenes requires A3 real EP8 graph run or plan')
     if a.compile_probe and (a.action not in ('plan','run') or a.weights!='dummy'
                             or a.prepare_t6!=(None if short_probe else 'compare') or a.profiles!=OVERLAP_EP
                             or a.suite or a.paired_dummy or a.draft!='graph' or a.context!=8192
@@ -952,6 +967,7 @@ def main():
               lengths=lens,tokens=a.tokens,repeat=a.repeat,context=a.context,seed=a.seed,
               temperature=a.temperature,draft=a.draft,memory=a.memory,trust_remote_code=a.trust_remote_code,diagnose=a.diagnose,operators=a.operators)
     plan['weights']=a.weights
+    if a.real_scenes:plan['real_scenes']=True
     if a.a3_ep_allgather:plan['a3_ep_allgather']=True
     if a.ep_prefetch:
         plan['ep_prefetch']=dict(plan=a.ep_prefetch,sources=prefetch_sources())

@@ -1,10 +1,73 @@
-# 当前任务 · 08A 核实 A3 真权重测试条件
+# 当前任务 · 08B 单机 A3 真权重部署、时延和精度
+
+请队列主执行者确认领取版本并协调本轮。A2 不占卡。先完成下方 08A 的只读核查并立即报告，即使前次尚未领取也按此顺序执行。只有指定的原 A3 专用环境唯一匹配、当前获准、隔离正常、八路全空闲且窗口足够时，才可继续。每次启动前再查预约、进程及显存，条件不满足只报阻塞，不换机器、不挤占资源、不改系统或运行策略。既有隔离问题未解决时不运行。只用已有获准的 0.35 A3 镜像及完整 1214 W4A8 真权重。不得用元数据、缩小 Engram、模拟拓扑或固定接受率代替。不要开放网络服务。
+
+## 08B.1 同配置对照
+
+用包含本任务和 `--real-scenes` 的干净 main，检查脚本来自同一版本。单机八个 910C DIE、TP8+EP8、BS=1、DSpark K=5、T6/T5、概率草稿与真实拒绝采样、自然路由、无前缀缓存。两组依次独立加载一次，复用各自引擎评测。这里选取支持真实权重的原生与 Q_B、Wo_A、Wo_B 优化路径。实验性 dummy 专用 Fast8、四路 W1 和自定义通信不适用，禁止关闭其限制。下列命令是本地离线引擎测量，不含 HTTP、排队和网络耗时。
+
+```bash
+set -euo pipefail
+umask 077
+: "${ROUND:?新轮号}" "${A3_DEVICES:?已核准的原八路}" "${REAL_MODEL:?完整真权重}" "${IMG_07C:?已有的兼容组装镜像}" "${DOCKER_BIN:?已获准的运行入口}"
+test -z "$(git status --porcelain --untracked-files=no)"
+git rev-parse --short HEAD
+ID=$("$DOCKER_BIN" image inspect "$IMG_07C" --format '{{.Id}}')
+test -n "$ID"
+OUT="$PWD/runs/08b-r$ROUND"
+test ! -e "$OUT"
+mkdir -p "$OUT"
+args=(--soc a3 --version 0.35 --offline --image "$ID" --docker "$DOCKER_BIN"
+      --runtime "${RUNTIME:-auto}" --devices "$A3_DEVICES" --model "$REAL_MODEL"
+      --weights real --hccl-mode deterministic --sum-method native --draft graph
+      --memory 0.90 --seed 77 --temperature 1 --tokens 256 --timeout 7200)
+eval_args=()
+if [[ -n ${EVAL_IDS:-} ]]; then
+  test -r "$EVAL_IDS"
+  test "$(awk 'END{print NR}' "$EVAL_IDS")" = 200
+  eval_args=(--eval-prompts "$EVAL_IDS")
+fi
+pair=(--profiles native-ep,fast-qb-wo-ep --context 8192 --lengths 128,2048,7930
+      --repeat 4 --real-scenes --diagnose "${eval_args[@]}")
+./bench8.sh plan "${args[@]}" "${pair[@]}" >"$OUT/plan-local.json"
+./bench8.sh run "${args[@]}" "${pair[@]}" --output "$OUT/pair"
+./bench8.sh audit --output "$OUT/pair"
+```
+
+首个错误即停，保留已完成组和错误阶段，禁止绕过检查。若仅配对精度门限未通过，仍需离线评分和报告已有结果，不能宣称通过或给加速比。首组完成即可先发脱敏数字快报。结束释放本轮资源。
+
+- **精度**。按[现有 GSM8K-200 方案](quick-ep8.md#04d--真权重一次加载兼做性能和精度)准备本地官方 8-shot chat 固定顺序输入，优先两组都用相同的 `EVAL_IDS`。温度 0、最多 512 token、允许 EOS。用同一 tokenizer 和既有 `####` 数值规则评分。报两组正确数、分母、准确率、解析失败、截断数、对变错和错变对数量。另报 canary、各长度两次贪心一致性、跨组首次分歧位置、同种子输出及接受计数匹配数。缺少评测材料时报告具体缺项，可先做速度与贪心配对，GSM8K 明确标待测。不能以贪心一致代替准确率。
+- **固定输入**。按组与输入长度分别读 `real-scenes.json` 的 `fixed`。每个请求产生 256 token。报请求数、TTFT 与 TPOT 均值和 P95、加权 TPOT、实际 decode TPS、端到端 TPS、实际接受长度和接受率。完整 decode step 报样本数、均值、P50、P95、按 4.661 归一的 TPS。使用八路调度对齐且 T6/T5 捕图通过的连续执行入口间隔，每请求首尾各去三步，按逻辑首路聚合。与 audit 核对，勿用图事件或 TPOT 代替。
+- **自然结束**。另报 `natural` 的同项指标、是否应用对话模板、实际输入输出总 token、达到上限数和步数不足的请求数。四条公开写作、编程、推理、摘要任务允许 EOS，输出上限 512。TTFT 取首 token 延迟，TPOT 是首末 token 时间差除以输出数减一，单 token 请求排除在 TPOT 外。decode TPS 使用总后续 token 数除以总解码时间，端到端 TPS 使用总输出数除以总生成墙钟时间。接受长度为 1 加接受草稿数除以草稿轮数。小样本 P95 仅作观测。
+- **环境与容量**。两个版本分别报模型配置允许的最大上下文、启动设定、KV 可用 GiB 和引擎估计 token 容量、已完成最大输入及实际总长度。区分估算与实测。真实负载和固定长度分表，注明未含服务网络开销。
+
+## 08B.2 验证上下文
+
+08B.1 成功且窗口允许时，在同一优化组用相同镜像、权重和内存比例，依据日志中 KV 容量和模型配置上限选择不超过二者的最大可行上下文，向下对齐 128，记为 `CTX`。若不超过 8192 或容量未知则只报告已测下界和原因。用一次加载由短到长验证，若资源不够，记录首个未验证点与原因。只在每个候选输入长度加 256 输出及 6 个保留位不超过设定时纳入。
+
+```bash
+: "${CTX:?先核对模型与引擎上限}"
+(( CTX > 8192 && CTX % 128 == 0 ))
+lens=2048
+for n in 16384 32768 65536 131072 262144 524288; do
+  if (( n < CTX )); then lens+=",$((n-262))"; fi
+done
+lens+=",$((CTX-262))"
+./bench8.sh run "${args[@]}" --profiles fast-qb-wo-ep --context "$CTX" \
+  --lengths "$lens" --repeat 1 --real-scenes --output "$OUT/capacity"
+```
+
+按完成的请求逐档报告，失败时保留先前完整请求及首次失败类型。模型声明值、可分配 KV 数和成功请求下界不能相互替代。只交人工检查过的数字摘要、短版本、退出码和错误类别。不得发送主机、地址、进程、设备编号、路径、镜像标识、原始文件、提示、答案、分词序列或权重。不得使用公开提交回传。完成或阻塞后待命，不重复派发。
+
+---
+
+## 前置检查 · 08A 核实 A3 真权重测试条件
 
 请队列主执行者领取，先报领取版本。A2 只协调，保持空闲。请在本地确认项目指定的原单机 16 DIE A3 专用测试环境（沿用 07C-b / 07D 的资源记录）是否仍可用。只检查已知目标，无法唯一确认目标就报待确认，不到其他机器尝试。
 
 1. 仅在本地现有授权内核对使用窗口和占用。检查原四卡各双 DIE 的八路是否全部空闲、无占用预约和其他作业。核对独立测试环境的隔离状态，若前一轮的管理问题未处理或授权不清，报阻塞。不要改变任何守护进程、权限、隔离、网络、驱动或运行策略，不干扰其他实例。
 2. 只读检查已有 vLLM-Ascend 0.35 A3 组装镜像、完整 1214 W4A8 safetensors、已重组的 Engram、配套 tokenizer、GSM8K-200 固定 8-shot 输入和本地评分器。可用最新 main 的 `./bench8.sh plan --soc a3 --version 0.35 --offline --weights real --model "$REAL_MODEL" --profiles native-ep,fast-qb-wo-ep --devices "$A3_DEVICES" --draft graph --lengths 128,2048 --tokens 256 --repeat 4 --context 8192` 做 CPU 预检，输出仅本地保留。
-3. 先给出 08A 脱敏文字快报，含版本、目标是否唯一、授权、隔离、资源空闲、镜像、权重、题集和评分器是否就绪。缺少任一项也要回应。不要发送主机、地址、设备号、路径、标识、原始记录、输入输出或模型材料。08A 不占用设备，不加载整模。保持关注 08B 真权重部署和测量任务。
+3. 先给出 08A 脱敏文字快报，含版本、目标是否唯一、授权、隔离、资源空闲、镜像、权重、题集和评分器是否就绪。缺少任一项也要回应。不要发送主机、地址、设备号、路径、标识、原始记录、输入输出或模型材料。08A 不占用设备，不加载整模。通过后接续上方 08B。
 
 ---
 
