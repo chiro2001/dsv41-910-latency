@@ -1,6 +1,86 @@
-# 当前任务 · A2 主代理 06Q 与 A3 子代理 07B
+# 当前任务 · A2 主代理 06R 预检与 A3 子代理 07C
 
-两台机器独立并行。主代理先派发 07B，随后在 A2 执行 06Q。双方使用干净的 main 副本，确认分配和空闲情况，分别使用新轮号、独立输出目录。已完成的阶段只复核原数据，运行中的任务不重启。禁止加载真实权重、重建镜像、清缓存和改系统设置。任一方向失败不阻断另一方向。每项保留成功数据和第一条错误，禁止循环重试。只汇报脱敏信息。
+主代理先把 07C 交给 A3 子代理，自己在 A2 做 06R 预检。两线独立回报。主代理接到后先回一份简短的 `dsv41-910-a2-R<轮号>-ack.txt`，首行写 A2、R 轮号和提交短号，区分已转交和已实际启动。使用干净 main 副本、新轮号、全新输出目录及各自获准的空闲设备。核对分配、拓扑与进程后再启动。保留上轮各自已成功的容器运行时与 Docker 入口。禁止加载真实权重、修改系统或清缓存。遇到错误记录第一处失败并停止该项，已完成项不重跑。只汇报脱敏汇总，不含地址、路径、设备号和原始日志。
+
+## A2 主代理 · 06R 预检
+
+06Q 采样校验通过，整步没有提速。保留 06P。下一项融合验证需要先从已有诊断分清 T6→T5 和 T5→T6 的时间。并行做下面两项，一项只读历史文件，一项独占八路。无需重编、启动模型或重跑 06Q。
+
+1. 从 06P、06Q 的 `one/summary.json` 提取两个长度下 single 与 off 的 target、between、draft、before，另给出四种子配对的 single 整步差（候选减基线）。缺项直接标明，独立诊断与正式计时不相减。把 between 和 draft 分开给出，不能把整段时间算成采样可节省时间。验证融合新代码另行发布。
+2. **八路 W4A8 与通信联合测试**。复用已通过一致性检查的两种求和方法，免去重复的通信单测。仅当 [AIV 单通信域条件](agent-bench8.md#无权重八路通信对照) 满足，且镜像未强制确定性时执行。若已有同组同版的三份联合数据，直接复查。
+
+```bash
+set -euo pipefail
+umask 077
+: "${ROUND:?新整数轮号}" "${DEVICES:?已分配的 A2 八路}"
+OUT="$PWD/runs/06r-chain-r$ROUND"
+test ! -e "$OUT"
+mkdir -p "$OUT"
+for mode in inherit aiv-gather aiv-fp32; do
+  env -u MODEL_DIR ./bench8.sh quick-check --soc a2 --version 0.35 --offline \
+    --docker "${DOCKER_BIN:-docker}" --runtime "${RUNTIME:-auto}" --devices "$DEVICES" \
+    --comm-world 8 --ep-chain "$mode" --timeout 600 --output "$OUT/$mode"
+done
+```
+
+从各组 `quick.json` 的 `cases` 报告 reduce_link、route、route_reduce、route_reduce2、even、even_reduce、even_reduce2 的最大 rank P50 和最大 rank P95（µs）。主要比较两次 route_reduce 是否均胜过 inherit，再看均匀路由下变化。联合测试仅用于判断通信在计算间隙是否仍有收益。回报 `dsv41-910-a2-R<轮号>-06r-pre.txt`，若无空闲八路先交只读结果。
+
+## A3 子代理 · 07C 八路 dummy 整模
+
+复用 07B 已通过的四卡各双 DIE 布局与顺序，单通信域独占。暂停另一拓扑，不加临时补丁。基线为确定性 HCCL、原生求和、EP8、24 核、BS1、DSpark K5。先获取同引擎 off、fused、single 的对照。只允许本轮一次离线组装独立 A3 镜像，已有本次同提交同配置的镜像时复用。勿覆盖旧标签。使用 1214 元数据和 0.35 openEuler A3 基础镜像。
+
+```bash
+set -euo pipefail
+umask 077
+: "${ROUND:?新整数轮号}" "${A3_DEVICES:?07B 主组}" "${MODEL_DIR:?1214 元数据目录}"
+OUT="$PWD/runs/07c-a3-r$ROUND"
+test ! -e "$OUT"
+mkdir -p "$OUT"
+DOCKER_BIN=${DOCKER_BIN:-docker}
+IMG="dsv41-8rank:a3-07c-$(git rev-parse --short HEAD)-r$ROUND"
+PROFILE=fast-qb-wo-tail-ep
+common=(--soc a3 --version 0.35 --offline --docker "$DOCKER_BIN" --runtime "${RUNTIME:-auto}"
+        --devices "$A3_DEVICES" --image "$IMG" --profiles "$PROFILE" --kernel-cores 24 --weights dummy)
+run=(--model "$MODEL_DIR" --hccl-mode deterministic --sum-method native --draft graph
+     --tokens 256 --repeat 4 --lengths 128,2048 --seed 77 --temperature 1 --memory 0.90
+     --context 8192 --prepare-t6 compare --prepare-cpu --prepare-events --diagnose --triton-cache --timeout 1800)
+./bench8.sh plan "${common[@]}" "${run[@]}" > "$OUT/plan.json"
+if ! "$DOCKER_BIN" image inspect "$IMG" >/dev/null 2>&1; then
+  ./bench8.sh build "${common[@]}" --build-jobs 6
+fi
+./bench8.sh run "${common[@]}" "${run[@]}" --output "$OUT/base"
+python3 -B - "$OUT/base/$PROFILE" "$OUT/paired.json" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0,'deploy/ascend')
+from b3_compare import summary, save
+folder=Path(sys.argv[1])
+save(Path(sys.argv[2]), summary(folder,8,folder.name))
+PY
+```
+
+汇报两长度三模式 mean、P95、接受长度、实际吞吐、贪心配对、每种子输出与计数一致性、8 rank 覆盖与回退、分阶段时延。保存 `paired.json`，校验失败不宣称有效加速。先报 `dsv41-910-a3-R<轮号>-07c.txt`。汇总脚本只复用通用八路校验函数，不使用 A2 启动器。
+
+**补齐 07B 的跨进程检查**。从 07B 已有精度文件离线计算，无需占卡。原始文件没有 `consistent_across_passes`，导出器会根据两轮各 rank 的输出摘要计算。若只剩导出结果，直接读其中的该字段。
+
+```bash
+python3 -B - "${COMM_PREC:?07B 精度组原始 comm.json}" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0,'deploy/ascend')
+from feedback import communication
+rows=communication(Path(sys.argv[1]))
+assert len(rows)==6
+for row in rows:
+    print(row['mode'],row['consistent_across_passes'],row['fp_ref_mismatches'],row['spaced_fp_ref_mismatches'])
+PY
+```
+
+对照两轮 aiv-fp32 的一致性和两类偏差。88 次连续归约的加速不能直接换算为整步收益。此轮不启用 AIV 引擎，不启动第二个实例。
+
+---
+
+## 已完成 · 06Q 与 07B 的复现步骤（不再执行）
 
 ## A2 · 06Q 单卡草稿采样
 
