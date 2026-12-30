@@ -70,12 +70,13 @@ def path_config(variant):
     flags = set(extra)
     require(base in ("w2", "draft", "hc", "twin12", "logits6"), "未知路径")
     require(not extra or base == "hc", "新增算子只在三层入口融合对照上验证")
-    require(len(flags) == len(extra) and flags <= {"reduce", "out", "down", "wkv1", "wkv2", "next", "markov"},
+    require(len(flags) == len(extra) and flags <= {"reduce", "out", "down", "wkv1", "wkv2", "next", "markov", "sparse"},
             "未知或重复的附加算子")
     require("out" not in flags or "reduce" in flags, "直接写回需要融合规约")
     require(not {"wkv1", "wkv2"} <= flags, "不能同时使用两种列恢复路径")
     require("next" not in flags or "out" in flags, "跨层规约在直写路径上验证")
-    require("markov" not in flags or "next" in flags, "草稿分列仅在跨层入口上验证")
+    require(not flags.intersection({"markov", "sparse"}) or "next" in flags,
+            "草稿分列和稀疏投影仅在跨层入口上验证")
     return base, flags
 
 
@@ -153,6 +154,17 @@ def check_extra(hooks, mode, flags, steps, bridge=None):
             drafts, rem = divmod(total - 81*steps, 7)
             require(not rem and drafts >= steps, "无法还原草稿图轮数")
         expected["mark229"] = dict(captured=[1, 5], method=1, diff=0, inputs=0, calls=5*drafts)
+    if "sparse" in flags:
+        proof = {}
+        if mode == "check":
+            pages = hooks["ix95"]["pages"]
+            proof = dict(sparse_calls=pages, woa_calls=pages, prefix_calls=0,
+                         att_diff=0, gathered_diff=0, woa_diff=0)
+        expected["spwo139"] = dict(
+            mode="on", sparse=True, prefix=False, early_ahead=4, late_ahead=4,
+            weight_source={"reuse": 5}, extra_weight_bytes=0,
+            captures=dict(prefix=0, sparse=10, woa=10),
+            by_layer={f"s{i}": 2 for i in (20, 24, 28, 32, 36)}, audit=proof)
     keys = ("pub175", "out214", "down194", "wkv216", "next223", "mark229", "spwo139")
     require("q225" not in hooks, "不能将核内时标作为正式成绩")
     actual = {k: hooks[k] for k in keys if k in hooks}
@@ -197,6 +209,6 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("reference", type=Path)
     parser.add_argument("mode", choices=("on", "check"))
-    parser.add_argument("variant", help="基础路径 w2、draft、hc、twin12 或 logits6。hc 可追加 +reduce、+out、+down、+wkv1、+wkv2、+next 或 +markov")
+    parser.add_argument("variant", help="基础路径 w2、draft、hc、twin12 或 logits6。hc 可追加 +reduce、+out、+down、+wkv1、+wkv2、+next、+markov 或 +sparse")
     args = parser.parse_args()
     print(json.dumps(verify(**vars(args))))

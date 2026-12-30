@@ -62,6 +62,36 @@ class TestStepAudit(unittest.TestCase):
         h["mark229"]["calls"] = 0
         check_extra(h, "on", opts, 5, (5, 162))
 
+    def test_draft_shards_and_sparse(self):
+        for name in ("hc+markov", "hc+sparse", "hc+reduce+out+markov"):
+            self.assertRaises(ValueError, path_config, name)
+        opts = path_config("hc+reduce+out+next+markov+sparse")[1]
+        h = dict(prefix_join=dict(always=30, short_only=4), ix95=dict(pages=10),
+                 out214=120, pub175=dict(captured=120, count=200, variant=2),
+                 peer8=dict(calls=285), next223=dict(captured=94, count=162, calls=162, diff=0),
+                 mark229=dict(captured=[1, 5], method=1, diff=0, inputs=0, calls=30),
+                 spwo139=dict(mode="on", sparse=True, prefix=False, early_ahead=4, late_ahead=4,
+                              weight_source={"reuse": 5}, extra_weight_bytes=0,
+                              captures=dict(prefix=0, sparse=10, woa=10),
+                              by_layer={f"s{i}": 2 for i in (20, 24, 28, 32, 36)},
+                              audit=dict(sparse_calls=10, woa_calls=10, prefix_calls=0,
+                                         att_diff=0, gathered_diff=0, woa_diff=0)))
+        check_extra(h, "check", opts, 5, (5, 162))
+        for flag in ("sparse", "markov"):
+            self.assertRaises(ValueError, check_extra, h, "check", opts-{flag}, 5, (5, 162))
+        for obj, key in ((h["mark229"], "inputs"), (h["mark229"], "calls"),
+                         (h["peer8"], "calls"), (h["spwo139"]["by_layer"], "s28"),
+                         (h["spwo139"]["audit"], "gathered_diff"),
+                         (h["spwo139"]["audit"], "sparse_calls")):
+            obj[key] += 1
+            self.assertRaises(ValueError, check_extra, h, "check", opts, 5, (5, 162))
+            obj[key] -= 1
+        for name in ("next223", "peer8", "mark229"):
+            h[name]["calls"] = 0
+        self.assertRaises(ValueError, check_extra, h, "on", opts, 5, (5, 162))
+        h["spwo139"]["audit"] = {}
+        check_extra(h, "on", opts, 5, (5, 162))
+
     def test_next_layer(self):
         opts = {"out", "reduce", "next"}
         self.assertEqual(path_config("hc+out+reduce+next"), ("hc", opts))
