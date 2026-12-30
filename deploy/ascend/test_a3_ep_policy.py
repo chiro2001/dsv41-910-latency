@@ -75,12 +75,43 @@ class A3PolicyTests(unittest.TestCase):
     def test_plan(self):
         p=self.plan()
         self.assertTrue(p['a3_ep_allgather'])
+        self.assertNotIn('ep_prefetch',p)
         self.assertTrue({'runner/trace910.py','deploy/ascend/engine.py'}<=set(p['prepare_overlay']))
         for changes in (('--soc','a2'),('--weights','real'),('--profiles',host.TAIL_DQ),
                         ('--kernel-cores','20'),('--hccl-mode','aiv'),('--sum-method','gather'),
                         ('--prepare-t6','single'),('--paired-dummy',),('--draft','eager')):
             with self.subTest(changes=changes),self.assertRaises(SystemExit):
                 self.plan(*changes)
+
+    def test_prefetch_options(self):
+        for mode in ('split','full'):
+            p=self.plan('--ep-prefetch',mode)
+            self.assertEqual(p['ep_prefetch']['plan'],mode)
+            self.assertEqual(set(p['ep_prefetch']['sources']),{'emit.py','build.sh'})
+        with self.assertRaises(SystemExit):
+            self.plan('--ep-prefetch','full','--soc','a2')
+        with patch.object(sys,'argv',['host.py','plan','--ep-prefetch','split']), \
+                redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+            host.main()
+
+    def test_prefetch_build(self):
+        plan=self.plan('--ep-prefetch','full')
+        a=NS(docker='docker',image_id='sha256:'+'a'*64)
+        with TemporaryDirectory() as d,patch.object(host.subprocess,'run') as run:
+            dest=Path(d)
+            library=dest/'ep-prefetch/libep8_cross.so'
+            run.side_effect=lambda *a,**kw:library.write_bytes(b'mock')
+            self.assertEqual(host.build_prefetch(a,plan,dest),library)
+            cmd=run.call_args.args[0]
+            self.assertIn('--network=none',cmd)
+            self.assertIn('--pull=never',cmd)
+            self.assertNotIn('--device',cmd)
+            self.assertEqual(cmd[-1],'full')
+            self.assertTrue(all(x.endswith(':ro') for x in cmd if host.PREFETCH_DIR in x and ':' in x))
+            self.assertEqual(len(plan['ep_prefetch']['library_sha256']),64)
+            plan['ep_prefetch']['sources'].clear()
+            with self.assertRaisesRegex(ValueError,'source changed'):
+                host.build_prefetch(a,plan,dest)
 
     def test_only_engine_uses_probe(self):
         a=NS(docker='docker',model=Path('/weights-test'),image_id='sha256:test',
@@ -92,8 +123,14 @@ class A3PolicyTests(unittest.TestCase):
         with TemporaryDirectory() as tmp,patch.object(host.subprocess,'Popen') as proc:
             proc.return_value.wait.return_value=0
             (Path(tmp)/'done.json').write_text('{}')
+            a.ep_prefetch='split'
+            a.ep_library=Path(tmp)/'libep8_cross.so'
             for profile in ('check',host.TAIL_EP):
                 host.run_one(a,[],Path(tmp),profile)
                 cmd=proc.call_args.args[0]
+                mount=str(a.ep_library)+':/opt/dsv41/probes/w4a8/libep8.so:ro'
+                self.assertEqual(mount in cmd,profile!='check')
+                if profile!='check':
+                    self.assertLess(cmd.index(mount),cmd.index(a.image_id))
                 self.assertEqual('--a3-ep-allgather' in cmd,profile!='check')
                 self.assertEqual(any(x.endswith('/runner/trace910.py:ro') for x in cmd),profile!='check')

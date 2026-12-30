@@ -1,6 +1,7 @@
 """Eight-rank checkpoint validation and dummy performance screens. Python 3.9+."""
 import argparse
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -381,6 +382,45 @@ def prepare_overlay():
     return flags
 
 
+PREFETCH_DIR = 'probes/engine8/ep_prefetch'
+
+
+def prefetch_sources():
+    return {name: hashlib.sha256((ROOT/PREFETCH_DIR/name).read_bytes()).hexdigest()
+            for name in ('build.sh', 'emit.py')}
+
+
+def build_prefetch(a, plan, dest):
+    """Compile only the EP library in the inspected image, without devices."""
+    record = plan['ep_prefetch']
+    if record['plan'] not in ('split','full') or record['sources'] != prefetch_sources():
+        raise ValueError('EP prefetch plan or source changed')
+    folder = dest/'ep-prefetch'
+    folder.mkdir()
+    inside = '/opt/dsv41/'+PREFETCH_DIR
+    name = 'dsv41-ep-'+uuid.uuid4().hex[:12]
+    cmd = [a.docker, 'run', '--pull=never', '--rm', '--name', name, '--network=none']
+    for file in record['sources']:
+        src = ROOT/PREFETCH_DIR/file
+        if not src.is_file() or src.is_symlink() or not src.resolve().is_relative_to(ROOT) or ':' in str(src):
+            raise ValueError('Invalid EP prefetch source '+file)
+        cmd += ['-v', str(src)+':'+inside+'/'+file+':ro']
+    cmd += ['-v', str(folder)+':/candidate:rw', a.image_id, 'bash', inside+'/build.sh',
+            '/candidate', record['plan']]
+    with (folder/'build.log').open('w') as log:
+        try:
+            subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=180)
+        except (KeyboardInterrupt,subprocess.TimeoutExpired):
+            subprocess.run([a.docker,'stop','--time','10',name],check=False,timeout=30)
+            raise
+    lib = folder/'libep8_cross.so'
+    if not lib.is_file() or lib.is_symlink() or not lib.stat().st_size:
+        raise RuntimeError('Missing compiled EP prefetch library')
+    record['library_sha256'] = hashlib.sha256(lib.read_bytes()).hexdigest()
+    (dest/'plan.json').write_text(json.dumps(plan,indent=2)+'\n')
+    return lib
+
+
 def triton_volume(soc, image_id):
     # Docker removes anonymous volumes with --rm. Keep this one local to the
     # exact compiled image and SoC, independently of the Python probe overlay.
@@ -398,6 +438,11 @@ def run_one(a,flags,path,profile):
          '--lengths',a.lengths,'--tokens',str(a.tokens),'--repeat',str(a.repeat),
          '--context',str(a.context),'--memory',str(a.memory),'--draft',a.draft,
          '--temperature',str(a.temperature),'--seed',str(a.seed)]
+    if getattr(a,'ep_prefetch',None) and profile!='check':
+        if profile != TAIL_EP or not a.a3_ep_allgather:
+            raise ValueError('Unexpected EP prefetch profile')
+        pos = cmd.index(a.image_id)
+        cmd[pos:pos] = ['-v', str(a.ep_library)+':/opt/dsv41/probes/w4a8/libep8.so:ro']
     if getattr(a, 'triton_cache', False) and profile != 'check':
         volume = triton_volume(a.soc, a.image_id)
         pos = cmd.index(a.image_id)
@@ -464,6 +509,8 @@ def main():
     p.add_argument('--paired-dummy',action='store_true',help=argparse.SUPPRESS)
     p.add_argument('--a3-ep-allgather',action='store_true',
                    help='A3 dummy tail-ep only: use the AllGather MoE policy on eight real ranks')
+    p.add_argument('--ep-prefetch',choices=('split','full'),
+                   help='Opt in to T6 EP8 cross-expert reads on the A3 dummy AllGather path')
     p.add_argument('--runtime',choices=['auto','ascend','manual'],default='auto')
     p.add_argument('--docker',default='docker')
     p.add_argument('--offline',action='store_true')
@@ -537,6 +584,8 @@ def main():
                             or a.operators or a.rank_trace or a.diagnose or a.record_routes
                             or a.prepare_trace or a.prepare_cpu or not 1<=a.timeout<=600):
         p.error('--compile-probe requires dummy overlap-ep 128,2048 x 256 x 2, graph, cache, no traces, timeout <=600, --prepare-t6 compare only with observe/static')
+    if a.ep_prefetch and not a.a3_ep_allgather:
+        p.error('--ep-prefetch requires --a3-ep-allgather')
     if a.a3_ep_allgather and not (
             a.action in ('plan','run') and a.soc=='a3' and a.weights=='dummy'
             and a.profiles==TAIL_EP and not a.suite and not a.paired_dummy
@@ -700,8 +749,9 @@ def main():
               temperature=a.temperature,draft=a.draft,memory=a.memory,trust_remote_code=a.trust_remote_code,diagnose=a.diagnose,operators=a.operators)
     plan['weights']=a.weights
     if a.a3_ep_allgather:plan['a3_ep_allgather']=True
+    if a.ep_prefetch:
+        plan['ep_prefetch']=dict(plan=a.ep_prefetch,sources=prefetch_sources())
     if a.prepare_t6 or a.compile_probe:
-        import hashlib
         if a.compile_probe:plan['compile_probe']=a.compile_probe
         if a.prepare_t6:plan['prepare_t6']=a.prepare_t6
         plan['prepare_cpu']=a.prepare_cpu
@@ -817,6 +867,8 @@ def main():
 
 
 def run_profiles(a,ids,profiles,plan,dest):
+    if getattr(a,'ep_prefetch',None):
+        a.ep_library=build_prefetch(a,plan,dest)
     flags=runtime_flags(a,ids)
     needs_tp8=any(not p.endswith('-ep') for p in profiles)
     a.tp8_w2_k=None if needs_tp8 else 2304
