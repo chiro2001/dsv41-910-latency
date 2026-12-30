@@ -59,7 +59,11 @@ def windows(rows):
     # Align on the first target attention after each three-layer draft,
     # regardless of how many pieces were needed for the initial prefill.
     def attention(name):
-        return name=='SparseFlashMlaVllm' or 'lx_paged_swa' in name or 'lx_paged_prefix' in name or 'lx_paged_sparse' in name
+        # A3 can replace 30 of 40 target attentions with the T6 bridge.
+        # Count its entry exactly once, including the auxiliary variant.
+        return (name == 'SparseFlashMlaVllm' or 'lx_paged_swa' in name
+                or 'lx_paged_prefix' in name or 'lx_paged_sparse' in name
+                or name.startswith('Z9bridge147ILi6E'))
     mids = [i for i, (_, key, _) in enumerate(rows) if key == 'prepare_dflash_inputs']
     starts = []
     for a,b in zip(mids, mids[1:]):
@@ -81,6 +85,7 @@ def _shared_intervals(cycles):
     """Recognize both streams by their complete dependency chains, not timestamps alone."""
     ep=('MoeGating','lx_ep8_dispatch','lx_ep8_gemmILj5120','lx_ep8_merge',
         'lx_ep8_gemmILj2304','lx_ep8_sum')
+    bitmap=('lx_e17_upILj5120','lx_e15_pack','lx_ep8_gemmILj2304','lx_ep8_sum')
     target=('MoeGating','lx_nz_tri','lx_nz8_act',('lx_tokdown','lx_tri_down'),'lx_nz8_sum')
     draft=('MoeGating','lx_nz5_quant','lx_nz5_up','lx_nz5_act','lx_nz5_pad','lx_nz5_sum')
     w8=('DynamicQuantV2','lx_share_up','DequantSwigluQuant','lx_share_down')
@@ -98,12 +103,18 @@ def _shared_intervals(cycles):
     for dt,rec in cycles:
         gates=[i for i,r in enumerate(rec) if r[1]=='lxr_ffn_gate']
         dual=[i for i,r in enumerate(rec) if 'lx_dual_gate' in r[1]]
-        if (len(gates),len(dual))!=((3,40) if split else (43,0)):
+        fused=[i for i,r in enumerate(rec) if 'lxr_ffn_gate_route_t6' in r[1]]
+        if fused:
+            if not resident or dual or len(fused)!=40 or len(gates)!=3 or fused[-1]>=gates[0]:
+                return cycles,{}
+        elif (len(gates),len(dual))!=((3,40) if split else (43,0)):
             return cycles,{}
         omit=set()
         total=overlap=0.
         layers=[(i,draft if split else ep,w8) for i in gates]+[(i,target,limited) for i in dual]
-        if resident:
+        if fused:
+            layers=[(i,bitmap,d84) for i in fused]+[(i,ep,w8) for i in gates]
+        elif resident:
             # windows() starts in target layer zero. The final three T5
             # branches must still use both original shared projections.
             layers=[(i,ep,d84 if j<40 else w8) for j,i in enumerate(gates)]
@@ -318,7 +329,12 @@ def feedback(root, plan, profiles):
                         ('W1_with_activation','GroupedMatmulSwigluQuantWeightNzV2'),
                         ('W2','GroupedMatmulWeightNz'),
                         ('expert_init','MoeInitRoutingV3'),
-                        ('ep8_w1','lx_ep8_gemmILj5120'),
+                        ('ep8_w1',r'lx_ep8_gemmILj5120|lx_e17_upILj5120'),
+                        ('ep8_pack','lx_e15_pack'),
+                        ('gate_route','lxr_ffn_gate_route_t6'),
+                        ('peer_sum','^hop8$'),
+                        ('w2_combine_peer','epjoin10lx_ep8_sum'),
+                        ('attention_bridge','^Z9bridge147ILi6E'),
                         ('ep8_w2','lx_ep8_gemmILj2304'),
                         ('ep8_act','lx_ep8_merge'),
                         ('nz_w1',r'lx_nz[58]_up|lx_nz_resident|lx_nz_tri'),
