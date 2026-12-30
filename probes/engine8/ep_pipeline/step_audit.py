@@ -78,7 +78,51 @@ def path_config(variant):
     return base, flags
 
 
-def check_extra(hooks, mode, flags, steps):
+def bridge_counts(root, records):
+    """按单个请求还原短图与长图的累计 T6 次数。计时模式关闭逐页核对。"""
+    def lines(name):
+        return list(map(json.loads, (root / (name + ".jsonl")).read_text().splitlines()))
+
+    def check(ok):
+        if not ok:
+            raise ValueError("跨层规约的请求次序或执行次数不符")
+
+    check(len(records) in (9, 13))
+    n = (len(records)-5)//2
+    counts = {128: 0, 2048: 0}
+    result = []
+    prompts = [128] + [128]*n + [2048]*n + [128, 2048]*2
+    for i, (row, prompt) in enumerate(zip(records, prompts)):
+        if i == 1 + 2*n:
+            # 额外的长输入贪心参考及六次短输入 CPU 诊断都不写入 prepare.jsonl。
+            cpu = lines("prepare-cpu")
+            check(len(cpu) == 6 and all(x["greedy_match"] for x in cpu))
+            counts[128] += 63*len(cpu)
+            counts[2048] += 63
+            prep = lines("prepare")
+            check(len(prep) == 4 + 6*n)
+            for j, sample in enumerate(prep):
+                size = sample["prompt"]
+                if j < 4:
+                    check(size == [128, 128, 2048, 2048][j] and sample["tokens"] == 64)
+                    k = 63
+                else:
+                    check(size == (128 if j < 4+3*n else 2048))
+                    # 差分减一个间隔，再去首尾各三步。
+                    k = len(sample["step_ms"]) + 7
+                check(all(x["eligible"] == k for x in sample["coverage"]))
+                counts[size] += k
+        check(row["prompt"] == prompt and len(row["details"]) == 8)
+        visits = {d["hooks"]["neon117"]["steady_rows"] for d in row["details"]}
+        check(len(visits) == 1)
+        k = visits.pop()
+        check(k > 0 and (i or k == 63))
+        counts[prompt] += k
+        result.append((sum(counts.values()), 34*counts[128] + 30*counts[2048]))
+    return result
+
+
+def check_extra(hooks, mode, flags, steps, bridge=None):
     """按路由总命中数还原的累计步数，核对每条路径的覆盖次数。"""
     require(steps > 0 and mode in ("on", "check"), "步数或模式不符")
     calls = steps if mode == "check" else 0
@@ -94,7 +138,10 @@ def check_extra(hooks, mode, flags, steps):
             expected["wkv216"] = dict(captured=6, mode=k, calls=calls*2, diff=0)
     if "next" in flags:
         require(hooks.get("prefix_join") == dict(always=30, short_only=4), "跨层入口配置不符")
-        count = expected_joins(hooks, steps)
+        require(bridge is not None and bridge[0] == steps, "跨层规约执行步数不符")
+        count = bridge[1]
+        if mode == "check":
+            require(count == expected_joins(hooks, steps), "长短图执行次数与页计数不同")
         expected["next223"] = dict(captured=94, count=count, diff=0,
                                    calls=count if mode == "check" else 0)
     keys = ("pub175", "out214", "down194", "wkv216", "next223")
@@ -111,6 +158,7 @@ def verify(root, reference, mode, variant):
     rows = [json.loads((root / "canary.json").read_text())]
     rows += read_rows(root / "requests.jsonl") + read_rows(root / "prepare-events.jsonl")
     require(len(rows) == (13 if mode == "on" else 9), "请求数量不符")
+    bridges = bridge_counts(root, rows) if "next" in flags else [None]*len(rows)
     prepared = 0
     for i, row in enumerate(rows):
         counts = []
@@ -119,7 +167,7 @@ def verify(root, reference, mode, variant):
         steps, rem = divmod(hits, 40*36*width)
         require(not rem, "无法按命中数核对附加算子")
         for d in row["details"]:
-            check_extra(d["hooks"], mode, flags, steps)
+            check_extra(d["hooks"], mode, flags, steps, bridges[i])
             check_peer(d["hooks"], mode, dual, variant == "twin12")
             require(("hcpre123" in d["hooks"]) == hc, "入口路径不符")
             if hc:

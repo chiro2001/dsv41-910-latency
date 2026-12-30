@@ -1,0 +1,652 @@
+diff --git a/join/p8.asc b/join/p8.asc
+--- a/join/p8.asc
++++ b/join/p8.asc
+@@ -44,4 +44,5 @@
+ #include "projection.h"
+ #include "vector.h"
++#include "woa_bridge.h"
+ #include "quant.h"
+ #include "qa.h"
+@@ -379,5 +380,5 @@
+ } // namespace qbfused
+ struct At147 {
+-    uint64_t arg[17];
++    uint64_t arg[26]; int rank223,audit223;
+     int cap,pages,ws,np,st,cs,ss;
+ };
+@@ -859,6 +860,227 @@
+ }
+ }
++#define LX_FAST8_GRAPH
++#define LX_FAST8_GROUPED
++#include "transfer.h"
++namespace epjoin {
++constexpr int W=8, MAXEL=1024, LANE=128, SLAB=65536;
++constexpr int BANK=2*SLAB+2*1024, STAMP=2*BANK, BAD=STAMP+48*LANE;
++__aicore__ inline void fault(GM_ADDR stats,int block,int gen,int sender){
++    auto p=gm<int>(stats+BAD+block*LANE);
++    p.SetValue(0,1);
++    p.SetValue(1,gen);
++    p.SetValue(2,sender);
++    invalidate(p);
++}
++__aicore__ inline GM_ADDR addr(GM_ADDR table,int idx) {
++    return (GM_ADDR)(uintptr_t)gm<uint64_t>(table).GetValue(idx);
++}
++#if defined(LX_FAST8_GROUPED) || defined(LX_SWEEP_GROUPS)
++// A marker is visible only after all payload writes in its group finish.
++// Every peer gets its own generation marker. Buffer reuse and receive order
++// are unchanged. The final group can be shorter than Batch.
++template<int Batch>
++__aicore__ inline void publish(GM_ADDR table, int base, int block, int rank, int order,
++                                int off, int len, LocalTensor<B> input, LocalTensor<int> tick) {
++    static_assert(Batch == 1 || Batch == 2 || Batch == 4 || Batch == 7);
++#pragma unroll
++    for(int start=0;start<7;start+=Batch) {
++#pragma unroll
++        for(int j=0;j<Batch;j++) if(start+j<7){
++            int peer=(rank+1+(order+start+j)%7)&7;
++            auto dst=addr(table,peer)+base;
++            DataCopy(gm<B>(dst)[off],input[rank*len],len);
++        }
++        fence<HardEvent::MTE3_S>();fence<HardEvent::S_MTE3>();
++#pragma unroll
++        for(int j=0;j<Batch;j++) if(start+j<7){
++            int peer=(rank+1+(order+start+j)%7)&7;
++            auto dst=addr(table,peer)+base;
++            DataCopy(gm<int>(dst+SLAB+block*LANE),tick,8);
++        }
++    }
++}
++#endif
++
++constexpr int H=5120;
++template<HardEvent E>
++__aicore__ inline void sync_ep() { SetFlag<E>(EVENT_ID0); WaitFlag<E>(EVENT_ID0); }
++template<typename V> __aicore__ inline LocalTensor<V> tile(int off, int cnt) {
++    return LocalTensor<V>(TPosition::VECCALC, off, cnt);
++}
++template<typename V> __aicore__ inline GlobalTensor<V> gm(GM_ADDR x) {
++    GlobalTensor<V> g;
++    g.SetGlobalBuffer((__gm__ V*)x);
++    return g;
++}
++template<typename V> __aicore__ inline void small(const LocalTensor<V>& x, const GlobalTensor<V>& src, int cnt) {
++    DataCopyExtParams p{1,static_cast<uint32_t>(cnt*sizeof(V)),0,0,0};
++    DataCopyPadExtParams<V> pad{false,0,0,0};
++    DataCopyPad(x,src,p,pad);
++}
++
++__aicore__ inline void fold223(GM_ADDR raw,GM_ADDR bias,GM_ADDR scales,GM_ADDR idx,
++    GM_ADDR tags,GM_ADDR scores,GM_ADDR y,GM_ADDR shared,GM_ADDR table,GM_ADDR state,int rank,int audit,
++    GM_ADDR R,GM_ADDR PRE,GM_ADDR POST,GM_ADDR COMB) {
++    constexpr int K=6,T=6,D=1728,N=36,L=K*D,E=48;
++    constexpr bool Merge=true;
++    static_assert(18*D*2<=SLAB && BANK+SLAB+18*LANE<262144);
++    static_assert(512+8*L+2*D*4<=118784 && 118784+5*D*2<=141312);
++    static_assert(141312+128<=512+16*L && 512+16*L+8*D<=190*1024);
++    const int id=GetBlockIdx(),lane=id%3,t=id/3,off=lane==2?3392:lane*1728;
++    const int owned=lane==1?1664:1728;
++    auto rows=tile<int32_t>(0,8);
++    auto p=tile<float>(32,8);
++    auto rounded=tile<bfloat16_t>(64,16);
++    auto weights=tile<float>(96,8);
++    auto info=tile<uint32_t>(128,40);
++    auto sm=tile<float>(320,40);
++    auto a=tile<half>(512,2*L);
++    auto b=tile<float>(512+4*L,L);
++    auto v=tile<float>(512+8*L,2*D);
++    auto bf=tile<bfloat16_t>(512+16*L,D);
++    auto sum=tile<float>(512+16*L+2*D,D);
++    static_assert(512+16*L+8*D<=192*1024);
++    auto extra=tile<bfloat16_t>(512+16*L+6*D,D);
++    small(rows,gm<int32_t>(idx)[t*K],K);
++    small(info,gm<uint32_t>(tags),N);
++    small(sm,gm<float>(scales),N);
++    SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
++    if constexpr(Merge) DataCopy(extra,gm<bfloat16_t>(shared)[t*H+off],D);
++    small(p,gm<float>(scores)[t*K],K);
++    SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
++    const int block=GetBlockIdx(),len=D;
++    using B=bfloat16_t;
++    auto epoch=gm<int>(state+STAMP+block*LANE);
++    invalidate(epoch);
++    int gen=epoch.GetValue(0)+1;
++    epoch.SetValue(0,gen);invalidate(epoch);
++    const int base=(gen&1)*BANK;
++    auto input=ub<B>(0,D*8);
++    auto val=ub<float>(40960,D*8);
++    auto result=ub<B>(118784,D);
++    auto tick=ub<int>(190*1024,8);
++    Duplicate(tick,gen,8);
++    WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
++    int local[K], source[K], live=0;
++    #pragma unroll
++    for(int j=0;j<K;j++) {
++        uint32_t row=static_cast<uint32_t>(rows.GetValue(j));
++        if(row<N) {
++            uint32_t expert=info.GetValue(row)>>8;
++            if(expert<E) {
++                DataCopy(a[live*D],gm<half>(raw)[2*row*H+off],D);
++                DataCopy(a[L+live*D],gm<half>(raw)[(2*row+1)*H+off],D);
++                DataCopy(b[live*D],gm<float>(bias)[expert*H+off],D);
++                local[live]=row;
++                source[live]=j;
++                live++;
++            }
++        }
++    }
++    WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
++    Cast(rounded,p,RoundMode::CAST_RINT,K);
++    PipeBarrier<PIPE_V>();
++    Cast(weights,rounded,RoundMode::CAST_NONE,K);
++    Duplicate(sum,0.0f,D);
++    SetFlag<HardEvent::V_S>(EVENT_ID0);
++
++    sync_ep<HardEvent::MTE2_V>();
++    WaitFlag<HardEvent::V_S>(EVENT_ID0);
++    for(int j=0;j<live;j++) {
++        int pos=j*D;
++        Cast(v,a[pos],RoundMode::CAST_NONE,D);
++        Cast(v[D],a[L+pos],RoundMode::CAST_NONE,D);
++        PipeBarrier<PIPE_V>();
++        Muls(v,v,16.0f,D);
++        PipeBarrier<PIPE_V>();
++        Add(v,v,v[D],D);
++        PipeBarrier<PIPE_V>();
++        Add(v,v,b[pos],D);
++        PipeBarrier<PIPE_V>();
++        Muls(v,v,sm.GetValue(local[j]),D);
++        PipeBarrier<PIPE_V>();
++        Cast(bf,v,RoundMode::CAST_RINT,D);
++        PipeBarrier<PIPE_V>();
++        Cast(v,bf,RoundMode::CAST_NONE,D);
++        PipeBarrier<PIPE_V>();
++        Muls(v,v,weights.GetValue(source[j]),D);
++        PipeBarrier<PIPE_V>();
++        Add(sum,sum,v,D);
++        PipeBarrier<PIPE_V>();
++    }
++    PipeBarrier<PIPE_V>();
++    Cast(bf,sum,RoundMode::CAST_RINT,D);
++    if constexpr(Merge) {
++        // Keep both branches rounded to BF16, including rows with zero
++        // local experts. Reuse the dead W2 scratch for the last addition.
++        PipeBarrier<PIPE_V>();
++        Cast(v,extra,RoundMode::CAST_NONE,D);
++        Cast(sum,bf,RoundMode::CAST_NONE,D);
++        PipeBarrier<PIPE_V>();
++        Add(v,v,sum,D);
++        PipeBarrier<PIPE_V>();
++        Cast(bf,v,RoundMode::CAST_RINT,D);
++    }
++
++    PipeBarrier<PIPE_ALL>();
++    Adds(input[rank*len].ReinterpretCast<int16_t>(),bf.ReinterpretCast<int16_t>(),int16_t(0),len);
++    fence<HardEvent::V_MTE3>();
++
++    int order=block%7;
++#ifdef LX_FAST8_GROUPED
++    publish<7>(table,base,block,rank,order,block*D,len,input,tick);
++#else
++    for(int delta=0;delta<7;delta++) {
++        int peer=(rank+1+(order+delta)%7)&7;
++        auto dst=addr(table,peer)+base;
++        DataCopy(gm<B>(dst)[block*D],input[rank*len],len);
++        fence<HardEvent::MTE3_S>();fence<HardEvent::S_MTE3>();
++        DataCopy(gm<int>(dst+SLAB+block*LANE),tick,8);
++    }
++#endif
++    auto cf=tile<float>(141312,32);
++    auto rb=tile<bfloat16_t>(118784,D*6);
++    small(cf,gm<float>(PRE)[t*4],4);
++    small(cf[8],gm<float>(POST)[t*4],4);
++    DataCopy(cf[16],gm<float>(COMB)[t*16],16);
++    DataCopy(rb[D],gm<bfloat16_t>(R)[t*4*H+off],DataCopyParams{4,D/16,(H-D)/16,0});
++    bool ok=true;
++    for(int delta=1;delta<8;delta++){
++        // Each block receives from the sender that publishes to it first.
++        int peer=(rank+7-(order+delta-1)%7)&7;
++        auto in=addr(table,W+peer)+base;
++        if(!wait_for(gm<int>(in+SLAB+block*LANE),gen)){fault(state,block,gen,peer);ok=false;break;}
++        fence<HardEvent::S_MTE2>();
++        DataCopy(input[peer*len],gm<B>(in)[block*D],len);
++    }
++    fence<HardEvent::MTE2_V>();
++    fence<HardEvent::MTE3_V>();
++    if(ok){
++            // Pair adjacent ranks, rounding to BF16 at each internal node.
++            // Pack the first four pair results in lanes 0..3, then reduce 4 -> 2 -> 1.
++            Cast(val,input,RoundMode::CAST_NONE,len*8);
++            vbar();
++            for(int k=0;k<4;k++) Add(val[2*k*len],val[2*k*len],val[(2*k+1)*len],len);
++            vbar();
++            for(int k=0;k<4;k++) Cast(input[k*len],val[2*k*len],RoundMode::CAST_RINT,len);
++            vbar();Cast(val,input,RoundMode::CAST_NONE,4*len);
++            vbar();
++            Add(val,val,val[len],len);
++            Add(val[2*len],val[2*len],val[3*len],len);
++            vbar();Cast(input,val,RoundMode::CAST_RINT,len);
++            Cast(input[len],val[2*len],RoundMode::CAST_RINT,len);
++            vbar();Cast(val,input,RoundMode::CAST_NONE,2*len);
++            vbar();Add(val,val,val[len],len);
++            vbar();Cast(result,val,RoundMode::CAST_RINT,len);
++        fence<HardEvent::V_MTE3>();
++        if(audit) DataCopy(gm<B>(y)[t*H+off],result,owned);
++    }
++    PipeBarrier<PIPE_ALL>();
++}
++}
++
+ template<int n,bool Aux,int Ratio,bool Sparse> __global__ __aicore__ void bridge147(GM_ADDR x,GM_ADDR r,GM_ADDR pre,GM_ADDR post,GM_ADDR comb,GM_ADDR w,GM_ADDR scale,GM_ADDR base,GM_ADDR gamma,GM_ADDR nr,GM_ADDR y,GM_ADDR np,GM_ADDR q,GM_ADDR b,GM_ADDR out,GM_ADDR ws,int mode,GM_ADDR src,GM_ADDR bias,GM_ADDR sm,GM_ADDR idx,GM_ADDR tags,GM_ADDR prob,GM_ADDR shared,GM_ADDR aux,
+-        GM_ADDR qg,GM_ADDR qw,GM_ADDR qr,GM_ADDR qi,GM_ADDR qs,GM_ADDR qbraw,int pref, Qa6FinishDesc f,At147 d) {
++        GM_ADDR qg,GM_ADDR qw,GM_ADDR qr,GM_ADDR qi,GM_ADDR qs,GM_ADDR qbraw,int pref, Qa6FinishDesc f,At147 d,GM_ADDR woa_w,GM_ADDR woa_out,int wo_mode) {
+     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
+
+@@ -927,5 +1149,8 @@
+     } else {
+         if(id<3*n){
+-                epmerge::ep_sum<n,(n==6?6:3),3,true,1728>(src,bias,sm,idx,tags,prob,x,shared,id,mode>=100,r,pre,post,comb);
++                #define E223(i) ((GM_ADDR)(uintptr_t)d.arg[17+i])
++                epjoin::fold223(E223(0),E223(1),E223(2),E223(3),E223(4),E223(5),x,E223(6),E223(7),E223(8),
++                                d.rank223,d.audit223,r,pre,post,comb);
++                #undef E223
+                 post_collapse<false,true,1728>(x,r,pre,post,comb,gamma,nr,pre_y,tmp+n*OFF*sizeof(float),NE,id);
+         } else CrossCoreSetFlag<2,PIPE_MTE3>(6);
+@@ -993,30 +1218,58 @@
+         PipeBarrier<PIPE_ALL>();
+         att147::calc<Ratio,Sparse>(d,hist);
+-    }
+-}
+-extern "C" void bridge147_launch(void* stream,int n,int rounds,int mode,uint8_t** a,Qa6FinishDesc f,At147 d,int ratio,int sp) {
++        if(wo_mode) {
++            if ASCEND_IS_AIV {
++                // Paired 1-to-1 release of att_out[t] written via PIPE_MTE3.
++                CrossCoreSetFlag<2,PIPE_MTE3>(0);
++            } else {
++                // AIC 0..5 overlap stripe preload with AIV 0..5 epilogue.
++                const int late_ahead=(wo_mode>>4)&7;
++                PipeBarrier<PIPE_ALL>();
++                woabridge::preload_stripe<48>(woa_w,uint32_t(id)*48u,late_ahead);
++                CrossCoreWaitFlag(0);
++            }
++        }
++    } else if(wo_mode) {
++        if ASCEND_IS_AIC {
++            // AIC 6..19 preload stripes 6..19 during att147.
++            const int early_ahead=(wo_mode>>1)&7;
++            PipeBarrier<PIPE_ALL>();
++            woabridge::preload_stripe<48>(woa_w,uint32_t(id)*48u,early_ahead);
++        }
++    }
++    if(wo_mode) {
++        if ASCEND_IS_AIC {
++            // All-20-Cube barrier ensures all 6 rows of att_out are visible in GM.
++            CrossCoreSetFlag<0,PIPE_FIX>(13);
++            CrossCoreWaitFlag(13);
++            const int ahead=(id<6) ? ((wo_mode>>4)&7) : ((wo_mode>>1)&7);
++            woabridge::run_woa_20c((GM_ADDR)(uintptr_t)d.arg[7],woa_w,woa_out,id,ahead);
++        }
++    }
++}
++extern "C" void bridge147_launch(void* stream,int n,int rounds,int mode,uint8_t** a,Qa6FinishDesc f,At147 d,int ratio,int sp,uint8_t* woa_w,uint8_t* woa_out,int wo_mode) {
+     if(ratio==1 && sp==0) {
+     if(n==6 && (mode&1)) bridge147<6,true,1,0><<<20,nullptr,stream>>>(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],
+-        a[9],a[10],a[11],a[15],a[17],a[18],a[19],mode,a[0],a[0],a[0],a[0],a[0],a[0],a[0],a[30],a[31],a[32],a[33],a[34],a[35],a[36],rounds,f,d);
++        a[9],a[10],a[11],a[15],a[17],a[18],a[19],mode,a[0],a[0],a[0],a[0],a[0],a[0],a[0],a[30],a[31],a[32],a[33],a[34],a[35],a[36],rounds,f,d,woa_w,woa_out,wo_mode);
+     if(n==6 && !(mode&1)) bridge147<6,false,1,0><<<20,nullptr,stream>>>(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],
+-        a[9],a[10],a[11],a[15],a[17],a[18],a[19],mode,a[0],a[0],a[0],a[0],a[0],a[0],a[0],a[30],a[31],a[32],a[33],a[34],a[35],a[36],rounds,f,d);
++        a[9],a[10],a[11],a[15],a[17],a[18],a[19],mode,a[0],a[0],a[0],a[0],a[0],a[0],a[0],a[30],a[31],a[32],a[33],a[34],a[35],a[36],rounds,f,d,woa_w,woa_out,wo_mode);
+     }
+     if(ratio==1 && sp==1) {
+     if(n==6 && (mode&1)) bridge147<6,true,1,1><<<20,nullptr,stream>>>(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],
+-        a[9],a[10],a[11],a[15],a[17],a[18],a[19],mode,a[0],a[0],a[0],a[0],a[0],a[0],a[0],a[30],a[31],a[32],a[33],a[34],a[35],a[36],rounds,f,d);
++        a[9],a[10],a[11],a[15],a[17],a[18],a[19],mode,a[0],a[0],a[0],a[0],a[0],a[0],a[0],a[30],a[31],a[32],a[33],a[34],a[35],a[36],rounds,f,d,woa_w,woa_out,wo_mode);
+     if(n==6 && !(mode&1)) bridge147<6,false,1,1><<<20,nullptr,stream>>>(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],
+-        a[9],a[10],a[11],a[15],a[17],a[18],a[19],mode,a[0],a[0],a[0],a[0],a[0],a[0],a[0],a[30],a[31],a[32],a[33],a[34],a[35],a[36],rounds,f,d);
++        a[9],a[10],a[11],a[15],a[17],a[18],a[19],mode,a[0],a[0],a[0],a[0],a[0],a[0],a[0],a[30],a[31],a[32],a[33],a[34],a[35],a[36],rounds,f,d,woa_w,woa_out,wo_mode);
+     }
+     if(ratio==2 && sp==0) {
+     if(n==6 && (mode&1)) bridge147<6,true,2,0><<<20,nullptr,stream>>>(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],
+-        a[9],a[10],a[11],a[15],a[17],a[18],a[19],mode,a[0],a[0],a[0],a[0],a[0],a[0],a[0],a[30],a[31],a[32],a[33],a[34],a[35],a[36],rounds,f,d);
++        a[9],a[10],a[11],a[15],a[17],a[18],a[19],mode,a[0],a[0],a[0],a[0],a[0],a[0],a[0],a[30],a[31],a[32],a[33],a[34],a[35],a[36],rounds,f,d,woa_w,woa_out,wo_mode);
+     if(n==6 && !(mode&1)) bridge147<6,false,2,0><<<20,nullptr,stream>>>(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],
+-        a[9],a[10],a[11],a[15],a[17],a[18],a[19],mode,a[0],a[0],a[0],a[0],a[0],a[0],a[0],a[30],a[31],a[32],a[33],a[34],a[35],a[36],rounds,f,d);
++        a[9],a[10],a[11],a[15],a[17],a[18],a[19],mode,a[0],a[0],a[0],a[0],a[0],a[0],a[0],a[30],a[31],a[32],a[33],a[34],a[35],a[36],rounds,f,d,woa_w,woa_out,wo_mode);
+     }
+     if(ratio==2 && sp==1) {
+     if(n==6 && (mode&1)) bridge147<6,true,2,1><<<20,nullptr,stream>>>(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],
+-        a[9],a[10],a[11],a[15],a[17],a[18],a[19],mode,a[0],a[0],a[0],a[0],a[0],a[0],a[0],a[30],a[31],a[32],a[33],a[34],a[35],a[36],rounds,f,d);
++        a[9],a[10],a[11],a[15],a[17],a[18],a[19],mode,a[0],a[0],a[0],a[0],a[0],a[0],a[0],a[30],a[31],a[32],a[33],a[34],a[35],a[36],rounds,f,d,woa_w,woa_out,wo_mode);
+     if(n==6 && !(mode&1)) bridge147<6,false,2,1><<<20,nullptr,stream>>>(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],
+-        a[9],a[10],a[11],a[15],a[17],a[18],a[19],mode,a[0],a[0],a[0],a[0],a[0],a[0],a[0],a[30],a[31],a[32],a[33],a[34],a[35],a[36],rounds,f,d);
+-    }
+-}
++        a[9],a[10],a[11],a[15],a[17],a[18],a[19],mode,a[0],a[0],a[0],a[0],a[0],a[0],a[0],a[30],a[31],a[32],a[33],a[34],a[35],a[36],rounds,f,d,woa_w,woa_out,wo_mode);
++    }
++}
+diff --git a/join/p8.cpp b/join/p8.cpp
+--- a/join/p8.cpp
++++ b/join/p8.cpp
+@@ -1,3 +1,4 @@
+-// One shifted mHC boundary plus the projection that consumes its BF16 output.
++// One shifted mHC boundary plus the projection that consumes its BF16 output,
++// extended in Round 113 with optional fused 20-Cube Wo_A (wo_order='d').
+ #include <torch/library.h>
+ #include <ATen/ATen.h>
+@@ -5,4 +6,5 @@
+ #include <torch_npu/csrc/framework/OpCommand.h>
+ #include <array>
++#include <climits>
+ #include <vector>
+ using T = at::Tensor;
+@@ -16,11 +18,13 @@
+ };
+
+-struct At147 { uint64_t arg[17];int cap,pages,ws,np,st,cs,ss; };
+-extern "C" void bridge147_launch(void*,int,int,int,U*,Qa6FinishDesc,At147,int,int);
++struct At147 { uint64_t arg[26]; int rank223,audit223;int cap,pages,ws,np,st,cs,ss; };
++extern "C" void bridge147_launch(void*,int,int,int,U*,Qa6FinishDesc,At147,int,int,U,U,int);
++
+ namespace {
+-T join147(const at::TensorList x, const T& packed, const T& ws, const T& qg, const T& qw,
+-                const T& kg, const T& c, const T& s, const T& lut, T cache, const T& xy, const T& wb,
+-                const at::TensorList outs, int64_t mode, int64_t pref,const at::TensorList a,int64_t ratio,bool sp){
+-    TORCH_CHECK(x.size()==9 && x[0].dim()==2 && outs.size()==11);
++T join147_impl(const at::TensorList x, const T& packed, const T& ws, const T& qg, const T& qw,
++               const T& kg, const T& c, const T& s, const T& lut, T cache, const T& xy, const T& wb,
++               const at::TensorList outs, int64_t mode, int64_t pref, const at::TensorList a,
++               int64_t ratio, bool sp, const T* woa_w, T* woa_out, int64_t wo_mode) {
++    TORCH_CHECK(x.size()==18 && x[0].dim()==2 && outs.size()==11);
+     const int n=x[0].size(0);
+     TORCH_CHECK(n==6);
+@@ -88,5 +92,4 @@
+     f.rs    = cache.stride(1);
+
+-
+     TORCH_CHECK(n==6 && (ratio==1 || ratio==2) && a.size()==10);
+     const T &kv=a[0], &sink=a[1], &seq=a[2], &tab=a[3], &cmp=a[4], &ct=a[5],
+@@ -100,4 +103,18 @@
+     auto y=at::empty({6,8,512},kv.options());
+     At147 d{};
++    TORCH_CHECK(wo_mode>=0 && (wo_mode >> 12)==0 && (wo_mode & 255)==73);
++    d.rank223=(wo_mode>>8)&7;
++    d.audit223=wo_mode>>11;
++    wo_mode &= 255;
++    check(20,x[9],at::kHalf,{72,5120});
++    check(21,x[10],at::kFloat,{48,5120});
++    check(22,x[11],at::kFloat,{36});
++    check(23,x[12],at::kInt,{36});
++    check(24,x[13],at::kInt,{36});
++    check(25,x[14],at::kFloat,{6,6});
++    check(26,x[15],at::kBFloat16,{6,5120});
++    check(27,x[16],at::kLong,{16});
++    check(28,x[17],at::kByte,{1048576});
++    for(int i=0;i<9;i++)d.arg[i+17]=reinterpret_cast<uint64_t>(args[20+i]);
+     auto add=[&](int i,const T& t,at::ScalarType typ,bool dense=true){
+         TORCH_CHECK(t.scalar_type()==typ && t.device()==cache.device() && (!dense || t.is_contiguous()));
+@@ -123,9 +140,31 @@
+     add(14,co,at::kFloat,false);add(15,sn,at::kFloat,false);add(16,lut2,at::kInt);
+     d.cs=co.stride(0);d.ss=sn.stride(0);
++
++    U woa_w_ptr = nullptr;
++    U woa_out_ptr = nullptr;
++    if (wo_mode != 0) {
++        TORCH_CHECK(woa_w != nullptr && woa_out != nullptr, "woa tensors required when wo_mode != 0");
++        const int64_t early = (wo_mode >> 1) & 7;
++        const int64_t late  = (wo_mode >> 4) & 7;
++        TORCH_CHECK((wo_mode & 1) == 1 && (wo_mode >> 7) == 0 && early <= 4 && late <= 4,
++                    "invalid wo_mode: ", wo_mode);
++        TORCH_CHECK(woa_w->device() == x[0].device() && woa_w->is_contiguous() &&
++                    woa_w->scalar_type() == at::kBFloat16 && woa_w->numel() == 4096 * 1024 &&
++                    reinterpret_cast<uintptr_t>(woa_w->data_ptr()) % 32 == 0,
++                    "bad woa_w tensor ", woa_w->sizes(), " ", woa_w->dtype());
++        TORCH_CHECK(woa_out->device() == x[0].device() && woa_out->is_contiguous() &&
++                    woa_out->scalar_type() == at::kBFloat16 &&
++                    woa_out->sizes() == at::IntArrayRef({6, 1024}) &&
++                    reinterpret_cast<uintptr_t>(woa_out->data_ptr()) % 32 == 0,
++                    "bad woa_out tensor ", woa_out->sizes(), " ", woa_out->dtype());
++        woa_w_ptr = static_cast<U>(woa_w->data_ptr());
++        woa_out_ptr = static_cast<U>(woa_out->data_ptr());
++    }
++
+     void* stream=c10_npu::getCurrentNPUStream().stream();
+     at_npu::native::OpCommand cmd;
+-    cmd.Name("qa_attention_147").SetCustomHandler([=](){
++    cmd.Name(wo_mode ? "qa_attention_147_woa" : "qa_attention_147").SetCustomHandler([=](){
+         auto copy=args;
+-        bridge147_launch(stream,n,pref,mode,copy.data(),f,d,int(ratio),int(sp));
++        bridge147_launch(stream,n,pref,mode,copy.data(),f,d,int(ratio),int(sp),woa_w_ptr,woa_out_ptr,int(wo_mode));
+         return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+     });
+@@ -133,7 +172,25 @@
+     return y;
+ }
++
++T join147(const at::TensorList x, const T& packed, const T& ws, const T& qg, const T& qw,
++          const T& kg, const T& c, const T& s, const T& lut, T cache, const T& xy, const T& wb,
++          const at::TensorList outs, int64_t mode, int64_t pref, const at::TensorList a,
++          int64_t ratio, bool sp) {
++    return join147_impl(x, packed, ws, qg, qw, kg, c, s, lut, std::move(cache), xy, wb,
++                        outs, mode, pref, a, ratio, sp, nullptr, nullptr, 0);
++}
++
++T join147_woa(const at::TensorList x, const T& packed, const T& ws, const T& qg, const T& qw,
++              const T& kg, const T& c, const T& s, const T& lut, T cache, const T& xy, const T& wb,
++              const at::TensorList outs, int64_t mode, int64_t pref, const at::TensorList a,
++              int64_t ratio, bool sp, const T& woa_w, T woa_out, int64_t wo_mode) {
++    return join147_impl(x, packed, ws, qg, qw, kg, c, s, lut, std::move(cache), xy, wb,
++                        outs, mode, pref, a, ratio, sp, &woa_w, &woa_out, wo_mode);
++}
+ }
+ TORCH_LIBRARY(lx147,m) {
+     m.def("run(Tensor[] x, Tensor packed, Tensor ws, Tensor qg, Tensor qw, Tensor kg, Tensor c, Tensor s, Tensor lut, Tensor(a!) cache, Tensor xy, Tensor wb, Tensor[] outs, int mode, int pref, Tensor[] a, int ratio, bool sp) -> Tensor");
+     m.impl("run",c10::DispatchKey::PrivateUse1,&join147);
++    m.def("run_woa(Tensor[] x, Tensor packed, Tensor ws, Tensor qg, Tensor qw, Tensor kg, Tensor c, Tensor s, Tensor lut, Tensor(a!) cache, Tensor xy, Tensor wb, Tensor[] outs, int mode, int pref, Tensor[] a, int ratio, bool sp, Tensor woa_w, Tensor(b!) woa_out, int wo_mode) -> Tensor");
++    m.impl("run_woa",c10::DispatchKey::PrivateUse1,&join147_woa);
+ }
+diff --git a/join/transfer.h b/join/transfer.h
+new file mode 100644
+--- /dev/null
++++ b/join/transfer.h
+@@ -0,0 +1,24 @@
++// Poll local cache-line-separated generation markers. Never log IPC handles.
++#pragma once
++namespace {
++__aicore__ inline void invalidate(GlobalTensor<int> a) {
++    __asm__ __volatile__("":::"memory");
++    DataCacheCleanAndInvalid<int,CacheLine::SINGLE_CACHE_LINE,DcciDst::CACHELINE_OUT>(a);
++    __asm__ __volatile__("":::"memory");
++}
++
++__aicore__ inline bool wait_for(GlobalTensor<int> ready, int phase) {
++    // Independent vLLM workers can enter the first graph at different
++    // times. Keep the standalone probe's shorter polling bound.
++#ifdef LX_FAST8_GRAPH
++    constexpr int limit = 1200000;
++#else
++    constexpr int limit = 60000;
++#endif
++    for(int i=0; i<limit; ++i) {
++        invalidate(ready);
++        if(ready.GetValue(0)==phase) return true;
++    }
++    return false;
++}
++}
+diff --git a/join/woa_bridge.h b/join/woa_bridge.h
+new file mode 100644
+--- /dev/null
++++ b/join/woa_bridge.h
+@@ -0,0 +1,171 @@
++// Round 113: In-kernel 20-Cube Wo_A (wo_order='d') tail for bridge147.
++// Keeps bridge147's exact <<<20>>> MIX_1_1 grid and existing packed['d'] layout (0 MiB repack).
++//   Wave 1 (all AIC 0..19): 20 stripes of W=48 (cols 0..959, 384 KiB each = 4x96 KiB).
++//     - AIC 6..19 preload `early_ahead` (0..4) chunks during att147 (idle window).
++//     - AIC 0..5 preload `late_ahead` (0..4) chunks during AIV 0..5's att147 epilogue.
++//   Wave 2 (AIC 18, 19): 2 tail stripes of W=32 (cols 960, 992, 256 KiB each, sequential K),
++//     reusing att_out[6, 4096] already resident in L1 A1[0..128 KiB].
++// Exact K-tile permutation matches public/runner/wo910.py::order_for(20) & wo8d.asc.
++#pragma once
++
++namespace woabridge {
++
++using BF = bfloat16_t;
++constexpr uint32_t K = 4096;
++constexpr uint32_t N = 1024;
++constexpr uint32_t M = 16;
++constexpr uint32_t ROWS = 6;
++constexpr uint32_t STEP = 256;
++constexpr uint32_t CHUNK = 1024;
++constexpr uint32_t BATCHES = K / CHUNK;       // 4
++constexpr uint32_t SUBSTEPS = CHUNK / STEP;   // 4
++
++// Exact 512 KiB L1 partition: A1 [0, 128 KiB), B1 [128 KiB, 512 KiB).
++constexpr uint32_t A1_OFFSET = 0;
++constexpr uint32_t B1_OFFSET = M * K * sizeof(BF);            // 131072 B (128 KiB)
++constexpr uint32_t B1_MAX_BYTES = BATCHES * CHUNK * 48 * sizeof(BF); // 393216 B (384 KiB)
++static_assert(B1_OFFSET + B1_MAX_BYTES == 512 * 1024);
++// L0A [0, 16 KiB), L0B [0, 48 KiB), L0C [0, 3 KiB).
++static_assert(2 * M * STEP * sizeof(BF) <= 64 * 1024);
++static_assert(2 * 48 * STEP * sizeof(BF) <= 64 * 1024);
++static_assert(M * 48 * sizeof(float) <= 128 * 1024);
++
++template<uint32_t W>
++__aicore__ inline GlobalTensor<BF> weight_slice(GM_ADDR woa_w, uint32_t col) {
++    GlobalTensor<BF> gw;
++    gw.SetGlobalBuffer(reinterpret_cast<__gm__ BF*>(woa_w) + uint64_t(col) * K);
++    gw.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
++    return gw;
++}
++
++__aicore__ inline void load_x(const LocalTensor<BF>& a1, GM_ADDR att_out) {
++    GlobalTensor<BF> gx;
++    gx.SetGlobalBuffer(reinterpret_cast<__gm__ BF*>(att_out));
++    Nd2NzParams copy{};
++    copy.ndNum = 1;
++    copy.nValue = ROWS;
++    copy.dValue = K;
++    copy.srcNdMatrixStride = 1;
++    copy.srcDValue = K;
++    copy.dstNzC0Stride = M;
++    copy.dstNzNStride = 1;
++    copy.dstNzMatrixStride = 1;
++    DataCopy(a1, gx, copy);
++}
++
++// Preload chunks [0, ahead) of stripe (W, col) into L1 B1[128 KiB .. 512 KiB).
++// Uses HardEvent::MTE2_MTE1 IDs 0..ahead-1 (awaited in run_stripe).
++template<uint32_t W>
++__aicore__ inline void preload_stripe(GM_ADDR woa_w, uint32_t col, int ahead) {
++    if (ahead <= 0) return;
++    const uint32_t nchunks = ahead > int(BATCHES) ? BATCHES : uint32_t(ahead);
++    auto b1 = LocalTensor<BF>(TPosition::B1, B1_OFFSET, BATCHES * CHUNK * W);
++    auto gw = weight_slice<W>(woa_w, col);
++    for (uint32_t i = 0; i < nchunks; ++i) {
++        DataCopy(b1[i * CHUNK * W], gw[i * CHUNK * W], CHUNK * W);
++        SetFlag<HardEvent::MTE2_MTE1>(i);
++    }
++}
++
++// Compute one wo_order='d' stripe of width W at column `col`.
++// If `load_att` is true, loads att_out[6, 4096] into A1[0..128 KiB] using MTE2_MTE1(4).
++// If `load_att` is false, reuses att_out already resident in A1[0..128 KiB].
++// `preloaded` (0..4) chunks are already in-flight/resident in B1 with MTE2_MTE1(0..preloaded-1) set.
++template<uint32_t W, bool LoadAtt>
++__aicore__ inline void run_stripe(GM_ADDR att_out, GM_ADDR woa_w, GM_ADDR woa_out,
++                                  uint32_t col, int preloaded) {
++    const uint32_t done = preloaded < 0 ? 0u : (preloaded > int(BATCHES) ? BATCHES : uint32_t(preloaded));
++    auto a1 = LocalTensor<BF>(TPosition::A1, A1_OFFSET, M * K);
++    auto b1 = LocalTensor<BF>(TPosition::B1, B1_OFFSET, BATCHES * CHUNK * W);
++    auto a2 = LocalTensor<BF>(TPosition::A2, 0, 2 * M * STEP);
++    auto b2 = LocalTensor<BF>(TPosition::B2, 0, 2 * W * STEP);
++    auto c  = LocalTensor<float>(TPosition::CO1, 0, M * W);
++
++    auto gw = weight_slice<W>(woa_w, col);
++    GlobalTensor<BF> gy;
++    gy.SetGlobalBuffer(reinterpret_cast<__gm__ BF*>(woa_out) + col);
++
++    if constexpr (LoadAtt) {
++        load_x(a1, att_out);
++        SetFlag<HardEvent::MTE2_MTE1>(4);
++    }
++    for (uint32_t i = done; i < BATCHES; ++i) {
++        DataCopy(b1[i * CHUNK * W], gw[i * CHUNK * W], CHUNK * W);
++        SetFlag<HardEvent::MTE2_MTE1>(i);
++    }
++    if constexpr (LoadAtt) {
++        WaitFlag<HardEvent::MTE2_MTE1>(4);
++    }
++
++    LoadData2DParams aCopy{};
++    aCopy.repeatTimes = M * STEP / 256;
++    aCopy.srcStride = 1;
++    LoadData2DParams bCopy{};
++    bCopy.repeatTimes = W * STEP / 256;
++    bCopy.srcStride = 1;
++
++    MmadParams mm{};
++    mm.m = M;
++    mm.n = W;
++    mm.k = STEP;
++    mm.cmatrixSource = false;
++
++    const int gid  = col < 960 ? int(col / 48) : 0;
++    const int base = gid / 2 - (gid & 1);
++    const int dir  = 1 - 2 * (gid & 1);
++
++    for (uint32_t i = 0; i < BATCHES; ++i) {
++        WaitFlag<HardEvent::MTE2_MTE1>(i);
++#pragma unroll
++        for (uint32_t j = 0; j < SUBSTEPS; ++j) {
++            const uint32_t k = i * CHUNK + j * STEP;
++            const uint32_t p = j & 1;
++            if (k >= 2 * STEP) {
++                WaitFlag<HardEvent::M_MTE1>(p);
++            }
++            const int tile = (base + dir * int(k / STEP)) & 15;
++            auto aa = a2[p * M * STEP];
++            auto bb = b2[p * W * STEP];
++            LoadData(aa, a1[tile * STEP * M], aCopy);
++            LoadData(bb, b1[(i * CHUNK + j * STEP) * W], bCopy);
++            SetFlag<HardEvent::MTE1_M>(p);
++            WaitFlag<HardEvent::MTE1_M>(p);
++            mm.cmatrixInitVal = (k == 0);
++            mm.unitFlag = (k + STEP == K) ? 3 : 2;
++            Mmad(c, aa, bb, mm);
++            if constexpr (W < 160) {
++                PipeBarrier<PIPE_M>();
++            }
++            if (k + 2 * STEP < K) {
++                SetFlag<HardEvent::M_MTE1>(p);
++            }
++        }
++    }
++
++    FixpipeParamsV220 fix{};
++    fix.nSize = W;
++    fix.mSize = ROWS;
++    fix.srcStride = M;
++    fix.dstStride = N;
++    fix.ndNum = 1;
++    fix.unitFlag = 3;
++    fix.quantPre = QuantMode_t::F322BF16;
++    Fixpipe<BF, float, CFG_ROW_MAJOR>(gy, c, fix);
++}
++
++// Entry point called on all 20 AICs after Flag 13 guarantees att_out[6, 4096] is visible in GM.
++__aicore__ inline void run_woa_20c(GM_ADDR att_out, GM_ADDR woa_w, GM_ADDR woa_out,
++                                   int id, int preloaded) {
++    // Wave 1: all 20 Cubes compute stripes 0..19 (W=48, cols 0..959).
++    run_stripe<48, true>(att_out, woa_w, woa_out, uint32_t(id) * 48u, preloaded);
++
++    // Wave 2: idle-preloaded high-ID Cubes 18 & 19 compute tail stripes 20 & 21 (W=32, cols 960, 992),
++    // reusing att_out already resident in L1 A1[0..128 KiB].
++    if (id == 18 || id == 19) {
++        PipeBarrier<PIPE_ALL>();
++        const uint32_t tail_col = 960u + uint32_t(id - 18) * 32u;
++        run_stripe<32, false>(att_out, woa_w, woa_out, tail_col, 0);
++    }
++}
++
++}  // namespace woabridge
