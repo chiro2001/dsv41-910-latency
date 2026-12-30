@@ -52,6 +52,9 @@ def collect(root):
                 details=sorted(r['details'],key=lambda t:t['rank'])
                 require([d['rank'] for d in details]==list(range(8)) and all(
                     d['hooks']['share8']['overlap']==43 for d in details),'Missing shared coverage')
+                if plan.get('ep_prefetch',{}).get('d84_sources'):
+                    require(all(d['hooks']['share8'].get('d84_t6')==40 for d in details),
+                            'Missing T6 shared D84 coverage')
                 steps=[len(d['rows']) for d in details]
             fingerprints.append((r.get('mode'),r['prompt'],r.get('prompt_sha256'),r['seed'],
                                  r['temperature'],r['tokens'],digest,r['counters'],steps))

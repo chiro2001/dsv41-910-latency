@@ -465,7 +465,7 @@ def run_one(a,flags,path,profile):
         pos = cmd.index(a.image_id)
         cmd[pos:pos] = ['-v', str(a.ep_library)+':/opt/dsv41/probes/w4a8/libep8.so:ro']
         if getattr(a,'ep_shared_d84',False):
-            cmd[pos:pos] = ['-e','LX_EP_SHARED_D84=1','-v',
+            cmd[pos:pos] = ['-e','DSV41_EP_SHARED_D84=1','-v',
                             str(ROOT/'runner/share8.py')+':/opt/dsv41/runner/share8.py:ro']
             for lib in SHARED_D84_LIBS:
                 cmd[pos:pos]=['-v',str(a.ep_library.parent/lib)+':/opt/dsv41/d84/'+lib+':ro']
@@ -925,6 +925,8 @@ def run_profiles(a,ids,profiles,plan,dest):
             folder=dest/profile
             folder.mkdir()
             run_one(a,flags,folder,profile)
+            if getattr(a,'ep_shared_d84',False):
+                verify_d84(json.loads((folder/'canary.json').read_text())['details'])
             if getattr(a,'prepare_t6',None):
                 saved=json.loads((folder/'prepare.json').read_text())
                 if saved['candidate']!=a.prepare_t6 or saved['profile']!=profile:
@@ -934,6 +936,12 @@ def run_profiles(a,ids,profiles,plan,dest):
                 report(dest,[profile])
                 print('FIRST_EP observation only. Native comparison pending.',flush=True)
         report(dest)
+
+
+def verify_d84(rows):
+    if (sorted(r['rank'] for r in rows)!=list(range(8)) or
+            any(r['hooks']['share8'].get('d84_t6')!=40 for r in rows)):
+        raise RuntimeError('Missing captured T6 D84 coverage on 40 layers and eight ranks')
 
 
 if __name__=='__main__':

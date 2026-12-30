@@ -18,6 +18,8 @@ def coverage():
     if _merged:stats.update(add=len(_merged))
     if _overlap is not None:
         stats['overlap']=_overlap.coverage()
+        if _overlap.ep_d84:
+            stats['d84_t6']=len(_overlap.d84_layers)
     return stats
 
 
@@ -95,8 +97,10 @@ class _SharedBranch:
         self.seen=set()
         self.hold=[]
         self.tp=os.getenv('LX_TP_OVERLAP')=='1'
-        self.ep_d84=os.getenv('LX_EP_SHARED_D84')=='1'
+        # The engine clears inherited LX_* variables before configuring its profile.
+        self.ep_d84=os.getenv('DSV41_EP_SHARED_D84')=='1'
         if self.ep_d84:
+            self.d84_layers=set()
             if (self.tp or os.getenv('LX_A3_EP_ALLGATHER')!='1' or os.getenv('LX_EP_OVERLAP')!='1'
                     or os.getenv('LX_KERNEL_CORES')!='24' or os.getenv('LX_SHARE_MODE')!='1,1'
                     or os.getenv('LX_TAIL')!='1' or os.getenv('DSV41_REAL_BENCH')!='1'):
@@ -131,6 +135,8 @@ class _SharedBranch:
         self.stream.wait_stream(parent)
         with torch.npu.stream(self.stream):
             value=_forward(shared,x,state,hold=self.hold)
+            if self.ep_d84 and x.size(0)==6:
+                self.d84_layers.add(id(shared))
         # Keep the parent input and branch result alive until the consuming
         # stream has enqueued the sum. A later launch waits on that same stream.
         self.pending=(runner.routed_experts,shared,x,value,parent)

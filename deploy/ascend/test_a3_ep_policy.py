@@ -138,9 +138,16 @@ class A3PolicyTests(unittest.TestCase):
                 cmd=proc.call_args.args[0]
                 mount=str(a.ep_library)+':/opt/dsv41/probes/w4a8/libep8.so:ro'
                 self.assertEqual(mount in cmd,profile!='check')
-                self.assertEqual('LX_EP_SHARED_D84=1' in cmd,profile!='check')
+                self.assertEqual('DSV41_EP_SHARED_D84=1' in cmd,profile!='check')
                 self.assertEqual(sum(':/opt/dsv41/d84/' in v for v in cmd),3 if profile!='check' else 0)
                 if profile!='check':
                     self.assertLess(cmd.index(mount),cmd.index(a.image_id))
                 self.assertEqual('--a3-ep-allgather' in cmd,profile!='check')
                 self.assertEqual(any(x.endswith('/runner/trace910.py:ro') for x in cmd),profile!='check')
+
+    def test_d84_coverage(self):
+        rows=[dict(rank=i,hooks=dict(share8=dict(d84_t6=40))) for i in range(8)]
+        host.verify_d84(rows)
+        rows[2]['hooks']['share8'].clear()
+        with self.assertRaises(RuntimeError):
+            host.verify_d84(rows)
