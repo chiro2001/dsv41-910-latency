@@ -1,44 +1,67 @@
-# 当前任务 · A2 八卡确定性 `off / fused / single` 精确门限对照（06M）
+# 当前任务 · A2 慢态 DMA 退化快测与软件绕行验证（06N）
 
-**06L（R67）四卡精确门限全部绿灯通过：**
-- 开启 `--hccl-mode deterministic` 后，四卡 `fused` 与 `single` 在 L128 与 L2048 全部通过 **`greedy_match=True`**（`checked=[63,63,63,63]`）、**4 种子 `same_output=[True,True,True,True]`** 与 `same_counters=True`。
-- L128：`off 19.98 ms` → **`fused 14.85 ms`（P95 `17.01`）** / **`single 14.91 ms`（P95 `15.87`，尾时延较 `fused` 低 `1.14 ms`）**，逐种子省 `4.5–4.6 ms`。
-- L2048：`off 19.66 ms` → **`fused 16.00 ms`（P95 `19.93`）** / **`single 15.98 ms`（P95 `17.62`，尾时延较 `fused` 低 `2.31 ms`）**，逐种子省 `3.6–3.9 ms`。
-- 确定性归约额外开销仅 **`+0.27–0.28 ms`**（对比 R53 `14.57 / 15.73 ms`）。
+**06M（R68）八卡确定性完整交叉对照已归档，取得决定性里程碑：**
+- **八卡精确门限首次全绿通过**：在 `HCCL_DETERMINISTIC=true` 下，八卡 `fused` 与 `single` 在 L128 / L2048 全部通过 **`greedy_match=True`**（`checked=[63×8]`）、**4 种子 `same_output` 全 `True`**、**`same_counters=True`**，退出码 0。
+- **本轮同时复现慢态会话**：`off 63.20 / 60.28 ms` → `fused 38.60 / 36.79 ms` / **`single 37.87 / 33.09 ms`**（`single` 均值与 P95 均显著优于 `fused`：`62.18 vs 70.48`、`55.88 vs 57.90`）；逐 rank `lookup` 呈现非均匀多卡慢态（`r2=7180, r0=4822, r1=3165 µs` vs 其余 `1899–2304 µs`，缺页 0、被动切换 0）。
 
-**本轮唯一任务：06M —— 在八卡上开启 `--hccl-mode deterministic --standalone` 运行一次完整 `b3_compare.py eight`（`off / fused / single` 同进程交叉对照与双长度贪心审计）。** 使用独立干净的最新 `main` 副本、原有组装镜像与复现 `501bc8b1...` 的 dummy 元数据目录，沿用原 8 路设备顺序与 `NODES`。禁止加载真实权重、清缓存、改系统设置或重建镜像。已完成项（06F–06L）不重跑。A3 八路仍暂停。
+**至此，A2 八卡唯一剩余的根障碍就是会话级 `pinned→device DMA` ~300× 持续退化（慢态）。** 本轮下发两项总计 **< 60 秒、零权重、不重建镜像** 的精准快测：
+1. **06N-1（纯 CPU 离线，5 秒，不占 NPU）**：复核已有 `runs/06i-r64` 的 `dma18k_*` 与 `local_*`，确认小包 H2D（18 KiB）是否与 `dma2m` 同卡同步退化。
+2. **06N-2（零权重 8 卡快测，约 45 秒，复用 0.35 openEuler 基础镜像）**：运行新增的 `deploy/ascend/b3_dma_bypass.py`，在复现 `HostUvaBuffer` 压力的同一 8 卡进程内，直接对比 7 条路径——`pin_before`（先于 UVA 分配）、`pin_after`（后于 UVA 分配）、`pin_18k`（18 KiB 小包）、`acl_host_dma`（`aclrtMallocHost`）、`reg_dma`（`aclrtHostRegisterV2 + aclrtMemcpyAsync`）、**`uva_kernel`（Triton 核直接读 UVA 指针，完全绕开 `aclrtMemcpyAsync` DMA 引擎）**与 `local2m`，直接找出能 **100% 免疫 30–40 ms 持续慢态** 的软件绕行方案。
 
-## A2 · 06M 八卡 `HCCL_DETERMINISTIC=true` 完整交叉对照（`off / fused / single`）
+使用独立干净的最新 `main` 副本。禁止加载权重、清缓存、改系统设置或重建镜像。已完成项（06F–06M）不重跑。A3 八路仍暂停。
 
-**P0** 在真实 8 路（`8×910B3`）上一次性完成：
-1. 验证 `HCCL_DETERMINISTIC=true` 下八卡 `fused` 与 `single` 相对 `off` 的双长度 `greedy_match` 与 4 种子 `same_output` / `same_counters` 是否同样全绿；
-2. 对比八卡 `off / fused / single` 的均值、P50、P95（重点观察 `single` 的 P95 收敛优势是否在八卡进一步放大）；
-3. 核对八卡各 rank 的设备分段事件（`before_target / target / between / draft / after_draft`）与主机 CPU `lookup` 分布，判断本轮落入健康态还是慢态。
+## A2 · 06N-1 既有 06I `dma18k` 小包与 `local` 离线复核（纯 CPU，5 秒）
+
+**P0** 直接只读检查既有 `runs/06i-r64` 目录下的原始逐 rank JSON（如 `probe-*.json` 或 `quick.json`），核对在 `dma2m` 持续 `30–41 ms` 的 r2 / r3 上，`dma18k_*`（18 KiB 锁页拷贝）和 `local_*` 的 P50 / max 是否同步退化。
+
+```bash
+python3 -B - "${OUT06I:?已完成的 06i-r64 根目录}" <<'PY'
+import json, statistics, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+for arm in ("cross-ab", "cross-ba"):
+    print(f"=== {arm} ===")
+    files = sorted((root / arm).glob("probe-*.json"))
+    if not files:
+        print("  (no probe-*.json found; check keys in quick.json)")
+        continue
+    for p in files:
+        d = json.loads(p.read_text())
+        r = d.get("rank")
+        times = d.get("times") or {}
+        row = []
+        for prefix in ("dma2m_a_a", "dma18k_a_a", "dma18k_b_a", "uva_a_a", "local_a"):
+            if prefix in times:
+                v = times[prefix]
+                row.append(f"{prefix}:p50={statistics.median(v):.1f}/max={max(v):.1f}")
+        print(f"  r{r}: " + " | ".join(row))
+PY
+```
+
+## A2 · 06N-2 8 卡 DMA 慢态软件绕行对照（零权重，~45 秒）
+
+**P0** 复用现有 0.35 openEuler 基础镜像、沿用原 8 路逻辑设备顺序，只跑一次：
 
 ```bash
 set -euo pipefail
 umask 077
-: "${IMG_H:?原组装镜像 ID}" "${MODEL_DIR:?复现 501bc8b1... 的 dummy 元数据目录}"
-: "${DEVICES:?原 8 路逻辑设备顺序}" "${NODES:?原 8 路 Engram 节点列表}"
-: "${ROUND:?新整数轮号}"
-export IMG_H MODEL_DIR DEVICES NODES
-OUT="$PWD/runs/06m-r$ROUND"
+: "${DEVICES:?原 8 路逻辑设备顺序}" "${ROUND:?新整数轮号}"
+OUT="$PWD/runs/06n-r$ROUND"
 test ! -e "$OUT"
-python3 -B deploy/ascend/b3_compare.py plan --output "$OUT" --hccl-mode deterministic
-# 核对全部 8 张设备空闲后执行：
-python3 -B deploy/ascend/b3_compare.py eight --output "$OUT" --hccl-mode deterministic --standalone
+env -u MODEL_DIR python3 -B deploy/ascend/b3_dma_bypass.py --devices "$DEVICES" --output "$OUT" --timeout 300
 ```
 
-- **汇报要点**（脱敏，不泄露本机路径与物理节点编号）：
-  - L128 与 L2048 下 `single` 与 `fused` 的 `greedy_match` 与 `checked_steps`（8 路）；
-  - L128 与 L2048 下 `off / fused / single` 的 `mean / p50 / p95 / norm / accept`，以及 `fused` 和 `single` 相对 `off` 的逐种子 `paired_ms_saved`、`same_output`、`same_counters`；
-  - 设备诊断事件汇总（`before_target / between / after_draft` 与最慢 rank 概况）及主机 CPU `lookup` 中位/最慢 rank 概况（区分健康态与慢态）；
-  - 若某一步报错或退出非零，保留完整目录、首条异常与已完成部分汇总并汇报，不重试。完成后待命。
+- **汇报要点**（脱敏，不泄露路径与物理节点编号）：
+  1. `06N-1`：r2 / r3 与其余 rank 在 `dma18k_a_a` / `dma18k_b_a` / `local_a` 上的 P50 / max（单位 µs），明确回答 18 KiB 小包是否与 2 MiB 大包同步退化。
+  2. `06N-2`：`summary.json` 中 7 项（`pin_before`、`pin_after`、`pin_18k`、`acl_host_dma`、`reg_dma`、`uva_kernel`、`local2m`）以及 `uva_pair_p50_us` 的 8 路 P50 / P95 / max 与 `spikes_ge_1ms`。
+  3. 明确回答：在触发 `>=1 ms` 持续慢态的 rank 上，**`pin_before`、`acl_host_dma`、`reg_dma`、`uva_kernel` 中哪一项完全免疫慢态（恢复亚毫秒级）**？如某项接口异常，保留完整目录与首条异常汇报，不重试。完成后待命。
 
 ---
 
 ## 历史已完成项（不重跑）
 
+### A2 · 06M 八卡 `HCCL_DETERMINISTIC=true` 完整交叉对照（已完成，R68，精度全绿，慢态复现）
 ### A2 · 06L 四卡 `HCCL_DETERMINISTIC=true` 完整交叉对照（已完成，R67，全绿通过）
 ### A2 · 06K 既有 06I `dma2m` 突发样本位次离线复核（已完成，R65）
 ### A2 · 06J 四卡 `off` 开启 `HCCL_DETERMINISTIC=true` 贪心重复性测试（已完成，R66）
