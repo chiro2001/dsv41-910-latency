@@ -1,0 +1,25 @@
+# Eight-way BF16 sum microbenchmark
+
+Use an idle, dedicated eight-device allocation and the same local image and
+device order as the reference plan. Only synthetic inputs are used. The
+launcher builds one Ascend C library for dav-2201. A local CPU process group
+exchanges device IPC descriptors. Each exported input mailbox is restricted to
+its sending process. Keep the output directory and logs local. Share only
+`direct.json` and sanitized failure summaries.
+
+Each vector block owns a contiguous stripe, pushes that stripe to the seven
+other ranks, and signals readiness after the data write. The first peer depends
+on the block index. Each receiver waits on local generation counters and
+performs a balanced reduction, rounding at each BF16 addition. Two alternating
+buffers allow a peer to start the next round. No peer can send generation n+2
+until it has received generation n+1 from every peer, including the consumer of
+its generation n data. A timeout or a mismatch on any rank invalidates the run.
+
+The probe uses 16 and 20 vector blocks for T6 and T5 separately. Each captured
+graph has 88 reductions of the same shape. Eight replays use changing inputs
+with a bitwise CPU reference, followed by eight warmups and 32 timed replays.
+The output reports the median and maximum across per-rank medians in
+microseconds per reduction. These timings exclude intervening computation.
+Check the reduction order with `../ep_scale/sum_order.py` before interpreting
+results. This experiment does not replace HCCL in vLLM or certify full-model
+equivalence.
