@@ -1,0 +1,93 @@
+--- a/attention.py
++++ b/attention.py
+@@ -35,9 +35,11 @@
+         return outs[5]
+     torch.Tensor.mean=auxiliary
++    import dynamic910
++    extra=(24,28,32,36)
+     def loaded(self,*args,**kw):
+         v=load(self,*args,**kw)
+         blocks=[l for l in self.model.modules() if isinstance(l,Layer)]
+         assert len(blocks)==40
+-        for j in sorted(set(range(2,40))-{2,8,14,20,24,28,32,36}):
++        for j in sorted(set(range(2,40))-{2,8,14,20}):
+             assert blocks[j]._lx_boundary_qa[1]==6
+             targets[id(blocks[j])]=j
+@@ -48,4 +50,6 @@
+     def boundary(layer,x,r,mixes,op):
+         if op!='qa' or id(layer) not in targets or x.shape!=(6,5120) or not torch.npu.is_current_stream_capturing():
++            return bound(layer,x,r,mixes,op)
++        if targets[id(layer)] in extra and dynamic910._record_limit!=512:
+             return bound(layer,x,r,mixes,op)
+         assert not state and not pending
+@@ -69,5 +73,9 @@
+         if not state:return project(self,attn,hidden_states,cos,sin,swa_metadata,start_swa_cache_write=start_swa_cache_write)
+         obj,j,ins,packed,ws,outs,z,ref,stream=state.pop()
+-        assert obj is attn and j==self.role.layer_idx and not self.role.is_index_source and not self.role.is_kv_source
++        assert obj is attn and j==self.role.layer_idx and not self.role.is_kv_source
++        if j in extra:
++            assert self.role.is_index_source and self._lx_visible_prefix() and self.role.compress_ratio==1
++        else:
++            assert not self.role.is_index_source
+         assert hidden_states.data_ptr()==(ref if audit else z)[1].data_ptr()
+         assert start_swa_cache_write is None and swa_metadata.global_metadata is None
+@@ -128,10 +136,11 @@
+     def collect(*a,**kw):
+         out=fetch(*a,**kw)
+-        assert not pending and not state and len(stats)==30 and set(stats.values())=={3},stats
++        assert not pending and not state and len(stats)==34 and all(n==(1 if j in extra else 3) for j,n in stats.items()),stats
++        out['hooks']['prefix_join']=dict(short_only=sum(stats[j] for j in extra),always=len(stats)-len(extra))
+         vals={k:int(v.item()) for k,v in diffs.items()}
+         print('JOIN_TRACE',len(stats),vals,'AUX',aux,flush=True)
+         assert aux and set(aux.values())=={3} and vals.get('auxiliary',0)==0
+         assert not audit or vals['calls']>0 and all(vals[k]==0 for k in names),vals
+-        out['hooks']['join8']=dict(layers=len(stats),auxiliary=len(aux),audit=vals)
++        out['hooks']['join8']=dict(layers=len(stats)-len(extra),auxiliary=len(aux),audit=vals)
+         return out
+     Runner.load_model=loaded
+--- a/pipeline.py
++++ b/pipeline.py
+@@ -21,4 +21,8 @@
+     ixcache6.install(Impl,project)
+     orig=Impl._prepare_inputs_and_caches
++    import os
++    split=os.getenv("EP_IX_LANE","dedicated")
++    assert split in ("dedicated","shared")
++    extra_stream=torch.npu.Stream() if split=="dedicated" else None
+     caps=Counter()
+     def inputs(self,attn,x,meta,by_prefix):
+@@ -41,5 +45,7 @@
+         # the same stream can take the quantized Q as soon as it is available.
+         late=have_kv and rank
+-        eager=not have_kv and rank
++        eager=rank
++        ix_stream=extra_stream if late and extra_stream is not None else aux
++        assert main!=ix_stream and (extra_stream is None or extra_stream!=aux)
+         if rank:
+             mod=attn.indexer
+@@ -52,5 +58,5 @@
+         if eager:
+             assert project.early is None
+-            project.early=(attn,aux,main,(x,w))
++            project.early=(attn,ix_stream,main,(x,w))
+         try:
+             q,qr,done=self._multistream_qkv(attn,x,cos,sin,meta.swa)
+@@ -63,10 +69,6 @@
+         if rank:
+             assert not self.use_deepselect_indexer
+-            if eager:
+-                query,qi,qs=qr._ix6_ready
+-            elif late:
+-                query,qi,qs=project(mod,qr,cos,sin,joint=(x,w))
+-            else:
+-                raise AssertionError('unexpected routing')
++            query,qi,qs=qr._ix6_ready
++            if ix_stream!=aux:main.wait_stream(ix_stream)
+             raw,weights=qi._ix_head_pair
+             p=DeepseekV41PreparedIndexer(query,weights,qi,qs)
+@@ -84,4 +86,5 @@
+     def fetch(*a,**kw):
+         out=orig_fetch(*a,**kw)
++        out['hooks']['ix_lane']=dict(placement=split,extra=sum(v for k,v in caps.items() if k[2] and k[3]))
+         totals=Counter(k[1] for k in caps for _ in range(caps[k]))
+         assert set(totals)=={2,8,14,20,24,28,32,36} and all(totals[k]==(3 if k<24 else 2) for k in totals),dict(totals)
