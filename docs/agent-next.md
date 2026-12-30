@@ -1,4 +1,26 @@
-# 当前状态 · A2 暂停，内网 A3 暂停
+# 当前任务 · A2 06ZI 八路确定性 BF16 规约顺序，内网 A3 继续暂停
+
+A2 主代理恢复一次短测。只做 06ZI，完成后待命。复用 06Z 的镜像与八路顺序，零权重、无编译。仅在原八路仍获授权且全部空闲时执行，缺资源或失败就回报当前阶段，不重试旧任务。不要修改系统、镜像、宿主环境或切换到 AIV。
+
+拉取干净的最新 main，在项目根目录执行。REF 为 06Z 含 plan.json 的结果根目录。工作进程在确定性原生 HCCL 下分别捕获 T6 和 T5。每种形状验证两种尺度的消去法输入和三组随机输入，各回放两次。
+
+```bash
+set -euo pipefail
+umask 077
+: "${REF:?06Z result root}" "${DEVICES:?06Z order}" "${ROUND:?new round}"
+git rev-parse --short HEAD
+OUT="$PWD/runs/06zi-r$ROUND"
+test ! -e "$OUT"
+python3 -B probes/engine8/ep_scale/sum_order.py --reference "$REF" \
+    --output "$OUT" --devices "$DEVICES" \
+    --runtime "${RUNTIME:-auto}" --docker "${DOCKER_BIN:-docker}"
+```
+
+回传 `dsv41-910-a2-R<新轮号>-06zi.txt`，包括版本、退出状态及 order.json 全文。逐形状检查 equal、replay_max 以及五组 adjacent 差异数。差异非零也按原数回报，不跳过、不重测。零差异仅表明本批输入与相邻 rank 两两求和且每级舍入 BF16 相符，不代表任意输入或完整引擎等价。若失败仅回传首错和阶段。不要附主机、设备号、路径、单路文件和原始日志。
+
+---
+
+## 已结束 · A2 06ZH 暂停回执已收
 
 06ZH 已收到。06ZF 两组贪心 canary 在第 14 个 token 首次分歧，两个温度 1 请求和五条 prepare 记录跨组均未匹配。AIV 暂不推广，保留确定性原生规约。两组主机状态不同，不能据此给出 AIV 的整模加速比。以下为历史记录，无需重跑。
 
