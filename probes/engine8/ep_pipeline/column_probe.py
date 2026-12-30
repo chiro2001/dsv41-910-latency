@@ -105,7 +105,13 @@ def main(a):
     rng=random.Random(7205)
     def rand(*shape):
         return torch.randint(-127,128,shape,dtype=torch.int8,device='npu')
-    fn, trace = [library(a.lib/f'{name}{size}.so') for name in ('col','trace')]
+    if a.split:
+        from column_split import CONFIGS
+        if size!=8:
+            raise ValueError('Split publication sweep requires eight peers')
+        fn=library(a.lib/'split8.so')
+    else:
+        fn, trace = [library(a.lib/f'{name}{size}.so') for name in ('col','trace')]
     # Deliberately exercise the same three protocols on both extremes.
     stress=np.broadcast_to(np.arange(36).reshape(1,6,6),(40,6,6)).copy()
     empty,full=schedule(stress,1,2),schedule(stress,0,2)
@@ -132,10 +138,10 @@ def main(a):
     def check():
         state=states[:,266240:266240+96*128].cpu().numpy().view(np.int32).reshape(7,96,32)
         producers=states[5:7,300032:300032+20*128].cpu().numpy().view(np.int32).reshape(2,20,32)
-        if np.any(producers[:,:,0]!=calls[5:7,None]*40) or producers[:,:,1:].any():
+        if not a.split and (np.any(producers[:,:,0]!=calls[5:7,None]*40) or producers[:,:,1:].any()):
             raise ValueError('Inconsistent Cube release generation')
         for m,count in enumerate(calls):
-            used=40 if m>=2 and m!=6 else 24
+            used=CONFIGS[m][0] if a.split else (40 if m>=2 and m!=6 else 24)
             if (not np.all(state[m,:used,0]==count*40) or state[m,used:].any() or state[m,:used,1:].any()):
                 raise ValueError(('Generation or peer error',m,int(count),state[m,:,0].tolist()))
     barrier()
@@ -174,13 +180,14 @@ def main(a):
                     raise RuntimeError((name,step,m,diff))
         checked+=ref.numel()
         if step<3: continue
-        for m in range(1,7):
-            launch(m,trace); calls[m]+=1
-        barrier()
-        check()
-        for m in range(1,7):
-            assert torch.equal(out[m].view(torch.int16).cpu(),ref.cpu())
-        samples.append(logs.cpu().numpy())
+        if not a.split:
+            for m in range(1,7):
+                launch(m,trace); calls[m]+=1
+            barrier()
+            check()
+            for m in range(1,7):
+                assert torch.equal(out[m].view(torch.int16).cpu(),ref.cpu())
+            samples.append(logs.cpu().numpy())
         times=[[] for _ in range(7)]
         for rep in range(a.pairs+1):
             order=list(range(7))
@@ -202,14 +209,16 @@ def main(a):
     if size>1:
         release()
         dist.destroy_process_group()
-    with (a.out/f'log{r}.npy').open('xb') as f:
-        np.save(f,np.stack(samples),allow_pickle=False)
+    if not a.split:
+        with (a.out/f'log{r}.npy').open('xb') as f:
+            np.save(f,np.stack(samples),allow_pickle=False)
     with (a.out/f'rank{r}.json').open('x') as f:
         json.dump(dict(group=size,pairs=a.pairs,checked=checked,times=timings,calls=calls.tolist()),f,allow_nan=False)
 
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()
+    p.add_argument('--split',action='store_true')
     p.add_argument('--world',type=int,choices=(1,2,8),required=True)
     p.add_argument('--lib',type=Path,required=True)
     p.add_argument('--routes',type=Path,required=True)

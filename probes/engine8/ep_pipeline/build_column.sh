@@ -12,6 +12,11 @@ compile() {
         -I"$ASCEND_HOME_PATH/include" "$out/column$peers.asc" "$@" -o "$out/$name.so" \
         -L"$ASCEND_HOME_PATH/lib64" -lascendcl -lruntime
 }
+if [[ ${2:-} == split ]]; then
+    python3 -B -c 'import sys;sys.path.insert(0,sys.argv[1]);import column_split;print(column_split.source(),end="")' "$here" >"$out/column8.asc"
+    compile 8 split8
+    exit
+fi
 pids=()
 for i in 1 2 8;do
     compile "$i" "col$i" &
