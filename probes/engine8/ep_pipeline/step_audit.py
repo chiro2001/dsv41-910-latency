@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from pair_audit import audit, read_rows, require
+from prefix_lane import expected_joins
 
 
 def check_draft(detail, mode, canary, logits6=False):
@@ -69,10 +70,11 @@ def path_config(variant):
     flags = set(extra)
     require(base in ("w2", "draft", "hc", "twin12", "logits6"), "未知路径")
     require(not extra or base == "hc", "新增算子只在三层入口融合对照上验证")
-    require(len(flags) == len(extra) and flags <= {"reduce", "out", "down", "wkv1", "wkv2"},
+    require(len(flags) == len(extra) and flags <= {"reduce", "out", "down", "wkv1", "wkv2", "next"},
             "未知或重复的附加算子")
     require("out" not in flags or "reduce" in flags, "直接写回需要融合规约")
     require(not {"wkv1", "wkv2"} <= flags, "不能同时使用两种列恢复路径")
+    require("next" not in flags or "out" in flags, "跨层规约在直写路径上验证")
     return base, flags
 
 
@@ -90,7 +92,13 @@ def check_extra(hooks, mode, flags, steps):
     for k in (1, 2):
         if f"wkv{k}" in flags:
             expected["wkv216"] = dict(captured=6, mode=k, calls=calls*2, diff=0)
-    keys = ("pub175", "out214", "down194", "wkv216")
+    if "next" in flags:
+        require(hooks.get("prefix_join") == dict(always=30, short_only=4), "跨层入口配置不符")
+        count = expected_joins(hooks, steps)
+        expected["next223"] = dict(captured=94, count=count, diff=0,
+                                   calls=count if mode == "check" else 0)
+    keys = ("pub175", "out214", "down194", "wkv216", "next223")
+    require("q225" not in hooks, "不能将核内时标作为正式成绩")
     actual = {k: hooks[k] for k in keys if k in hooks}
     require(actual == expected, "附加算子配置、检查次数或数值不符")
 
@@ -132,6 +140,6 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("reference", type=Path)
     parser.add_argument("mode", choices=("on", "check"))
-    parser.add_argument("variant", help="基础路径 w2、draft、hc、twin12 或 logits6。hc 可追加 +reduce、+out、+down、+wkv1 或 +wkv2")
+    parser.add_argument("variant", help="基础路径 w2、draft、hc、twin12 或 logits6。hc 可追加 +reduce、+out、+down、+wkv1、+wkv2 或 +next")
     args = parser.parse_args()
     print(json.dumps(verify(**vars(args))))

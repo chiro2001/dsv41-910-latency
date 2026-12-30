@@ -41,6 +41,24 @@ class TestStepAudit(unittest.TestCase):
         h["down194"]["calls"] = 0
         self.assertRaises(ValueError, check_extra, h, "check", opts, 2)
 
+    def test_next_layer(self):
+        opts = {"out", "reduce", "next"}
+        self.assertEqual(path_config("hc+out+reduce+next"), ("hc", opts))
+        self.assertRaises(ValueError, path_config, "hc+reduce+next")
+        h = dict(prefix_join=dict(always=30, short_only=4), ix95=dict(pages=10),
+                 out214=120, pub175=dict(captured=120, count=200, variant=2),
+                 next223=dict(captured=94, count=162, calls=162, diff=0))
+        check_extra(h, "check", opts, 5)
+        self.assertRaises(ValueError, check_extra, h, "on", opts, 5)
+        h["next223"]["calls"] = 0
+        check_extra(h, "on", opts, 5)
+        for key in ("captured", "count", "diff"):
+            h["next223"][key] += 1
+            self.assertRaises(ValueError, check_extra, h, "on", opts, 5)
+            h["next223"][key] -= 1
+        h["q225"] = [1]
+        self.assertRaises(ValueError, check_extra, h, "on", opts, 5)
+
     def test_reference_only_in_canary(self):
         d = detail()
         self.assertEqual(check_draft(d, "on", False), 1)

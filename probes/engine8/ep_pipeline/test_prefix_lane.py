@@ -14,6 +14,15 @@ class PrefixTest(unittest.TestCase):
             with self.subTest(n=n), self.assertRaises(ValueError):
                 prefix_lane.expected_joins({"ix95": {"pages": n}}, 3)
 
+    def test_moved(self):
+        self.assertEqual(prefix_lane.moved_sums({}, 3), 0)
+        h = dict(ix95=dict(pages=5), next223=dict(captured=94, count=98, diff=0, calls=98))
+        self.assertEqual(prefix_lane.moved_sums(h, 3), 98)
+        for key in h["next223"]:
+            h["next223"][key] += 7
+            self.assertRaises(ValueError, prefix_lane.moved_sums, h, 3)
+            h["next223"][key] -= 7
+
     def test_stage_once(self):
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp) / "out"

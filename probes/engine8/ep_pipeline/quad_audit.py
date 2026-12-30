@@ -1,4 +1,4 @@
-"""核对四路局部图。每次回放先取四路设备耗时最大值，再按帧取六次中位数。"""
+"""核对四路或八路局部图。每次回放先取各路设备耗时最大值，再按帧取六次中位数。"""
 from collections import defaultdict
 import json
 from math import ceil, isfinite
@@ -11,9 +11,10 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def load(path):
+def load(path, world=4):
+    require(world in (4, 8), '仅支持四路或八路')
     lanes = []
-    for rank in range(4):
+    for rank in range(world):
         data = {}
         counts = defaultdict(int)
         with (Path(path)/f"times-{rank}.jsonl").open() as f:
@@ -31,7 +32,7 @@ def load(path):
         require(set(counts) == {128, 2048} and all(16 <= n <= 19 for n in counts.values()),
                 "请求长度或帧数缺失")
         lanes.append(data)
-    require(all(x.keys() == lanes[0].keys() for x in lanes), "四路帧集合不同")
+    require(all(x.keys() == lanes[0].keys() for x in lanes), "各路帧集合不同")
     layout = {}
     values = defaultdict(list)
     width = len(lanes[0][128, 0][1])
@@ -39,18 +40,19 @@ def load(path):
         length, step = key
         arms = lanes[0][key][1]
         require(len(arms) == width and all(x[key][1] == arms for x in lanes),
-                "四路最大值或方案数不同")
+                "各路最大值或方案数不同")
         hits = tuple(x[key][0] - (x[length, step-1][0] if step else 0) for x in lanes)
-        require(min(hits) >= 0 and 40 <= sum(hits) <= 40*36, "四路命中增量异常")
+        require(min(hits) >= 0 and (40 <= sum(hits) <= 40*36 if world == 4 else sum(hits) == 40*36), "各路命中增量异常")
         layout[key] = hits
         values[length].append([median(a) for a in arms])
     return layout, values
 
 
-def expected_hits(routes):
-    """逐层按不同专家数最多的分片选择四路组，并保留重复命中。"""
+def expected_hits(routes, world=4):
+    """四路选择包含不同专家最多的分片的一组，八路涵盖两组。均保留重复命中。"""
     import numpy as np
 
+    require(world in (4, 8), '仅支持四路或八路')
     expected = {}
     for length in (128, 2048):
         array = np.load(routes[length], allow_pickle=False)
@@ -60,6 +62,10 @@ def expected_hits(routes):
         require((np.diff(np.sort(array.astype(np.int32), axis=-1), axis=-1) > 0).all(),
                 "同一行出现重复专家")
         for step, frame in enumerate(array):
+            if world == 8:
+                hits = np.bincount(frame.astype(np.int32).ravel()//48, minlength=8)
+                expected[length, step] = tuple(map(int, hits))
+                continue
             counts = [0]*4
             for layer in frame:
                 ids = layer.astype(np.int32).ravel()
@@ -71,12 +77,12 @@ def expected_hits(routes):
     return expected
 
 
-def compare(paths, routes):
+def compare(paths, routes, world=4):
     """每个路径为同种子的一个输出目录，先检查每帧各路的有效行数。"""
-    cases = [load(p) for p in paths]
+    cases = [load(p, world) for p in paths]
     require(len(cases) > 0, "需要回放结果")
     layout, data = cases[0]
-    require(layout == expected_hits(routes), "帧命中与输入路由不一致")
+    require(layout == expected_hits(routes, world), "帧命中与输入路由不一致")
     result = []
     for other, values in cases:
         require(other == layout and len(values[128][0]) == len(data[128][0]), "负载或方案数不配对")
@@ -99,6 +105,7 @@ if __name__ == "__main__":
     parser.add_argument("short", help="短输入路由数组")
     parser.add_argument("long", help="长输入路由数组")
     parser.add_argument("cases", nargs="+", help="同种子的回放目录，按传入顺序汇总")
+    parser.add_argument("--world", type=int, choices=(4, 8), default=4)
     args = parser.parse_args()
-    print(json.dumps(compare(args.cases, {128: args.short, 2048: args.long}),
+    print(json.dumps(compare(args.cases, {128: args.short, 2048: args.long}, args.world),
                      allow_nan=False, indent=2))

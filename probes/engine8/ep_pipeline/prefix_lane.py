@@ -31,7 +31,7 @@ def stage(dest):
 
 
 def checker():
-    # 保留部署审计中的字段及数值约束。仅适配本实验两项不同的计数。
+    # 保留部署审计中的字段及数值约束。适配分组、短图与移入下一层的规约计数。
     import sys
     import inspect
     sys.path.insert(0, str(ROOT / "deploy" / "ascend"))
@@ -42,7 +42,9 @@ def checker():
     src = inspect.getsource(report.check_fast8)
     src = once(src, "[7,4]", "[7,7]")
     src = once(src, "== 30 * steps", "== expected_joins(hooks, steps)")
-    scope = dict(vars(report), expected_joins=expected_joins)
+    src = once(src, "peer['calls'] - 81 * steps",
+               "peer['calls'] + moved_sums(hooks, steps) - 81 * steps")
+    scope = dict(vars(report), expected_joins=expected_joins, moved_sums=moved_sums)
     exec(src, scope)
     return scope["check_fast8"]
 
@@ -53,6 +55,16 @@ def expected_joins(hooks, steps):
     if type(pages) is not int or rem or not 0 <= indexed <= steps:
         raise ValueError("索引页数与步数不符")
     return 30 * steps + 4 * (steps - indexed)
+
+
+def moved_sums(hooks, steps):
+    """仅在检查模式下调用。单独核对合并到下一层入口的逐位比较次数。"""
+    if "next223" not in hooks:
+        return 0
+    n = expected_joins(hooks, steps)
+    if hooks["next223"] != dict(captured=94, count=n, diff=0, calls=n):
+        raise ValueError("跨层规约的参考计数或结果错误")
+    return n
 
 
 def audit(root, mode, lane):

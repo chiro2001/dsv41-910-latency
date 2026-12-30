@@ -37,6 +37,20 @@ class QuadAudit(unittest.TestCase):
         for n in (128, 2048):
             self.assertEqual(result[n][1], dict(n=16, mean_ms=1., p95_ms=1., delta_us=-1000., wins=16))
 
+    def test_all_shards(self):
+        rows = list(map(json.loads, (self.root / "times-0.jsonl").read_text().splitlines()))
+        for rank, count in enumerate([1200, 0, 0, 0, 0, 0, 240, 0]):
+            self.write(rank, [[n, i, (i+1)*count, arms] for n, i, _, arms in rows])
+        result, = compare([self.root], self.routes, 8)
+        self.assertEqual(result[2048][1]["wins"], 16)
+        self.assertRaises(ValueError, compare, [self.root], self.routes, 6)
+        self.write(6, rows)
+        with self.assertRaisesRegex(ValueError, "命中增量"):
+            compare([self.root], self.routes, 8)
+        self.write(7, [[n, i, (i+1)*240, arms] for n, i, _, arms in rows])
+        with self.assertRaisesRegex(ValueError, "输入路由"):
+            compare([self.root], self.routes, 8)
+
     def test_bad_sample(self):
         path = self.root / "times-2.jsonl"
         original = path.read_text()
