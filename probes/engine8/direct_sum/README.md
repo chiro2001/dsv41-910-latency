@@ -42,7 +42,7 @@ payloads in each group before any of its generation markers is sent. The
 24-block case tests only the stripe size of the fused W2 path. Its inputs are
 already combined. Use the engine for the cost of W2 combination, expert
 imbalance, and the effects of overlapping streams. For the 910B3 use the
-deterministic native engine path pending resolution of the peer timeout.
+deterministic native engine path pending a full-engine peer validation.
 
 ## First launch diagnostic
 
@@ -61,3 +61,24 @@ across ranks. Each lane retains only the latest fault generation. The extrema
 of these values do not give the first fault or the number of polling failures.
 The final timing check covers all timed replays for sticky faults and the last
 replay for output values. All checks must pass to emit timings.
+
+## A2 isolated replay timings
+
+Use `--prime-entry --graph-poll --isolate 5` and then `--prime-entry
+--graph-poll --isolate 6` in two fresh output directories. Each process group
+gets its own 220-second budget including startup, CPU reference generation and
+verification. The elapsed seconds in `SUM_STAGE` include torchrun startup.
+They are separate from device event timings.
+
+On eight 910B3 devices, the isolated 16-block runs at revisions `a914d57`
+and `b37c1cf` both passed all eight changing-input replays. Times are μs per
+reduction over 32 timed graphs, with 88 sums per graph.
+
+| Tokens | Median of rank medians | Slowest rank median |
+|---:|---:|---:|
+| 5 | 9.1572 | 9.1586 |
+| 6 | 9.3197 | 9.3214 |
+
+The earlier combined probe exceeded the process timeout after T6 completed
+and T5 primed. Its partial timings are excluded. These isolated results leave
+mixed-shape replay, rank arrival skew and full-model accuracy untested.
