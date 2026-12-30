@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>910C · 1 到 8 DIE 的解码时延</title>
+<style>
+*{box-sizing:border-box}body{max-width:1080px;margin:auto;padding:28px 3%;background:#f3f6f6;color:#153542;font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}h1,h2,p{margin:0 0 9px}h1{font-size:clamp(22px,3vw,34px)}h2{font-size:18px}p,small{color:#476374}header,section,nav,.key,.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}section{background:white;padding:18px;border:1px solid #d9e3e4;border-radius:14px;display:block;margin:16px auto}button{font:inherit;border:1px solid #b9cacc;border-radius:16px;background:white;color:inherit;cursor:pointer;padding:3px 13px}button[aria-pressed=true]{background:#153542;color:white;border-color:#153542}.row{margin:16px 0;display:grid;grid-template-columns:50px 1fr 88px}.row b:last-child{text-align:right}.track{position:relative;display:flex;border-radius:3px;height:23px;background:#eef3f3}.piece{height:100%;position:relative;cursor:help}.goal,.tick{position:absolute;top:-5px;bottom:-5px;border-left:2px dashed #ce513e}.tick{border-left:3px solid #153542}.key{font-size:13px}.key span:before{content:'';display:inline-block;width:11px;height:11px;margin-right:5px;background:var(--color)}.box{overflow:auto}table{border-collapse:collapse;width:100%;font-size:14px;white-space:nowrap}th,td{text-align:right;padding:6px 10px;border-bottom:1px solid #e3ebeb}th:first-child,td:first-child{text-align:left}strong{color:#00766e}.muted{color:#587283;font-size:13px}#note{margin:10px 0 0}#guide{min-height:1.8em;margin-top:8px}
+</style>
+<header><h1>从单路到八路，时间多花在哪？</h1><nav id="length"></nav></header>
+<p>910C · 逻辑 TP8 + EP8 · 1214 W4A8 dummy · BS=1 · DSpark K=5 · vLLM 0.35</p>
+<nav id="mode"></nav>
+<p id="note"></p>
+<section>
+<h2>整步测量 <small>／ ms</small></h2>
+<div class="key"><span style="--color:#06847b">均值</span><span style="--color:#153542">P95</span><span style="--color:#ce513e">8 ms 目标</span></div>
+<div id="timed"></div><p id="diff"></p>
+<div id="balance"></div><div class="box"><table id="rate"></table></div>
+</section>
+<section>
+<h2>独立设备事件重放 <small>／ ms</small></h2>
+<div id="legend" class="key"></div><div id="parts"></div>
+<div id="guide" aria-live="polite"></div><div class="box"><table id="numbers"></table></div>
+<p class="muted">采集设备主流事件后，先计算各路局部时长，再跨路求均值。图内包含本地计算、通信和同步。相邻长度与规模的差值包含路由与运行时变化。图外间隙不等于 CPU 总开销。</p>
+</section>
+<p>整步计时取四个配对种子的相邻 T6K5 入口间隔，去掉每次请求首尾各三步。事件来自额外的诊断请求，不能与上方均值相加。归一速度按 4.661 个输出 token/步计算。少卡使用 1 GiB KV 配额并复制收集结果，八路采用完整引擎的自动分配。</p>
+<script>
+const data={"natural":[{"world":1,"coverage":363,"hooks":13,"results":{"128":{"mean":8.006397125,"p95":8.83479,"accept":5.586956521739131,"n":160,"decode_tps":699.4926138167633,"before_target":0.016005082563920456,"target_graph":6.663944591175426,"between":0.37030168013139203,"draft_graph":1.2239934747869319,"after_draft":0.017292369495738636,"samples":11},"2048":{"mean":8.410223806451613,"p95":9.29808,"accept":5.720670391061453,"n":155,"decode_tps":674.3567687541291,"before_target":0.016079989346590908,"target_graph":7.072637384588068,"between":0.37678943980823865,"draft_graph":1.178770585493608,"after_draft":0.017942948774857956,"samples":11}}},{"world":2,"coverage":722,"hooks":26,"results":{"128":{"mean":8.725087032258065,"p95":9.79379,"accept":5.722222222222222,"n":155,"decode_tps":651.7702459699087,"before_target":0.0136260986328125,"target_graph":7.155418395996094,"between":0.4215628884055398,"draft_graph":1.2295761108398438,"after_draft":0.017330516468394886,"samples":11},"2048":{"mean":9.050258734177214,"p95":9.90849,"accept":5.626373626373627,"n":158,"decode_tps":619.1137955262113,"before_target":0.013514432040127842,"target_graph":7.282027504660866,"between":0.42329684170809656,"draft_graph":1.2279205322265625,"after_draft":0.01773348721590909,"samples":11}}},{"world":4,"coverage":1460,"hooks":52,"results":{"128":{"mean":9.50761503144654,"p95":10.35548,"accept":5.625,"n":159,"decode_tps":580.6317366853032,"before_target":0.013518015543619793,"target_graph":7.546979586283366,"between":0.4254852930704752,"draft_graph":1.2400312423706055,"after_draft":0.01742108662923177,"samples":12},"2048":{"mean":9.860545,"p95":10.88112,"accept":5.631868131868132,"n":158,"decode_tps":567.1426613124484,"before_target":0.013583790172230114,"target_graph":8.198570251464844,"between":0.4278938987038352,"draft_graph":1.2600132335316052,"after_draft":0.018049760298295456,"samples":11}}},{"world":8,"coverage":2944,"hooks":104,"results":{"128":{"mean":10.51886465408805,"p95":11.04028,"accept":5.584699453551913,"n":159,"decode_tps":529.206444321934,"before_target":0.014330950650301847,"target_graph":8.751669450239701,"between":0.403519023548473,"draft_graph":1.3157404119318181,"after_draft":0.017949017611416904,"samples":11},"2048":{"mean":10.987447267080745,"p95":11.48454,"accept":5.532258064516129,"n":161,"decode_tps":498.1752050293943,"before_target":0.01432037353515625,"target_graph":9.29542402787642,"between":0.40414948896928266,"draft_graph":1.3061159307306462,"after_draft":0.018209630792791195,"samples":11}}}],"folded":[{"world":1,"coverage":369,"hooks":13,"results":{"128":{"mean":9.769703580246913,"p95":9.87098,"accept":5.518716577540107,"n":162,"decode_tps":564.7885873285513,"before_target":0.013667713512073864,"target_graph":8.169390591708096,"between":0.3716097745028409,"draft_graph":1.2258703058416194,"after_draft":0.018328579989346592,"samples":11},"2048":{"mean":10.133696226415095,"p95":10.23271,"accept":5.639344262295082,"n":159,"decode_tps":548.9238129459766,"before_target":0.013728748668323864,"target_graph":8.56623701615767,"between":0.3733007257634943,"draft_graph":1.1827670010653408,"after_draft":0.017693259499289772,"samples":11}}},{"world":2,"coverage":736,"hooks":26,"results":{"128":{"mean":9.969354625,"p95":10.08137,"accept":5.562162162162162,"n":160,"decode_tps":551.6811012501463,"before_target":0.013623324307528408,"target_graph":8.318435668945312,"between":0.4216121326793324,"draft_graph":1.2013265436345881,"after_draft":0.017107183283025566,"samples":11},"2048":{"mean":10.3598149375,"p95":10.44743,"accept":5.603260869565218,"n":160,"decode_tps":533.8411708499625,"before_target":0.013874400745738636,"target_graph":8.727379538796164,"between":0.4255773370916193,"draft_graph":1.1922274502840908,"after_draft":0.01744357022372159,"samples":11}}},{"world":4,"coverage":1456,"hooks":52,"results":{"128":{"mean":10.255847088607595,"p95":10.37277,"accept":5.614130434782608,"n":158,"decode_tps":537.6369287890088,"before_target":0.013479752974076704,"target_graph":8.536991466175426,"between":0.43460499156605115,"draft_graph":1.25617807561701,"after_draft":0.017589915882457386,"samples":11},"2048":{"mean":10.651235696202532,"p95":10.76161,"accept":5.608695652173913,"n":158,"decode_tps":519.8629917767055,"before_target":0.013797760009765625,"target_graph":8.954417419433593,"between":0.42852935791015623,"draft_graph":1.2459426879882813,"after_draft":0.017779541015625,"samples":10}}},{"world":8,"coverage":2968,"hooks":104,"results":{"128":{"mean":10.5684012345679,"p95":10.74164,"accept":5.510752688172043,"n":162,"decode_tps":514.9725376214265,"before_target":0.015062852339311079,"target_graph":8.81180087002841,"between":0.4018436778675426,"draft_graph":1.3071285594593394,"after_draft":0.018143740567294033,"samples":11},"2048":{"mean":10.925993229813665,"p95":11.0485,"accept":5.556756756756757,"n":161,"decode_tps":503.06013504177594,"before_target":0.014892959594726562,"target_graph":9.190716552734376,"between":0.4061000823974609,"draft_graph":1.29893798828125,"after_draft":0.018125534057617188,"samples":10}}}]}, $=id=>document.getElementById(id), names=['主干图前','T6 主干图','图间','T5 草稿图','草稿图后'], keys=['before_target','target_graph','between','draft_graph','after_draft'], colors=['#ae789b','#216684','#d58437','#089c89','#795897'];
+let mode='natural',len=128;
+const fmt=x=>x.toFixed(3);
+const canvas=Math.max(12,...Object.values(data).flatMap(xs=>xs.flatMap(x=>Object.values(x.results).map(y=>Math.ceil(y.p95)))));
+const pct=x=>100*x/canvas+'%';
+function controls(id,choices,active,change){
+ $(id).replaceChildren();
+ for(const [val,label] of choices){let b=document.createElement('button');b.textContent=label;b.setAttribute('aria-pressed',active===val);b.onclick=()=>{change(val);draw()};$(id).append(b)}
+}
+function table(id,cols,rows){
+ $(id).innerHTML='<thead><tr>'+cols.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')+'</tbody>';
+}
+function draw(){
+ controls('length',[[128,'L128'],[2048,'L2048']],len,x=>len=x);
+ controls('mode',Object.keys(data).filter(x=>x!=='balance').map(x=>[x,x==='natural'?'自然路由':'固定峰值路由']),mode,x=>mode=x);
+ const normal=mode==='natural';
+ $('note').textContent=normal?'仅八路自然路由用于验收。少卡保留逻辑分片尺寸，未参与的专家不计算，各组输出可以不同。':'负载实验。重放同一帧的 40 层专家 ID，每层保留桶内最忙分片，分数仍来自在线路由。该干预会改变模型输出，所有规模均不用于验收。';
+ const rows=data[mode].map(x=>({...x,...x.results[len]}));
+ const bar=(x,inner,value)=>'<div class="row"><b>'+x.world+' 路</b><div class="track">'+inner+'</div><b>'+fmt(value)+'</b></div>';
+ $('timed').innerHTML=rows.map(x=>bar(x,'<div style="background:#06847b;width:'+pct(x.mean)+'"></div><i class="tick" style="left:'+pct(x.p95)+'"></i><i class="goal" style="left:'+pct(8)+'"></i>',x.mean)).join('');
+ $('diff').textContent='八路较单路增加 '+fmt(rows[3].mean-rows[0].mean)+' ms。'+(normal?'八路均值与 8 ms 相差 '+fmt(Math.abs(rows[3].mean-8))+' ms。':'固定负载仍保留各路不同的计算量和等待。');
+ $('balance').replaceChildren();
+ if(!normal && data.balance){
+  const b=data.balance[0].results[len];
+  $('balance').innerHTML='<strong>八路均衡对照</strong>　同一帧按层重排专家后，均值 '+fmt(b.mean)+' ms，P95 '+fmt(b.p95)+' ms。相对固定原帧节省 '+fmt(rows[3].mean-b.mean)+' ms。该实验忽略重排与专家迁移成本，不能据此宣称实际加速。';
+ }
+ table('rate',['DIE','间隔数','均值','P95','接受长度','实测 tok/s','归一 tok/s','准备回放次数¹'],rows.map(x=>[x.world,x.n,fmt(x.mean),fmt(x.p95),fmt(x.accept),x.decode_tps.toFixed(1),(4661/x.mean).toFixed(1),x.coverage]));
+ $('legend').innerHTML=names.map((n,i)=>'<span style="--color:'+colors[i]+'">'+n+'</span>').join('');
+ $('parts').innerHTML=rows.map(x=>bar(x,keys.map((k,i)=>'<div tabindex="0" class="piece" title="'+x.world+' 路 · '+names[i]+' '+fmt(x[k])+' ms" style="background:'+colors[i]+';width:'+pct(x[k])+'"></div>').join(''),keys.reduce((s,k)=>s+x[k],0))).join('');
+ $('guide').textContent='悬停或聚焦色块查看分段时间。';
+ for(const b of document.querySelectorAll('.piece'))b.onfocus=b.onmouseenter=b.onclick=()=>$('guide').textContent=b.title;
+ table('numbers',['DIE',...names,'间隔数'],rows.map(x=>[x.world,...keys.map(k=>fmt(x[k])),x.samples]));
+}
+draw()
+</script>
+<small>¹ 准备回放为两个长度、全部参与路的 single 路径总计，排除每次请求首步预热。只显示准备无回退、输出与接受计数在各自组内一致的完整数据。</small>
+</html>

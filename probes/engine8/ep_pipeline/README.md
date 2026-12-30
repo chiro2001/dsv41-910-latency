@@ -1,5 +1,7 @@
 # 910C EP8 专家流水与八路诊断
 
+[完整引擎时延分级与负载对照](SCALE.md) · [交互分段图](../../../docs/ep8-scale.html)
+
 [同路由的单、双、四及八路 W2 分级对照](LADDER.md)
 
 [八路 24C 主流与共享流联合诊断](BRANCH.md) · [交互时间线，下载后离线打开](../../../docs/ep8-branches.html)
