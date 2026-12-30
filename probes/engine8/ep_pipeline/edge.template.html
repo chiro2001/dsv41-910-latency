@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EP8 · 专家与归约的时间分布</title>
+<style>
+*{box-sizing:border-box}body{background:#f6f5ef;color:#162d36;margin:0 auto;padding:34px 5%;max-width:1180px;font:16px/1.55 system-ui,sans-serif}
+header,nav,.legend,.line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between}small,footer,.note{color:#48606a;font-size:14px}h1{font-size:clamp(22px,4vw,34px);line-height:1.25;letter-spacing:-.02em;margin:14px 0}
+h2{font-size:18px;margin:0 0 8px}p{margin:8px 0 16px}
+button{cursor:pointer;font:inherit;color:inherit;border:1px solid #849da5;background:none;border-radius:8px;padding:5px 16px}
+button[aria-pressed=true]{background:#14343f;color:white}
+section{background:#fff;border:1px solid #dedfd9;border-radius:12px;margin:18px 0;padding:20px}
+.line{display:grid;grid-template-columns:5em auto 4em;gap:10px;margin:10px 0;font-variant-numeric:tabular-nums}
+.track{display:flex;height:33px;background:#edf1f0;border-radius:4px;overflow:hidden}.track span{display:grid;place-items:center;color:white;font-size:14px}
+i{width:12px;height:12px;display:inline-block;margin-right:5px;border-radius:2px}
+.legend{font-size:14px}.split{display:grid;grid-template-columns:1fr 1fr;gap:24px}td,th{padding:5px;border-bottom:1px solid #e1e7e6;text-align:right;font-variant-numeric:tabular-nums}th:first-child,td:first-child{text-align:left}table{width:100%;border-collapse:collapse;font-size:14px}
+#summary{background:#edf6f3;color:#104b48;border-left:3px solid #00746a;padding:10px 14px;margin-top:16px}
+@media(max-width:780px){.split{grid-template-columns:1fr}body{padding:16px 3%}section{padding:12px}.line{grid-template-columns:4em auto 3em;font-size:13px;gap:5px}.track span{font-size:11px}}
+</style>
+<header><small>ASCEND 910C　/　TP8 + EP8　/　T6 主干　/　W4A8 dummy</small><nav><button data-n="128">L128</button><button data-n="2048">L2048</button></nav></header>
+<h1>专家算得快的一路，时间花在哪里？</h1>
+<p id="context"></p>
+<section>
+<h2>从本路 W1 开始，到最后一块归约写完</h2>
+<div class="legend" id="legend"></div>
+<div id="chart"></div>
+<div class="note">横轴为同一 DIE 上的耗时，单位 tick。每层按 W1 到 W2 耗时选路，保持这对 rank 不变。各条自本路 W1 起算，起点没有跨卡对时。</div>
+<div id="summary"></div>
+</section>
+<section class="split">
+<div><h2>各段均值 · tick</h2><table id="phases"></table><p class="note">轮询统计每路最后完成写回的块，累计七段等待。发布返回仅说明指令已提交。最后一行检查更换选块方法的影响。</p></div>
+<div><h2>下层首次消费 · tick</h2><table id="bridge"></table><p id="scope" class="note"></p></div>
+</section>
+<footer>诊断构建包含打点和写回。轮询包含等其他路计算的时间，不能直接当成优化通信能省的时间。归约结束的差值仅表示两路本地持续时间之差。实验不用于真实权重精度或无埋点整步性能结论。</footer>
+<script>
+const data=/*DATA*/;
+const el=id=>document.getElementById(id);
+const labels=['路由专家','切换与合并','发布','轮询','收尾'],colors=['#1b586e','#628486','#795393','#b0471c','#16353f'];
+el('legend').innerHTML=labels.map((s,k)=>'<span><i style="background:'+colors[k]+'"></i>'+s+'</span>').join('');
+function table(id,heads,rows){
+  el(id).innerHTML='<tr>'+heads.map(h=>'<th>'+h+'</th>').join('')+'</tr>'+rows.map(([k,v])=>'<tr><td>'+k+'</td>'+v.map(t=>'<td>'+t.toFixed(1)+'</td>').join('')+'</tr>').join('');
+}
+function draw(n){
+  document.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.n===n));
+  const a=data[n],d=a.slow_fast_avg,c=a.comparisons,g=a.bridge_mean_p50_p95;
+  el('context').textContent='输入 '+n+' token，'+a.layers/40+' 步 × 40 层，共 '+a.layers+' 组八路样本。下图按层配对后取均值。';
+  const limit=Math.ceil(Math.max(...Object.values(data).flatMap(v=>v.slow_fast_avg.w1_to_merge_end))/500)*500;
+  el('chart').innerHTML=['专家慢路','专家快路','八路平均'].map((s,i)=>{
+    const bars=[d.route[i],d.before_merge[i]+d.block_start_skew[i]+d.local[i],d.publish[i],d.poll[i],d.read_other[i]+d.finish[i]];
+    return '<div class="line"><b>'+s+'</b><div class="track">'+bars.map((v,j)=>'<span title="'+labels[j]+' '+v.toFixed(1)+'" style="background:'+colors[j]+';width:'+v/limit*100+'%">'+(v>limit*.2?v.toFixed(0):'')+'</span>').join('')+'</div><b>'+d.w1_to_merge_end[i].toFixed(0)+'</b></div>';
+  }).join('');
+  el('summary').textContent=c.fast_waits_more+' / '+a.layers+' 组中，快路轮询更久。改看 24 块的中位数时为 '+c.fast_waits_more_median_block+' 组。两路本地耗时差绝对值的中位数从 '+c.abs_route_delta_p50_p95[0]+' 降至 '+c.abs_end_delta_p50_p95[0]+' tick。';
+  table('phases',['区间','慢路','快路','全部'],[['W1 至 W2',d.route],['切换与块启动',d.before_merge.map((v,k)=>v+d.block_start_skew[k])],['本地合并',d.local],['发布',d.publish],['轮询',d.poll],['读取余段与收尾',d.finish.map((v,k)=>v+d.read_other[k])],['全段',d.w1_to_merge_end],['另查中位块轮询',d.poll_median_block]]);
+  table('bridge',['观测点','均值','P50','P95'],[['下层入口',g.to_launch],['首个残差读取发起',g.to_read],['全部残差读取就绪',g.to_read_done],['首个 QA/KV 发起',g.to_qa_issue],['首个 QB 发起',g.to_qb_issue],['Cube 等配对输入',g.cube_input_wait],['Cube 等量化',g.cube_wait_quant],['Vector 等投影',g.vector_wait_projection]]);
+  el('scope').textContent='前五行相对本路上层最后一块写完，样本为 '+a.reuse+' 个复用边界 × 8 路。后三行为各核本地的等待区间，彼此可能重叠，不能相加。';
+}
+document.querySelectorAll('button').forEach(b=>b.onclick=()=>draw(b.dataset.n));draw('128');
+</script>
+</html>
