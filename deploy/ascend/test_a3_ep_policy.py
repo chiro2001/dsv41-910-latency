@@ -140,6 +140,50 @@ class A3PolicyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'matching sources'):
                 host.build_prefetch(a,plan,Path(tmp))
 
+    def test_bitmap_requires_stagger_and_auditable_sources(self):
+        args=['--ep-prefetch','stagger','--ep-shared-d84','--ep-sparse6']
+        for mode in ('on', 'check'):
+            with self.assertRaises(SystemExit):
+                self.plan(*args[:-1], '--ep-bitmap', mode)
+            plan=self.plan(*args,'--ep-bitmap',mode)
+            record=plan['ep_prefetch']
+            self.assertEqual(record['bitmap_sources'],host.bitmap_sources())
+            a=NS(docker='docker',image_id='sha256:'+'a'*64,ep_shared_d84=True,ep_sparse6=True,ep_bitmap=mode)
+            with TemporaryDirectory() as tmp,patch.object(host.subprocess,'run') as run:
+                def compile_libs(*args,**kw):
+                    folder=Path(tmp)/'ep-prefetch'
+                    for name in ('libep8_cross.so',*host.SHARED_D84_LIBS,'libprefix.so'):
+                        (folder/name).write_bytes(b'test')
+                    (folder/'bitmap').mkdir()
+                    for name in host.BITMAP_LIBS:
+                        (folder/'bitmap'/name).write_bytes(b'test')
+                run.side_effect=compile_libs
+                host.build_prefetch(a,plan,Path(tmp))
+                self.assertEqual(run.call_args.args[0][-4:],['stagger','d84','sparse6','bitmap'])
+                self.assertEqual(set(record['bitmap_libraries']),set(host.BITMAP_LIBS))
+                record['bitmap_sources'].clear()
+                with self.assertRaisesRegex(ValueError,'matching sources'):
+                    host.build_prefetch(a,plan,Path(tmp))
+
+    def test_bitmap_coverage(self):
+        from report import check_bitmap
+        def proof(rank):
+            stats=dict(mode='check', layers=40, captures=dict(produce=120, consume=120),
+                       audit=dict(calls=2520, score=0, ids=0, consume=0, idx=0, tags=0, scale=0, mid=0))
+            return dict(rank=rank, hooks=dict(bitmap910=stats))
+        row={'details':[proof(i) for i in range(8)]}
+        check_bitmap(row,'check')
+        bad=row['details'][-1]['hooks']['bitmap910']
+        bad['audit']['scale']=1
+        with self.assertRaisesRegex(Exception,'audit'):
+            check_bitmap(row,'check')
+        for rank in row['details']:
+            rank['hooks']['bitmap910'].update(mode='on', audit={})
+        check_bitmap(row,'on')
+        bad['captures']['consume']-=1
+        with self.assertRaisesRegex(Exception,'capture'):
+            check_bitmap(row,'on')
+
     def test_sparse6_entry_points(self):
         src=host.ROOT/'probes/engine8/attention6/emit.py'
         spec=importlib.util.spec_from_file_location('sparse_emit',src)

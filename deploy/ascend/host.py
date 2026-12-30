@@ -382,6 +382,16 @@ def prepare_overlay():
     return flags
 
 
+BITMAP_DIR = 'probes/engine8/ep_bitmap'
+BITMAP_LIBS = ('rfhost.so','top_reg.so','up_reg.so','act_reg.so')
+
+
+def bitmap_sources():
+    files = ['moe/a3_nibbles.h'] + [BITMAP_DIR+'/'+f for f in (
+        'build.sh','compile.sh','rfhost.cpp','top.asc','up.asc','act.asc','bitmap910.py')]
+    return {f:hashlib.sha256((ROOT/f).read_bytes()).hexdigest() for f in files}
+
+
 PREFETCH_DIR = 'probes/engine8/ep_prefetch'
 SHARED_D84_FILES = ('runner/share8.py',) + tuple('probes/engine8/shared_down/'+f
                                            for f in ('pair_build.sh','binding.cpp','up.asc','down.asc'))
@@ -415,6 +425,10 @@ def build_prefetch(a, plan, dest):
     sparse6=getattr(a,'ep_sparse6',False)
     if sparse6 and (not shared or record['plan']!='stagger' or record.get('sparse6_sources')!=sparse6_sources()):
         raise ValueError('Sparse6 requires stagger, D84 and matching sources')
+    bitmap = getattr(a,'ep_bitmap',None)
+    if bitmap and (not sparse6 or bitmap not in ('check','on') or record.get('bitmap')!=bitmap
+                   or record.get('bitmap_sources')!=bitmap_sources()):
+        raise ValueError('Bitmap requires sparse6 and matching sources')
     folder = dest/'ep-prefetch'
     folder.mkdir()
     inside = '/opt/dsv41/'+PREFETCH_DIR
@@ -423,6 +437,8 @@ def build_prefetch(a, plan, dest):
     paths = [PREFETCH_DIR+'/'+file for file in record['sources']]
     if sparse6:
         paths.extend(SPARSE6_FILES)
+    if bitmap:
+        paths.extend(record['bitmap_sources'])
     for file in (paths + (list(SHARED_D84_FILES) if shared else [])):
         src = ROOT/file
         if not src.is_file() or src.is_symlink() or not src.resolve().is_relative_to(ROOT) or ':' in str(src):
@@ -435,9 +451,11 @@ def build_prefetch(a, plan, dest):
         cmd.append('d84')
     if sparse6:
         cmd.append('sparse6')
+    if bitmap:
+        cmd.append('bitmap')
     with (folder/'build.log').open('w') as log:
         try:
-            subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=180)
+            subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=300 if bitmap else 180)
         except (KeyboardInterrupt,subprocess.TimeoutExpired):
             subprocess.run([a.docker,'stop','--time','10',name],check=False,timeout=30)
             raise
@@ -457,6 +475,13 @@ def build_prefetch(a, plan, dest):
         if not prefix.is_file() or prefix.is_symlink() or not prefix.stat().st_size:
             raise RuntimeError('Missing sparse attention library')
         record['sparse6_sha256']=hashlib.sha256(prefix.read_bytes()).hexdigest()
+    if bitmap:
+        record['bitmap_libraries'] = {}
+        for name in BITMAP_LIBS:
+            item = folder/'bitmap'/name
+            if not item.is_file() or item.is_symlink() or not item.stat().st_size:
+                raise RuntimeError('Missing bitmap library '+name)
+            record['bitmap_libraries'][name] = hashlib.sha256(item.read_bytes()).hexdigest()
     (dest/'plan.json').write_text(json.dumps(plan,indent=2)+'\n')
     return lib
 
@@ -494,6 +519,10 @@ def run_one(a,flags,path,profile):
             if a.ep_prefetch!='stagger' or not a.ep_shared_d84:
                 raise ValueError('Unexpected sparse attention configuration')
             cmd[pos:pos]=['-v',str(a.ep_library.parent/'libprefix.so')+':/opt/dsv41/qkv/build/libprefix.so:ro']
+        if getattr(a,'ep_bitmap',None):
+            cmd[pos:pos] = ['-e','DSV41_EP_BITMAP='+a.ep_bitmap, '-v',
+                            str(ROOT/BITMAP_DIR/'bitmap910.py')+':/opt/dsv41/runner/bitmap910.py:ro',
+                            '-v',str(a.ep_library.parent/'bitmap')+':/opt/dsv41/runner/bitmap:ro']
         if getattr(a,'ep_shared_d84',False):
             cmd[pos:pos] = ['-e','DSV41_EP_SHARED_D84=1','-v',
                             str(ROOT/'runner/share8.py')+':/opt/dsv41/runner/share8.py:ro']
@@ -578,6 +607,8 @@ def main():
                    help='A2 stagger20 dummy only, request AIV expansion and keep deterministic HCCL')
     p.add_argument('--ep-shared-d84',action='store_true',
                    help='Pair 18-block EP8 W1 with a limited shared up and a resident two-block down')
+    p.add_argument('--ep-bitmap',choices=('check','on'),
+                   help='A3 dummy stagger + D84 + sparse6 only: audit or time T6 route masks and W1')
     p.add_argument('--ep-sparse6',action='store_true',
                    help='A3 stagger + D84 only: use six Vector workers in sparse T6 attention')
     p.add_argument('--runtime',choices=['auto','ascend','manual'],default='auto')
@@ -655,6 +686,8 @@ def main():
                             or a.operators or a.rank_trace or a.diagnose or a.record_routes
                             or a.prepare_trace or a.prepare_cpu or not 1<=a.timeout<=600):
         p.error('--compile-probe requires dummy overlap-ep 128,2048 x 256 x 2, graph, cache, no traces, timeout <=600, --prepare-t6 compare only with observe/static')
+    if a.ep_bitmap and (not a.ep_sparse6 or a.record_routes):
+        p.error('--ep-bitmap requires --ep-sparse6 without route recording')
     if a.ep_sparse6 and not (a.ep_shared_d84 and a.ep_prefetch=='stagger'):
         p.error('--ep-sparse6 requires --ep-prefetch stagger --ep-shared-d84')
     if a.ep_shared_d84 and a.ep_prefetch not in ('split','stagger','stagger20'):
@@ -844,6 +877,8 @@ def main():
             plan['ep_prefetch']['d84_sources']=shared_d84_sources()
         if a.ep_sparse6:
             plan['ep_prefetch']['sparse6_sources']=sparse6_sources()
+        if a.ep_bitmap:
+            plan['ep_prefetch'].update(bitmap=a.ep_bitmap,bitmap_sources=bitmap_sources())
     if a.prepare_t6 or a.compile_probe:
         if a.compile_probe:plan['compile_probe']=a.compile_probe
         if a.prepare_t6:plan['prepare_t6']=a.prepare_t6

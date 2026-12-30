@@ -75,6 +75,25 @@ def ranks(items, *, physical=8):
     return sorted(items, key=lambda x: x['rank'])
 
 
+def check_bitmap(row, mode):
+    """Check the captured 40-layer chain and optional replay audits on each rank."""
+    require(mode in ('check', 'on'), 'Invalid T6 bitmap mode')
+    keys = {'score', 'ids', 'calls', 'consume', 'idx', 'tags', 'scale', 'mid'}
+    for rank in ranks(row['details']):
+        proof = rank['hooks'].get('bitmap910', {})
+        capture = proof.get('captures', {})
+        count = capture.get('produce', 0)
+        require(proof.get('mode') == mode and proof.get('layers') == 40
+                and count > 0 and count % 40 == 0 and count == capture.get('consume'),
+                'Incomplete T6 bitmap capture')
+        values = proof.get('audit')
+        if mode == 'on':
+            require(values == {}, 'Unexpected reference work in timed T6 bitmap run')
+        else:
+            require(isinstance(values, dict) and values.keys() == keys and values['calls'] > 0
+                    and all(values[k] == 0 for k in keys - {'calls'}), 'Invalid T6 bitmap audit')
+
+
 def check_stream(item, rank, profile, *, run=False, draft='graph'):
     stats = item.get('stream_ep', {})
     if profile not in STREAM_PROFILES:
@@ -673,6 +692,14 @@ def report(root, requested=None, *, audit=False):
         require(all(canaries[profile]), f'{profile} missing canary digest')
         records = [json.loads(line) for line in (p / 'requests.jsonl').read_text().splitlines()]
         require([(x['prompt'], x['seed']) for x in records] == expected, f'{profile} incomplete requests')
+        bitmap = (plan.get('ep_prefetch') or {}).get('bitmap')
+        if bitmap:
+            require(plan.get('a3_ep_allgather'), 'Bitmap requires A3 AllGather')
+            for row in [warm, *records]:
+                check_bitmap(row, bitmap)
+            out['ep_bitmap'] = bitmap
+        elif any('bitmap910' in r.get('hooks', {}) for r in warm['details']):
+            raise ValueError('Undeclared bitmap worker')
         if profile in CORE_PROFILES:
             def grids(record):
                 return [r['hooks'].get('expert_grid', {}) for r in ranks(record['details'])]

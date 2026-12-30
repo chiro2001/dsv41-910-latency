@@ -29,3 +29,6 @@ if [[ ${4:-} == sparse6 ]]; then
         -L"$ASCEND_HOME_PATH/lib64" -lascendcl -lruntime
     sha256sum libprefix.so
 fi
+if [[ ${5:-} == bitmap ]]; then
+    bash "$here/../ep_bitmap/build.sh" "$dir/bitmap"
+fi
