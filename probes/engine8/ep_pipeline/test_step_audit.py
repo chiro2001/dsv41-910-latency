@@ -115,6 +115,18 @@ class TestStepAudit(unittest.TestCase):
         vg["checked"] = 0
         check_extra(h, "on", flags, 5, rows=rows)
 
+    def test_tail16(self):
+        path = "hc+reduce+wogate+next+markov+kv3+lookup+tail16"
+        path_config(path)
+        for flag in ("short", "select"):
+            self.assertRaises(ValueError, path_config, path+"+"+flag)
+        h = {"tail285": {"2-1-2-0": 15, "1-1-2-0": 24, "1-1-3-0": 6,
+                         "2-0-2-2": 15, "1-0-2-3": 16, "1-0-3-3": 3}}
+        check_extra(h, "on", {"tail16"}, 5)
+        self.assertRaises(ValueError, check_extra, h, "on", set(), 5)
+        h["tail285"]["2-0-2-3"] = h["tail285"].pop("2-0-2-2")
+        self.assertRaises(ValueError, check_extra, h, "on", {"tail16"}, 5)
+
     def test_short(self):
         path_config("hc+reduce+out+next+markov+kv3+lookup+short")
         self.assertRaises(ValueError, path_config, "hc+markov+select+short")

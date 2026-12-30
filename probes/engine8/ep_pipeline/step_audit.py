@@ -70,17 +70,17 @@ def path_config(variant):
     flags = set(extra)
     require(base in ("w2", "draft", "hc", "twin12", "logits6"), "未知路径")
     require(not extra or base == "hc", "新增算子只在三层入口融合对照上验证")
-    require(len(flags) == len(extra) and flags <= {"reduce", "out", "down", "wkv1", "wkv2", "next", "markov", "sparse", "kv3", "select", "short", "lm", "verify", "wogate", "lookup"},
+    require(len(flags) == len(extra) and flags <= {"reduce", "out", "down", "wkv1", "wkv2", "next", "markov", "sparse", "kv3", "select", "short", "tail16", "lm", "verify", "wogate", "lookup"},
             "未知或重复的附加算子")
     require("out" not in flags or "reduce" in flags, "直接写回需要融合规约")
     require(not {"wkv1", "wkv2"} <= flags, "不能同时使用两种列恢复路径")
-    require(not {"select", "short"} <= flags, "两种投影选择策略互斥")
+    require(len(flags.intersection({"select", "short", "tail16"})) <= 1, "投影选择策略互斥")
     require(not {"out", "wogate"} <= flags, "直接写回与门控融合互斥")
     require("wogate" not in flags or "reduce" in flags, "门控融合需要发布规约")
     require("next" not in flags or flags.intersection({"out", "wogate"}), "跨层规约在直写路径上验证")
     require(not flags.intersection({"markov", "sparse"}) or "next" in flags,
             "草稿分列和稀疏投影仅在跨层入口上验证")
-    require(not flags.intersection({"kv3", "select", "short", "lm", "verify", "wogate", "lookup"}) or "markov" in flags,
+    require(not flags.intersection({"kv3", "select", "short", "tail16", "lm", "verify", "wogate", "lookup"}) or "markov" in flags,
             "该附加算子仅在草稿分列路径上验证")
     return base, flags
 
@@ -207,6 +207,10 @@ def check_extra(hooks, mode, flags, steps, bridge=None, rows=()):
         expected["neon248"] = check_sampling(hooks, mode, flags, rows)
     if "lookup" in flags:
         expected["look270"] = dict(generation=[steps]*2, calls=[steps]*2, audit=[0, calls]*2)
+    if "tail16" in flags:
+        expected["tail285"] = {
+            "2-1-2-0": 15, "1-1-2-0": 24, "1-1-3-0": 6,
+            "2-0-2-2": 15, "1-0-2-3": 16, "1-0-3-3": 3}
     if flags.intersection({"select", "short"}):
         short = "short" in flags
         expected["short274" if short else "select254"] = {
@@ -223,7 +227,7 @@ def check_extra(hooks, mode, flags, steps, bridge=None, rows=()):
             kv3=dict(enabled=True, mode=12, captured=1, bound_via="speculator_attr", preflight=3),
             embed5=dict(enabled=False, captured=0, shared_embed=False, preflight=0, shard_info={}),
             map6=dict(enabled=False), extra_weight_bytes=0, audit=proof)
-    keys = ("look270", "select254", "short274", "neon241", "neon248", "wogate255",
+    keys = ("look270", "select254", "short274", "tail285", "neon241", "neon248", "wogate255",
             "pub175", "out214", "down194", "wkv216", "next223", "mark229", "spwo139")
     require(not {"q225", "neon252"}.intersection(hooks), "不能将核内时标作为正式成绩")
     actual = {k: hooks[k] for k in keys if k in hooks}
@@ -268,6 +272,6 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("reference", type=Path)
     parser.add_argument("mode", choices=("on", "check"))
-    parser.add_argument("variant", help="基础路径 w2、draft、hc、twin12 或 logits6。hc 可追加 +reduce、+out、+down、+wkv1、+wkv2、+next、+markov、+sparse、+kv3、+select、+short、+lm、+verify、+lookup 或 +wogate")
+    parser.add_argument("variant", help="基础路径 w2、draft、hc、twin12 或 logits6。hc 可追加 +reduce、+out、+down、+wkv1、+wkv2、+next、+markov、+sparse、+kv3、+select、+short、+tail16、+lm、+verify、+lookup 或 +wogate")
     args = parser.parse_args()
     print(json.dumps(verify(**vars(args))))
