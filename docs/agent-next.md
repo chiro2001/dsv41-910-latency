@@ -1,8 +1,65 @@
-# 当前任务 · A2 无权重快测
+# 当前任务 · A2 确定性验证与突发位次复核
 
-**06F（R60）和 06H（R62）已收到，R61 报告 06G 预检因 `metadata_sha256` 不一致停止。请先按下方步骤核对 06G 元数据来源并执行一次四卡 `off` 复现（若确认无法复原原摘要则脱敏汇报差异项后跳过），随后只做一次 06I（宿主查表与拷贝的 CPU 亲和性交叉对照）。已完成项目不重跑。** 使用独立干净的 `main` 副本，保留上轮目录和环境。A3 八路仍暂停。先确认已获授权且设备空闲，沿用上轮逻辑设备顺序。禁止清缓存、规整内存、改主机系统设置或加载真实权重。不重建镜像。
+**06G（R63）与 06I（R64）已收到并核验完成，两项结论均清晰落地：**
+- **06G（R63）**：四卡 `off` 在同一进程、`temp=0`、同输入下本身即存在非确定性（L128 `ordinary_a vs ordinary_b` 第 14 token 分歧、`cpu_a vs cpu_b` 第 7 token 分歧；L2048 第 4 / 第 1 token 分歧），已证实 06E 的四卡分歧并非候选补丁引入，而是 4 路及以上非结合浮点归约叠加 dummy 近并列 logits 导致。
+- **06I（R64）**：`cross-ab` 与 `cross-ba` 27/27 全部通过。小表 `uva`/`reg` 在近端与对调绑定下全卡均为 `19–23 µs`；而 `dma2m` 在双臂均出现 `30–40 ms` 单次尖峰且随会话在 rank 间迁移，排除静态 NUMA 放置为主因。
 
-## A2 · 06G 四卡 off 贪心复现（预检分歧核对与执行）
+**本轮只执行两项最小任务：先做 06K（纯 CPU 离线复核既有 06I 数据，不占卡，约 10 秒），再做 06J（四卡 `off` 开启 `--hccl-deterministic` 重复性测试，1 次容器启动）。** 使用独立干净的最新 `main` 副本，复用原有四卡镜像与复现 `501bc8b1...` 的 dummy 元数据目录。不加载真实权重、不清缓存、不修改系统设置、不重建镜像。已完成项目（06F/06G/06H/06I）不重跑。A3 八路仍暂停。
+
+## A2 · 06K 既有 06I `dma2m` 突发样本位次离线复核（纯 CPU，不占 NPU）
+
+**P0** 直接对已完成的 `runs/06i-r64/{cross-ab,cross-ba}/quick.json` 做纯只读 Python 复算，定位 `30–40 ms` 突发是仅落在首次迭代（`idx=0`，首触/建表瞬态），还是在稳态中段（`idx>0`）也会随机触发。无需启动容器或占用 NPU。
+
+```bash
+python3 -B - "${OUT06I:?已完成的 06i-r64 根目录}" <<'PY'
+import json, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+for arm in ("cross-ab", "cross-ba"):
+    data = json.loads((root / arm / "quick.json").read_text())
+    ranks = data.get("ranks") or data.get("results") or []
+    print(f"=== {arm} (ranks={len(ranks)}) ===")
+    for r in ranks:
+        rid = r.get("rank")
+        cases = r.get("cases") or r.get("metrics") or {}
+        for k in sorted(cases):
+            if not k.startswith("dma2m_"):
+                continue
+            v = cases[k]
+            samples = v.get("samples_us") or v.get("samples") or v.get("us") or []
+            if not samples:
+                continue
+            spikes = [(i, round(x, 1)) for i, x in enumerate(samples) if x >= 1000.0]
+            if spikes:
+                print(f"  r{rid} {k}: n={len(samples)} spikes(>=1ms)={spikes}")
+PY
+```
+
+- **汇报要点**：只报脱敏的 `(arm, 逻辑 rank, case, 样本总数, >=1 ms 尖峰的迭代下标与毫秒值)`；明确回答所有 `>=1 ms` 尖峰是否仅出现在 `idx == 0` 或前几次迭代，还是在稳态中段（`idx >= 4`）也会随机出现。若 `quick.json` 字段名与脚本不同，先只读打印顶层及单 case 键名后适配再报，不改原文件、不重跑 06I。
+
+## A2 · 06J 四卡 `off` 开启 `HCCL_DETERMINISTIC=true` 贪心重复性测试
+
+**P0** 检验开启 `HCCL_DETERMINISTIC=true` 后，四卡 `off`（同一进程、10 条固定贪心请求）是否恢复 L128 与 L2048 的 `all_equal=True`。若恢复确定性，即可明确后续四卡/八卡精确门限方案；若仍分歧，则排除 HCCL 归约顺序为唯一来源。
+
+```bash
+set -euo pipefail
+umask 077
+: "${BASE06:?含原 four/ 的 06 轮次根目录}" "${ROUND:?新整数轮号}" "${MODEL_DIR:?复现 501bc8b1... 的 dummy 元数据目录}"
+export MODEL_DIR
+NEW="$PWD/runs/06j-r$ROUND"
+python3 -B deploy/ascend/b3_replay.py "$BASE06" "$NEW" --hccl-deterministic --plan
+# 核对返回的 4 张设备且确认空闲后执行
+python3 -B deploy/ascend/b3_replay.py "$BASE06" "$NEW" --hccl-deterministic
+```
+
+- **汇报要点**：
+  - 确认 `hccl_deterministic=true`；分别报告 L128 与 L2048 的 `all_equal`、`ordinary_a_vs_ordinary_b`、`cpu_a_vs_cpu_b`、`reference_vs_ordinary_a`、`reference_vs_cpu_a` 以及 `previous_canary_vs_reference` 是否一致与首个分歧 token 位次。
+  - 若 L128 / L2048 耗时较 06G 明显拉长，顺带给出脱敏总耗时对比。完成后待命，不自动推进 06C/06D，不重试。
+
+---
+
+## A2 · 06G 四卡 off 贪心复现（已完成，R63）
 
 **P0** 经核对公开仓库提交历史，`deploy/ascend/weights.py` 中的 `dummy_snapshot` 自 `d9ed699` 至当前 `main` 无任何修改。因此 R61 观测到的 `checkpoint.metadata_sha256` 差异（旧 `501bc8b1...` 对当前 `eee50d36...`）并非快照代码演进所致，而是 `MODEL_DIR` 指向的元数据目录与原 `06` 轮次不同（例如不同版本元数据、`DUMMY_FILES` 可选文件 `chat_template.jinja` / `configuration.json` 增删，或原 `d9ed699-dirty` 工作树存在本地未提交改动）。
 
@@ -30,7 +87,7 @@
    - 执行成功后先报 L128、L2048 两次普通重放是否相同、两次 CPU 诊断是否相同、各自与本次首条参考的首个分歧位置，再报新旧 L128 参考是否相同。
    - 若本机所有候选元数据目录均无法复现 `501bc8b1...`，仅脱敏回报 `DUMMY_FILES` 各文件是否存在及与旧快照的差异类别（不泄露本机路径，不绕过校验，不启动容器），直接转入 06I。
 
-## A2 · 06I 宿主查表与拷贝的 CPU 亲和性交叉对照
+## A2 · 06I 宿主查表与拷贝的 CPU 亲和性交叉对照（已完成，R64）
 
 **P0** 等 06G 退出并保留结果后执行（06G 跳过或失败不阻塞 06I）。禁止与其他设备测试并行。全程仅用已有 0.35 openEuler 基础镜像，不加载模型、不拉权重、不启动 vLLM。
 

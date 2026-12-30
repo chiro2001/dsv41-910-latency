@@ -37,11 +37,12 @@ def pair(left, right):
     return dict(equal=same, first_different_token=first)
 
 
-def summarize(old, rows):
+def summarize(old, rows, hccl_deterministic=False):
     check_signature(old, 128)
     require([(r['prompt'], r['label']) for r in rows] ==
             [(n, label) for n in (128, 2048) for label in LABELS], 'Expected ten off probes in order')
-    out = dict(physical=4, logical=8, mode='off', observed_only=True, lengths={})
+    out = dict(physical=4, logical=8, mode='off', observed_only=True,
+               hccl_deterministic=bool(hccl_deterministic), lengths={})
     for n in (128, 2048):
         group = {r['label']: r for r in rows if r['prompt'] == n}
         for label, row in group.items():
@@ -84,6 +85,9 @@ def command(args, plan, source, dest, name):
             and ':' not in str(WORKER), 'Invalid replay worker')
     cmd[slot:slot+1] = [f'{WORKER}:/opt/dsv41/{RUNNER}:ro',
                         '-v', f'{original}:/opt/dsv41/probes/engine8/b3_replay_base.py:ro']
+    if getattr(args, 'hccl_deterministic', False):
+        idx = cmd.index(plan['image_id'])
+        cmd[idx:idx] = ['-e', 'HCCL_DETERMINISTIC=true']
     return cmd
 
 
@@ -97,11 +101,14 @@ def run(args):
     check_signature(original, 128)
     plan = prepare(args, old)
     if args.plan:
-        print(json.dumps(dict(devices=plan['devices'][:4], physical=4, mode='off', requests=10)))
+        print(json.dumps(dict(devices=plan['devices'][:4], physical=4, mode='off',
+                              hccl_deterministic=bool(getattr(args, 'hccl_deterministic', False)),
+                              requests=10)))
         return
     dest.mkdir(parents=True, mode=0o700, exist_ok=False)
     name = 'dsv41-replay-' + uuid.uuid4().hex[:12]
     b3.save(dest/'plan.json', dict(base=plan, source_revision=old['revision'], physical=4,
+                                   hccl_deterministic=bool(getattr(args, 'hccl_deterministic', False)),
                                    worker_sha256=hashlib.sha256(WORKER.read_bytes()).hexdigest()))
     with tempfile.TemporaryDirectory(prefix='dsv41-replay-') as source:
         require(dummy_snapshot(args.model, source) == plan['checkpoint'], 'Metadata changed')
@@ -118,7 +125,7 @@ def run(args):
             and shard['engram_nodes'] == plan['nodes'] and shard['kernel_cores'] == '20'
             and shard['kv_cache_memory_bytes'] == 2**30, 'Wrong shard launch')
     rows = [json.loads(s) for s in (dest/'replays.jsonl').read_text().splitlines()]
-    result = summarize(original, rows)
+    result = summarize(original, rows, hccl_deterministic=getattr(args, 'hccl_deterministic', False))
     b3.save(dest/'summary.json', result)
     print(json.dumps(result, indent=2, allow_nan=False))
 
@@ -128,6 +135,8 @@ if __name__ == '__main__':
     p.add_argument('original', type=Path, help='Existing task 06 results containing four/')
     p.add_argument('output', type=Path, help='New result directory outside the old run')
     p.add_argument('--plan', action='store_true', help='Check the image and metadata without starting workers')
+    p.add_argument('--hccl-deterministic', action='store_true',
+                   help='Pass HCCL_DETERMINISTIC=true into the isolated replay container')
     p.add_argument('--model', type=Path, default=os.getenv('MODEL_DIR'))
     p.add_argument('--timeout', type=int, default=1200)
     p.add_argument('--docker', default='docker')

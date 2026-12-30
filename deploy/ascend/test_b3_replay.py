@@ -108,6 +108,11 @@ class Replay(unittest.TestCase):
         self.assertEqual(cmd[cmd.index('shard-prepare')+1],'4')
         self.assertTrue(any(x.endswith('b3_replay_worker.py:/opt/dsv41/probes/engine8/run.py:ro') for x in cmd))
         self.assertTrue(any(x.endswith('run.py:/opt/dsv41/probes/engine8/b3_replay_base.py:ro') for x in cmd))
+        self.assertNotIn('HCCL_DETERMINISTIC=true', cmd)
+        det_args = Namespace(**vars(self.args), hccl_deterministic=True)
+        det_cmd = probe.command(det_args, current, '/stage', self.args.output, 'probe')
+        self.assertIn('HCCL_DETERMINISTIC=true', det_cmd)
+        self.assertLess(det_cmd.index('HCCL_DETERMINISTIC=true'), det_cmd.index(current['image_id']))
         old['files']['probes/engine8/run.py']='changed'
         with self.assertRaisesRegex(ValueError,'overlay'):
             probe.prepare(self.args,old)
