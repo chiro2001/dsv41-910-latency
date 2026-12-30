@@ -174,6 +174,15 @@ class A3PolicyTests(unittest.TestCase):
         p = self.plan(*args,'--ep-bitmap','on','--ep-fast8','check')['ep_prefetch']
         self.assertEqual(p['fast8_sources'],host.fast8_sources())
         self.assertEqual(p['fast8'],'check')
+        with self.assertRaises(SystemExit):
+            self.plan(*args, '--ep-fast8-schedule','both')
+        for name in ('base','merge','index','both'):
+            p = self.plan(*args,'--ep-bitmap','on','--ep-fast8','on',
+                          '--ep-fast8-schedule',name)['ep_prefetch']
+            self.assertEqual(p['fast8_schedule'],name)
+            self.assertEqual(p['fast8_sources'],host.fast8_sources(name))
+            self.assertEqual('index/entry.so' in host.fast8_libs(name),name in ('index','both'))
+            self.assertEqual(any(f.endswith('/merged.cpp') for f in p['fast8_sources']),name in ('merge','both'))
         row = dict(details=[dict(rank=i,hooks=dict(
             gate8=dict(captures=dict(launch=120,take=120),audit={}),
             join8=dict(layers=30,auxiliary=3,audit={}),
@@ -207,6 +216,22 @@ class A3PolicyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_fast8(row, 'check')
             block[field] = original
+
+        row['prompt']=128
+        for part in row['details']:
+            part['hooks']['peer8']['merged']=120
+            part['hooks']['ix1']=dict(captures={'1':2,'2':8,'3':3},
+                                      audit=proof(0,'meta qli sorted lengths positions counts'))
+        check_fast8(row,'check','both')
+        row['prompt']=2048
+        with self.assertRaisesRegex(ValueError, 'Invalid index audit'):
+            check_fast8(row,'check','both')
+        for part in row['details']:
+            part['hooks']['ix1']['audit']['calls']=8
+        check_fast8(row,'check','both')
+        hooks['ix1']['audit']['positions']=1
+        with self.assertRaisesRegex(ValueError, 'Invalid index audit'):
+            check_fast8(row,'check','both')
 
     def test_bitmap_coverage(self):
         from report import check_bitmap

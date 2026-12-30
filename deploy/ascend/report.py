@@ -94,7 +94,8 @@ def check_bitmap(row, mode):
                     and all(values[k] == 0 for k in keys - {'calls'}), 'Invalid T6 bitmap audit')
 
 
-def check_fast8(row, mode):
+def check_fast8(row, mode, schedule='base'):
+    require(schedule in ('base','index','merge','both'), 'Unknown fast8 schedule')
     require(mode in ('check','on'), 'Invalid fast8 mode')
     for rank in ranks(row['details']):
         hooks = rank['hooks']
@@ -107,6 +108,22 @@ def check_fast8(row, mode):
         require((peer.get('t6'),peer.get('t5')) == (243,7)
                 and peer.get('errors') == peer.get('diff') == 0, 'Invalid peer sum')
         audited = mode == 'check'
+        require(peer.get('merged',0) == (120 if schedule in ('both','merge') else 0),
+                'Incomplete W2 peer fusion')
+        if schedule in ('index','both'):
+            index = hooks.get('ix1', {})
+            require(index.get('captures') == {'1':2,'2':8,'3':3}, 'Invalid index capture count')
+            stats = index.get('audit')
+            if audited:
+                # Prefix-only graphs can legitimately skip the entire indexer.
+                keys = ('meta','qli','sorted','lengths','positions','counts')
+                require(isinstance(stats,dict) and all(stats.get(k)==0 for k in keys)
+                        and stats.get('calls',-1) >= 0
+                        and (row['prompt'] <= 1025 or stats['calls']>0), 'Invalid index audit')
+            else:
+                require(stats == {}, 'Unexpected index reference in timed run')
+        else:
+            require('ix1' not in hooks, 'Undeclared index worker')
         require(peer.get('calls',-1)>0 if audited else peer.get('calls')==0, 'Missing peer audit')
         for op, keys in [(gate, 'tokens nr y post comb pre logits scores raw q s'),
                          (join, 'residual y post comb pre q kv attention auxiliary')]:
@@ -735,7 +752,8 @@ def report(root, requested=None, *, audit=False):
         if fast8:
             require(bitmap=='on', 'fast8 needs active bitmap')
             for row in [warm, *records]:
-                check_fast8(row, fast8)
+                check_fast8(row, fast8, plan['ep_prefetch'].get('fast8_schedule','base'))
+            out['ep_fast8_schedule'] = plan['ep_prefetch'].get('fast8_schedule','base')
             out['ep_fast8'] = fast8
         elif any('peer8' in r.get('hooks', {}) for r in warm['details']):
             raise ValueError('Undeclared fast8 worker')

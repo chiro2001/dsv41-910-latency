@@ -392,11 +392,19 @@ FAST8_LIBS = ('gate/entry.so', 'gate/gate_q.so', 'join/entry.so', 'join/joined.s
               'reduce/entry.so', 'reduce/hop.so')
 
 
-def fast8_sources():
+def fast8_libs(schedule):
+    return FAST8_LIBS + (('index/entry.so','index/ixsort.so') if schedule in ('index','both') else ())
+
+
+def fast8_sources(schedule='base'):
     files = [FAST8_DIR+'/'+f for f in (*FAST8_PY, 'build.sh', 'gate/binding.cpp',
              'gate/gate.asc', 'join/p8.cpp', 'join/p8.asc', 'join/basic.h',
              'join/projection.h', 'join/qa.h', 'join/quant.h', 'join/stages.h',
              'join/vector.h', 'reduce/op.cpp')]
+    if schedule in ('index', 'both'):
+        files.extend(FAST8_DIR+'/'+f for f in ('fastix.py','index/ixli.asc','index/binding.cpp'))
+    if schedule in ('merge', 'both'):
+        files.extend(FAST8_DIR+'/'+f for f in ('reduce/merged.cpp','reduce/merge.asc'))
     files += ['probes/engine8/direct_sum/'+f for f in ('basic.h', 'transfer.h', 'hop.asc')]
     return {f:hashlib.sha256((ROOT/f).read_bytes()).hexdigest() for f in files}
 
@@ -445,8 +453,12 @@ def build_prefetch(a, plan, dest):
                    or record.get('bitmap_sources')!=bitmap_sources()):
         raise ValueError('Bitmap requires sparse6 and matching sources')
     fast8 = getattr(a,'ep_fast8',None)
+    schedule = getattr(a,'ep_fast8_schedule','base')
+    if (schedule not in ('base','merge','index','both') or schedule!=record.get('fast8_schedule','base')
+            or (schedule!='base' and not fast8)):
+        raise ValueError('Unexpected fast8 schedule')
     if fast8 != record.get('fast8') or (fast8 and (
-            bitmap!='on' or fast8 not in ('check','on') or record.get('fast8_sources')!=fast8_sources())):
+            bitmap!='on' or fast8 not in ('check','on') or record.get('fast8_sources')!=fast8_sources(schedule))):
         raise ValueError('fast8 requires active bitmap and matching sources')
     folder = dest/'ep-prefetch'
     folder.mkdir()
@@ -475,7 +487,7 @@ def build_prefetch(a, plan, dest):
     if bitmap:
         cmd.append('bitmap')
     if fast8:
-        cmd.append('fast8')
+        cmd.extend(['fast8', schedule])
     with (folder/'build.log').open('w') as log:
         try:
             subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=300 if bitmap else 180)
@@ -507,7 +519,7 @@ def build_prefetch(a, plan, dest):
             record['bitmap_libraries'][name] = hashlib.sha256(item.read_bytes()).hexdigest()
     if fast8:
         record['fast8_libraries'] = {}
-        for name in FAST8_LIBS:
+        for name in fast8_libs(schedule):
             item = folder/'fast8'/name
             if not item.is_file() or item.is_symlink() or not item.stat().st_size:
                 raise RuntimeError('Missing fast8 library '+name)
@@ -558,9 +570,12 @@ def run_one(a,flags,path,profile):
                 raise ValueError('Unexpected fast8 profile')
             target='/opt/dsv41/runner/fast8/'
             overlay=['-e','DSV41_FAST8='+a.ep_fast8]
-            for filename in FAST8_PY:
+            schedule = getattr(a,'ep_fast8_schedule','base')
+            overlay.extend(['-e','DSV41_FAST8_SCHEDULE='+schedule])
+            extra = ('fastix.py',) if schedule in ('index','both') else ()
+            for filename in (*FAST8_PY, *extra):
                 overlay.extend(['-v',str(ROOT/FAST8_DIR/filename)+':'+target+filename+':ro'])
-            for filename in FAST8_LIBS:
+            for filename in fast8_libs(schedule):
                 overlay.extend(['-v',str(a.ep_library.parent/'fast8'/filename)+':'+target+filename+':ro'])
             cmd[pos:pos]=overlay
         if getattr(a,'ep_shared_d84',False):
@@ -647,6 +662,8 @@ def main():
                    help='A2 stagger20 dummy only, request AIV expansion and keep deterministic HCCL')
     p.add_argument('--ep-shared-d84',action='store_true',
                    help='Pair 18-block EP8 W1 with a limited shared up and a resident two-block down')
+    p.add_argument('--ep-fast8-schedule',choices=('base','merge','index','both'),default='base',
+                   help='A3 fast8 only. Fuse W2 combine and peer sum, replace T6 indexing, or both')
     p.add_argument('--ep-fast8', choices=('check','on'),
                    help='A3 dummy only, gate routing, eight-rank sum and residual to attention fusion')
     p.add_argument('--ep-bitmap',choices=('check','on'),
@@ -728,6 +745,10 @@ def main():
                             or a.operators or a.rank_trace or a.diagnose or a.record_routes
                             or a.prepare_trace or a.prepare_cpu or not 1<=a.timeout<=600):
         p.error('--compile-probe requires dummy overlap-ep 128,2048 x 256 x 2, graph, cache, no traces, timeout <=600, --prepare-t6 compare only with observe/static')
+    if a.ep_fast8_schedule!='base' and not a.ep_fast8:
+        p.error('--ep-fast8-schedule requires --ep-fast8')
+    if a.ep_fast8_schedule in ('index','both') and a.context!=8192:
+        p.error('fast8 T6 indexing needs context 8192')
     if a.ep_fast8 and (a.ep_bitmap!='on' or a.operators or a.rank_trace or a.prepare_trace):
         p.error('--ep-fast8 requires --ep-bitmap on and unprofiled runs')
     if a.ep_bitmap and (not a.ep_sparse6 or a.record_routes):
@@ -924,7 +945,8 @@ def main():
         if a.ep_bitmap:
             plan['ep_prefetch'].update(bitmap=a.ep_bitmap,bitmap_sources=bitmap_sources())
         if a.ep_fast8:
-            plan['ep_prefetch'].update(fast8=a.ep_fast8,fast8_sources=fast8_sources())
+            plan['ep_prefetch'].update(fast8=a.ep_fast8,fast8_schedule=a.ep_fast8_schedule,
+                                       fast8_sources=fast8_sources(a.ep_fast8_schedule))
     if a.prepare_t6 or a.compile_probe:
         if a.compile_probe:plan['compile_probe']=a.compile_probe
         if a.prepare_t6:plan['prepare_t6']=a.prepare_t6

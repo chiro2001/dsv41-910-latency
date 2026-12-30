@@ -70,7 +70,7 @@ def install():
     table,finish=remote_setup()
     states=torch.zeros(1024*1024,dtype=torch.uint8,device='npu')
     run=torch.ops.lxhop.reduce
-    def errors():
+    def errors(states=states):
         lines=states[2*(2*65536+2*1024)+48*128:][:48*128].cpu().view(torch.int32).reshape(48,32)
         failed=lines[:,0]!=0
         if failed.any():
@@ -93,6 +93,18 @@ def install():
             assert not any(any(v) for v in checks),checks
     print('HOP_PREFLIGHT_OK',r,mode,flush=True)
     counter=Counter()
+    merge = os.getenv('DSV41_FAST8_SCHEDULE') in ('merge','both')
+    epstates=torch.zeros_like(states) if merge else None
+    pending=[]
+    old_combine=torch.ops.lxr_ep8.combine
+    def combine(*xs):
+        if len(xs)!=8 or xs[1].shape[0]!=48 or not torch.npu.is_current_stream_capturing():
+            return old_combine(*xs)
+        assert xs[6]==4 and xs[7].shape==(6,5120) and not pending
+        y=old_combine(*xs) if mode=='check' else torch.empty_like(xs[7])
+        pending.append((y,list(xs[:6])+[xs[7]],torch.npu.current_stream().npu_stream))
+        return y
+    if merge:torch.ops.lxr_ep8.combine=combine
     delta=torch.zeros(2,device='npu',dtype=torch.int64)
     def captured(tensor,op=d.ReduceOp.SUM,group=None,async_op=False,**kw):
         if group is not tp.device_group or tuple(tensor.shape) not in ((5,5120),(6,5120)) or not torch.npu.is_current_stream_capturing():
@@ -102,7 +114,13 @@ def install():
         if mode=='check':
             ref=tensor.clone()
             original(ref,group=group)
-        run(tensor,table,states,r)
+        if pending:
+            y,operands,stream=pending.pop()
+            assert y.data_ptr()==tensor.data_ptr() and stream==torch.npu.current_stream().npu_stream
+            torch.ops.lxhop.combine(operands,tensor,table,epstates,r)
+            counter['merged']+=1
+        else:
+            run(tensor,table,states,r)
         if mode=='check':
             delta[0].add_((tensor.view(torch.int16)!=ref.view(torch.int16)).long().sum())
             delta[1].add_(1)
@@ -110,10 +128,11 @@ def install():
     def collect(*args,**kw):
         ret=oldfetch(*args,**kw)
         vals=delta.cpu().tolist()
-        err=errors()
+        assert not pending and counter["merged"]==(120 if merge else 0)
+        err=errors()+(errors(epstates) if merge else 0)
         print('HOP_TRACE',r,dict(counter),vals,err,flush=True)
         assert counter[6] and counter[5] and not err and not vals[0] and (mode=='on' or vals[1]>0)
-        ret['hooks']['peer8']=dict(t6=counter[6],t5=counter[5],errors=err,diff=vals[0],calls=vals[1])
+        ret['hooks']['peer8']=dict(merged=counter["merged"],t6=counter[6],t5=counter[5],errors=err,diff=vals[0],calls=vals[1])
         return ret
     d.all_reduce=captured
     trace910.fetch=collect
@@ -121,6 +140,7 @@ def install():
     def close(*args,**kwargs):
         torch.npu.synchronize()
         finish()
+        if merge:torch.ops.lxr_ep8.combine=old_combine
         d.all_reduce=original
         return old_destroy(*args,**kwargs)
     tp.destroy=close
