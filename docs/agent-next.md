@@ -1,4 +1,29 @@
-# 当前任务 · A2 06ZN 单独测 T5，内网 A3 继续暂停
+# 当前任务 · A2 06ZO 单独测 T6，内网 A3 继续暂停
+
+06ZN 已收。T5 的八路中位数 9.1572 μs，最慢一路 9.1586 μs。06ZM 的 T6 已打印 HOP 行，说明完整通过该形状的校验，但只留下 rank 0 的 9.307 μs。请以 06ZN 的相同条件只测 T6，取得全八路数据。使用干净最新 main、原 06Z 镜像与原八路顺序，仅在已授权且空闲时执行一次零权重任务。不改系统或运行策略。完成或首错后回传并待命，资源不足只报阻塞。
+
+```bash
+set -euo pipefail
+umask 077
+: "${REF:?06Z result root}" "${DEVICES:?06Z order}" "${ROUND:?new round}"
+git rev-parse --short HEAD
+OUT="$PWD/runs/06zo-r$ROUND"
+test ! -e "$OUT"
+rc=0
+python3 -B probes/engine8/direct_sum/launch.py --reference "$REF" \
+    --output "$OUT" --devices "$DEVICES" --prime-entry --graph-poll --isolate 6 \
+    --runtime "${RUNTIME:-auto}" --docker "${DOCKER_BIN:-docker}" || rc=$?
+printf 'exit=%d\n' "$rc"
+grep -E '^(MAPPINGS_READY|ENTRY_PRIMED|SUM_STAGE|FIRST_MARKERS|VERIFY_FAILED|HOP )' "$OUT/engine.log" || true
+if [[ $rc == 0 ]]; then cat "$OUT/direct.json"; fi
+exit "$rc"
+```
+
+回传 `dsv41-910-a2-R<新轮号>-06zo.txt`，附版本、退出码、上述筛选行，成功附 direct.json。请保留最后一个 SUM_STAGE 行记录总时长。仅发脱敏汇总，不发原始日志、路径或设备及进程标识。
+
+---
+
+## 已结束 · A2 06ZN 单独测 T5，内网 A3 继续暂停
 
 06ZM 已收。16 分块 T6 已通过校验，9.307 μs 仅为 rank 0 的中位数。T5 预热后达到整组 220 秒超时。请拉取干净最新 main，沿用 06Z 镜像和原八路顺序，仅在已授权且空闲时单独执行 T5 一次。零权重，不加载整模，不改系统策略。保留相同超时、校验和样本数。完成或首错后回传待命，缺资源只报阻塞。
 
