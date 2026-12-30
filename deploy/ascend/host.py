@@ -101,7 +101,8 @@ def context(dst, nz8=False, stream_ep=False, share8=False, boundary=False, paged
            'deploy/ascend/board.py','deploy/ascend/engine.py','deploy/ascend/hccl.py','deploy/ascend/weights.py','deploy/ascend/report.py','deploy/ascend/diagnostics.py',
            'deploy/ascend/operators.py','deploy/ascend/rank_trace.py','deploy/ascend/route_data.py','runner/routes910.py','deploy/ascend/stages910.py','deploy/ascend/comm910.py','deploy/ascend/quick910.py','runner/ranksum910.py','runner/reduce910.py']
     files.extend(['runner/prepare910.py','runner/prepare_input910.py','runner/prepare_graph910.py','runner/prepare_fused910.py','runner/prepare_joined910.py','runner/prepare_single910.py',
-                 'runner/prepare_lookup910.py','runner/compile910.py','deploy/ascend/prepare_pair.py'])
+                 'runner/prepare_lookup910.py','runner/compile910.py','deploy/ascend/prepare_pair.py',
+                 'deploy/ascend/ep_skew.py'])
     files.append('deploy/ascend/hostpath910.py')
     files.append('deploy/ascend/placement910.py')
     files.append('deploy/ascend/cross910.py')
@@ -360,7 +361,8 @@ def standalone(a, base):
 
 PREPARE_FILES = ('runner/trace910.py', 'runner/prepare910.py','runner/prepare_input910.py','runner/prepare_graph910.py','runner/prepare_fused910.py','runner/prepare_joined910.py','runner/prepare_single910.py',
                  'runner/prepare_lookup910.py','runner/compile910.py',
-                 'deploy/ascend/engine.py', 'deploy/ascend/prepare_pair.py', 'deploy/ascend/operators.py')
+                 'deploy/ascend/engine.py', 'deploy/ascend/prepare_pair.py', 'deploy/ascend/operators.py',
+                 'deploy/ascend/ep_skew.py')
 
 
 def prepare_overlay():

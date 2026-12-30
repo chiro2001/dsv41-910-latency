@@ -68,6 +68,12 @@ def summarize(series, section):
                 top5_layer_excess_ms=sum(sorted(layer.values())[-5:])/(1000*n))
 
 
+def from_traces(traces, data):
+    require(len(traces)==8 and all(len(t)==data['cycles']+1 for t in traces),
+            'Unexpected local cycle count')
+    return summarize([list(unpack(t)) for t in traces], data['sections']['target_ffn'])
+
+
 def scan(folder):
     read=lambda name:json.loads((folder/name).read_text())
     meta=read('summary.json')
@@ -80,9 +86,8 @@ def scan(folder):
         paths=list((folder/'raw'/f'rank{rank}').rglob('kernel_details.csv'))
         require(len(paths)==1,'Missing or ambiguous rank CSV')
         cycles=windows(read_csv(paths[0])[0])
-        require(len(cycles)==meta['cycles'],'Unexpected local cycle count')
-        series.append(list(unpack(cycles)))
-    return summarize(series,data['sections']['target_ffn'])
+        series.append(cycles)
+    return from_traces(series,data)
 
 
 if __name__=='__main__':

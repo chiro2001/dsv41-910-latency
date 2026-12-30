@@ -243,9 +243,17 @@ def process(directory):
             import rank_trace
             paths=[read_rank(raw/f'rank{i}') for i in range(8)]
             info=summarize(paths[0])
-            comparison=rank_trace.summarize([windows(read_csv(p)[0]) for p in paths])
+            traces=[windows(read_csv(p)[0]) for p in paths]
+            comparison=rank_trace.summarize(traces)
             rank_trace.validate(comparison,8,info['cycles'])
             save(folder/'ranks.json',comparison)
+            # The CANN parser's raw directories may only be accessible inside
+            # the profiling container. Export just the aggregate before exit.
+            if (meta.get('prepare_mode')=='single' and meta['length']==128
+                    and meta['profile']=='fast-qb-wo-tail-ep'):
+                import ep_skew
+                save(folder/'ep_skew.json',ep_skew.from_traces(traces,comparison))
+            del traces
         else:
             info=summarize(read_rank(raw))
         save(folder/'summary.json',dict(**meta,**info))

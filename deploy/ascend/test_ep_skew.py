@@ -31,6 +31,14 @@ class SkewTests(unittest.TestCase):
             cycles.append((88*20,rows))
         samples=list(ep_skew.unpack(cycles))
         self.assertEqual(samples,[(18,4,3,11,2)]*200)
+        import rank_trace
+        traces=[cycles]*8
+        summary=rank_trace.summarize(traces)
+        aggregate=ep_skew.from_traces(traces,summary)
+        self.assertEqual(aggregate['windows'],200)
+        self.assertEqual(aggregate['ms_per_step']['gap_excess'],0)
+        with self.assertRaisesRegex(ValueError,'cycle count'):
+            ep_skew.from_traces(traces[:-1]+[cycles[:-1]],summary)
         cycles[2][1].pop(2)
         with self.assertRaisesRegex(ValueError,'Expected one'):
             list(ep_skew.unpack(cycles))
