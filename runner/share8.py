@@ -102,8 +102,12 @@ class _SharedBranch:
         if self.ep_d84:
             self.d84_layers=set()
             grid=os.getenv('LX_KERNEL_CORES')
+            shard=(os.getenv('LX_SHARD8')=='1' and os.getenv('LX_SHARD_PREPARE') in ('1','2','4')
+                   and os.getenv('LX_SHARD_LAYOUT','ep')=='ep' and not os.getenv('LX_SHARD_SUM')
+                   and os.getenv('DSV41_SCALE_A3')=='1')
             if (self.tp or grid not in ('20','24') or os.getenv('LX_EP_OVERLAP')!='1'
-                    or (os.getenv('LX_A3_EP_ALLGATHER')=='1')!=(grid=='24') or os.getenv('LX_SHARE_MODE')!='1,1'
+                    or (os.getenv('LX_A3_EP_ALLGATHER')=='1' or shard)!=(grid=='24')
+                    or os.getenv('LX_SHARE_MODE')!='1,1'
                     or os.getenv('LX_TAIL')!='1' or os.getenv('DSV41_REAL_BENCH')!='1'):
                 raise ValueError('D84 requires the matching A2 or A3 EP8 T6 overlap benchmark')
             torch.ops.load_library(str(Path(__file__).resolve().parents[1]/'d84/op.so'))

@@ -1,4 +1,23 @@
-# 当前任务 · A2 06ZA 只读核对两次旧测量
+# 当前任务 · A2 06ZB 同一八路的短图回放
+
+06ZA 已收，保留 06Z 数据，不再跑整模。**只做一次零模型回放**。沿用 06Z 获准且空闲的八路、原设备顺序、同一台机器与现成镜像。没有八路授权、设备忙或缺少产物即停止并说明。内网 A3 不参与。已做 06ZB 则不重复。
+
+在干净 main，从仓库根目录执行。令 REF 为 06Z 的结果根目录，包含 plan.json 和 ep-prefetch/。使用 06Z 原库，免编译，单组上限 300 秒。无需指定模型。不要调整系统、容器安全设置或 HCCL 环境。
+
+```bash
+set -eu
+umask 077
+: "${REF:?06Z result root}" "${DEVICES:?06Z device order}" "${ROUND:?new round}"
+python3 -B probes/engine8/ep_scale/launch.py --reference "$REF" \
+    --output "$PWD/runs/06zb-r$ROUND" --devices "$DEVICES" \
+    --runtime "${RUNTIME:-auto}" --docker "${DOCKER_BIN:-docker}"
+```
+
+回传 `dsv41-910-a2-R<新轮号>-06zb.txt` 中的 scale.json 数值和脚本退出状态。失败仅报阶段、首错和类型，之后待命。不要附主机或设备编号、绝对路径或原始日志。若前面日志一度有警告，保留错误和实际检查结果的区别。该回放只测 W4A8 专家链和 88 次小规约，不推算整模加速比。
+
+---
+
+## 已完成 · A2 06ZA 只读核对两次旧测量（不重复）
 
 06Z 已收。两轮主机状态不同，不能从整步差值推算预取效果。**A2 主代理只读取 06Y、06Z 的存量文件，不占设备、不构建、不重跑。** 内网 A3 已结束。已回传 06ZA 就保持待命。
 
