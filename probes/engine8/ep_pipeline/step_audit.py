@@ -30,6 +30,23 @@ def check_draft(detail, mode, canary):
     return m
 
 
+def check_hc(hooks, mode):
+    z = hooks["hcpre123"]
+    require(z["mode"] == "on" and z["swa"] and z["l14"] and z["c2_fp32"], "入口融合配置不符")
+    require(sorted(z["preflight_layers"]) == [0, 1, 14] and z["extra_weight_bytes"] == 33914880,
+            "入口预检或额外权重不符")
+    require(z["swa_captures"] == {"0": 3, "1": 3} and z["l14_captures"] == {"14": 3},
+            "入口捕获覆盖不全")
+    if mode == "on":
+        require(z["audit"] == {}, "入口混入参考计算")
+    else:
+        n, rem = divmod(hooks["gate8"]["audit"]["calls"], 40)
+        require(n > 0 and not rem, "门控调用次数不符")
+        require(z["audit"] == dict(post=0, comb=0, pre=0, y=0, y_fp32=0, ab=0,
+                                   q=0, kv=0, attention=0, swa_calls=2*n, l14_calls=n),
+                "入口逐位核对失败或调用次数不符")
+
+
 def check_peer(h, mode, dual):
     p = h["peer8"]
     require(p["groups"] == [7, 7] and p["merged"] == 120 and p["errors"] == p["diff"] == 0,
@@ -50,6 +67,9 @@ def verify(root, reference, mode, variant):
         counts = []
         for d in row["details"]:
             check_peer(d["hooks"], mode, dual)
+            require(("hcpre123" in d["hooks"]) == (variant == "hc"), "入口路径不符")
+            if variant == "hc":
+                check_hc(d["hooks"], mode)
             if not dual:
                 counts.append(check_draft(d, mode, i == 0))
         require(len(set(counts)) <= 1, "草稿准备次数跨路不一致")
@@ -64,6 +84,6 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("reference", type=Path)
     parser.add_argument("mode", choices=("on", "check"))
-    parser.add_argument("variant", choices=("w2", "draft"))
+    parser.add_argument("variant", choices=("w2", "draft", "hc"))
     args = parser.parse_args()
     print(json.dumps(verify(**vars(args))))

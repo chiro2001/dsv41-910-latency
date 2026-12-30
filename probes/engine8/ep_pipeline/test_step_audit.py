@@ -1,6 +1,6 @@
 import unittest
 
-from step_audit import check_draft, check_peer
+from step_audit import check_draft, check_hc, check_peer
 
 
 def detail():
@@ -36,6 +36,22 @@ class TestStepAudit(unittest.TestCase):
         self.assertEqual(check_draft(d, "check", False), 1)
         z["audit"]["d6_calls"] -= 1
         self.assertRaises(ValueError, check_draft, d, "check", False)
+
+    def test_hc(self):
+        h = dict(gate8=dict(audit=dict(calls=80)), hcpre123=dict(
+            mode="on", swa=True, l14=True, c2_fp32=True, preflight_layers=[14, 1, 0],
+            extra_weight_bytes=33914880, swa_captures={"0": 3, "1": 3}, l14_captures={"14": 3},
+            audit=dict(post=0, comb=0, pre=0, y=0, y_fp32=0, ab=0, q=0, kv=0,
+                       attention=0, swa_calls=4, l14_calls=2)))
+        check_hc(h, "check")
+        self.assertRaises(ValueError, check_hc, h, "on")
+        z = h["hcpre123"]
+        z["audit"]["q"] = 1
+        self.assertRaises(ValueError, check_hc, h, "check")
+        z["audit"] = {}
+        check_hc(h, "on")
+        z["swa_captures"]["1"] = 2
+        self.assertRaises(ValueError, check_hc, h, "on")
 
     def test_dual_and_peer(self):
         h = detail()["hooks"]
