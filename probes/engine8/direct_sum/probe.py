@@ -45,7 +45,14 @@ def remote_setup():
             acl('aclrtGetDevicesTopo',r,i,c.byref(topo))
             assert topo.value & (32|1|64)
             acl('aclrtIpcMemGetExportKey',buf,size,key,c.c_size_t(128),c.c_uint64(0))
-            acl('aclrtIpcMemSetAttr',key,0,c.c_uint64(0 if topo.value&32 else 1))
+            # Native HCCS links may lack the optional SIO/HCCS selector.
+            # Do not alter the access policy or the importing PID restriction.
+            link = 0 if topo.value & 32 else 1
+            rc = rt.aclrtIpcMemSetAttr(key, 0, c.c_uint64(link))
+            if rc == 207000 and topo.value == 1:
+                print('NATIVE_HCCS_DEFAULT', flush=True)
+            elif rc:
+                raise RuntimeError(f'aclrtIpcMemSetAttr {rc}')
             peer=c.c_int32(pids[i])
             acl('aclrtIpcMemSetImportPid',key,c.byref(peer),c.c_size_t(1))
             exports.append(key)

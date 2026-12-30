@@ -1,4 +1,26 @@
-# 当前任务 · A2 06ZJ 八路分块规约微测，内网 A3 继续暂停
+# 当前任务 · A2 06ZK 八路分块规约微测，内网 A3 继续暂停
+
+06ZJ 已收到。ACL 头文件定义 207000 为功能不支持。仅在直连 HCCS 且可选链路选择器返回此值时使用默认链路。保留发送进程白名单和全部校验。请只执行本次修正后的 06ZK，回传时附 NATIVE_HCCS_DEFAULT 出现次数，仍失败则停在首错并待命。原镜像、原顺序、无权重。
+
+先同步到干净的最新 main。仅在原八路仍获授权且全部空闲时执行。脚本使用进程白名单和设备间内存共享，限同机独占测试，遇不支持、超时或校验差异立即停止。不更改权限、系统、驱动、容器策略或宿主 HCCL 环境。任务已执行时不重复。
+
+```bash
+set -euo pipefail
+umask 077
+: "${REF:?06Z result root}" "${DEVICES:?06Z order}" "${ROUND:?new round}"
+git rev-parse --short HEAD
+OUT="$PWD/runs/06zk-r$ROUND"
+test ! -e "$OUT"
+python3 -B probes/engine8/direct_sum/launch.py --reference "$REF" \
+    --output "$OUT" --devices "$DEVICES" \
+    --runtime "${RUNTIME:-auto}" --docker "${DOCKER_BIN:-docker}"
+```
+
+回传 `dsv41-910-a2-R<新轮号>-06zk.txt`，包括版本、退出状态及 direct.json 全文。每项为同形状连续 88 次求和的单次微秒数，不换算成整模收益。若失败仅回传编译、映射、首轮、重放中的失败阶段，首错类型和错误码，若校验失败给出最大差异元素数与超时数。禁止上传 IPC 描述符、进程号、主机、设备号、路径或日志。
+
+---
+
+## 已结束 · 06ZJ 映射阶段不支持链路选择器
 
 06ZI 已收到，两种形状各五组输入均与相邻两两 BF16 规约一致。请 A2 主代理只做一次 06ZJ，完成后待命。使用原八路与 06Z 镜像。只编译一个 Ascend C 小库，零模型、零权重，不启动 vLLM。每个 Vector 块发送一段数据，接收端按 06ZI 的顺序求和。比较 16 和 20 个 Vector 块。
 
