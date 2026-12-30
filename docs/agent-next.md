@@ -1,29 +1,48 @@
-# 当前任务 · A2 主代理 06R 预检与 A3 子代理 07C
+# 当前任务 · A2 主代理 06R 通信对照与 A3 子代理 07C
 
-主代理先把 07C 交给 A3 子代理，自己在 A2 做 06R 预检。两线独立回报。主代理接到后先回一份简短的 `dsv41-910-a2-R<轮号>-ack.txt`，首行写 A2、R 轮号和提交短号，区分已转交和已实际启动。使用干净 main 副本、新轮号、全新输出目录及各自获准的空闲设备。核对分配、拓扑与进程后再启动。保留上轮各自已成功的容器运行时与 Docker 入口。禁止加载真实权重、修改系统或清缓存。遇到错误记录第一处失败并停止该项，已完成项不重跑。只汇报脱敏汇总，不含地址、路径、设备号和原始日志。
+A3 07C 按原安排继续。若已在运行，勿拉取中断或重跑。主代理请优先确认 A3 的实际进度。A2 的 06R 预检已完成，直接执行下面的通信对照。两线分别用新轮号、新目录和获准的空闲设备。无真实权重，不清缓存，不更改系统或重置设备。回报仅含脱敏汇总。
 
-## A2 主代理 · 06R 预检
+## A2 主代理 · 06R 通信对照
 
-06Q 采样校验通过，整步没有提速。保留 06P。下一项融合验证需要先从已有诊断分清 T6→T5 和 T5→T6 的时间。并行做下面两项，一项只读历史文件，一项独占八路。无需重编、启动模型或重跑 06Q。
+八路专家与归约联合测试中，Gather 在两次路由重放下都快于 FP32 AllReduce。核对 A2 自己的 02E 精度数据，区分纯 BF16 AIV、AIV + Gather 和 AIV + FP32。另一平台的纯 BF16 结果不能用于否定本机的 Gather。目标是检验联合测试的收益能否进入整步。06R 的采样验证融合不在本次对照中。
 
-1. 从 06P、06Q 的 `one/summary.json` 提取两个长度下 single 与 off 的 target、between、draft、before，另给出四种子配对的 single 整步差（候选减基线）。缺项直接标明，独立诊断与正式计时不相减。把 between 和 draft 分开给出，不能把整段时间算成采样可节省时间。验证融合新代码另行发布。
-2. **八路 W4A8 与通信联合测试**。复用已通过一致性检查的两种求和方法，免去重复的通信单测。仅当 [AIV 单通信域条件](agent-bench8.md#无权重八路通信对照) 满足，且镜像未强制确定性时执行。若已有同组同版的三份联合数据，直接复查。
+1. 复用 A2 的 02E 六条精度记录。确认 Gather 的两轮 `consistent_across_passes` 都为真，连续和交错两组相对参考的超差数都为零。可按下方 07B 离线方法复算，传入 A2 精度组原始文件。原件不全则只做一次同机 `comm-check --comm-precision`。只在 [AIV 适用条件](agent-bench8.md#无权重八路通信对照) 满足、独占一个对称八路域、无其他通信组、镜像未预置强制确定性及 AIV 时继续。精度不通过则停，禁止使用纯 BF16 AIV 替代。
+2. 使用 06P 的 A2 组装镜像和元数据、06M 的八路顺序和 Engram 节点。只用同一个镜像 ID，复用原 Docker 及运行时。若缺少 `hidden-sum` 或其他能力标签，不重建，先报告。先跑确定性原生求和，再跑 AIV + 固定顺序 FP32 累加的 Gather。候选同时改变展开模式和求和方法，只能报告组合效果。每个进程内部各测 off、fused、single。
 
 ```bash
 set -euo pipefail
 umask 077
-: "${ROUND:?新整数轮号}" "${DEVICES:?已分配的 A2 八路}"
-OUT="$PWD/runs/06r-chain-r$ROUND"
+: "${ROUND:?新整数轮号}" "${IMG_H:?A2 原组装镜像}" "${MODEL_DIR:?1214 元数据}"
+: "${DEVICES:?八路原顺序}" "${NODES:?原八路节点顺序}"
+OUT="$PWD/runs/06r-sum-r$ROUND"
 test ! -e "$OUT"
 mkdir -p "$OUT"
-for mode in inherit aiv-gather aiv-fp32; do
-  env -u MODEL_DIR ./bench8.sh quick-check --soc a2 --version 0.35 --offline \
-    --docker "${DOCKER_BIN:-docker}" --runtime "${RUNTIME:-auto}" --devices "$DEVICES" \
-    --comm-world 8 --ep-chain "$mode" --timeout 600 --output "$OUT/$mode"
+DOCKER_BIN=${DOCKER_BIN:-docker}
+PROFILE=fast-qb-wo-tail-ep
+ID=$("$DOCKER_BIN" image inspect "$IMG_H" --format '{{.Id}}')
+test "$("$DOCKER_BIN" image inspect "$ID" --format '{{index .Config.Labels "io.dsv41.hidden-sum"}}')" = 1
+common=(--soc a2 --version 0.35 --offline --docker "$DOCKER_BIN" --runtime "${RUNTIME:-auto}"
+        --devices "$DEVICES" --engram-nodes "$NODES" --image "$ID" --profiles "$PROFILE"
+        --kernel-cores 20 --weights dummy --model "$MODEL_DIR" --draft graph
+        --tokens 256 --repeat 4 --lengths 128,2048 --seed 77 --temperature 1 --memory 0.90
+        --context 8192 --prepare-t6 compare --prepare-cpu --prepare-events --diagnose --triton-cache --timeout 1800)
+for sum in native gather; do
+  mode=deterministic
+  if [[ "$sum" == gather ]]; then mode=aiv; fi
+  ./bench8.sh run "${common[@]}" --hccl-mode "$mode" --sum-method "$sum" --output "$OUT/$sum"
+  python3 -B - "$OUT/$sum/$PROFILE" "$OUT/$sum-paired.json" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0,'deploy/ascend')
+from b3_compare import summary, save
+folder=Path(sys.argv[1])
+save(Path(sys.argv[2]),summary(folder,8,folder.name))
+PY
 done
 ```
 
-从各组 `quick.json` 的 `cases` 报告 reduce_link、route、route_reduce、route_reduce2、even、even_reduce、even_reduce2 的最大 rank P50 和最大 rank P95（µs）。主要比较两次 route_reduce 是否均胜过 inherit，再看均匀路由下变化。联合测试仅用于判断通信在计算间隙是否仍有收益。回报 `dsv41-910-a2-R<轮号>-06r-pre.txt`，若无空闲八路先交只读结果。
+3. 先看各自的双长度贪心、8 rank 覆盖和回退、四种子 `same_output` 及 `same_counters`。再跨进程按 `prepare.jsonl` 的 mode、prompt、seed、tokens、temperature 对齐四条检查与 24 条计时，比较输出摘要和计时请求的计数及间隔数。方法间数值分歧须单列，即使各自可复现也不能当作等价提速。确认实际 HCCL 环境和 `inspection.json` 的 hidden_sum 覆盖。任一进程出错不自动重试，保留已完成数据与首错。
+4. 主指标为 single 的两长度 mean、P95、接受长度、四个配对种子的步时差与独立诊断 target / draft。另给 off、fused 和各组最慢 rank 的主机查表时间。若两进程主机状态不同，报告混杂因素，不跨慢态推断通信收益。回报 `dsv41-910-a2-R<轮号>-06r-sum.txt`。本轮不扩展到真实权重。
 
 ## A3 子代理 · 07C 八路 dummy 整模
 
@@ -80,7 +99,30 @@ PY
 
 ---
 
-## 已完成 · 06Q 与 07B 的复现步骤（不再执行）
+## 已完成 · 06R 预检、06Q 与 07B 的复现步骤（不再执行）
+
+## A2 主代理 · 06R 预检
+
+06Q 采样校验通过，整步没有提速。保留 06P。下一项融合验证需要先从已有诊断分清 T6→T5 和 T5→T6 的时间。并行做下面两项，一项只读历史文件，一项独占八路。无需重编、启动模型或重跑 06Q。
+
+1. 从 06P、06Q 的 `one/summary.json` 提取两个长度下 single 与 off 的 target、between、draft、before，另给出四种子配对的 single 整步差（候选减基线）。缺项直接标明，独立诊断与正式计时不相减。把 between 和 draft 分开给出，不能把整段时间算成采样可节省时间。验证融合新代码另行发布。
+2. **八路 W4A8 与通信联合测试**。复用已通过一致性检查的两种求和方法，免去重复的通信单测。仅当 [AIV 单通信域条件](agent-bench8.md#无权重八路通信对照) 满足，且镜像未强制确定性时执行。若已有同组同版的三份联合数据，直接复查。
+
+```bash
+set -euo pipefail
+umask 077
+: "${ROUND:?新整数轮号}" "${DEVICES:?已分配的 A2 八路}"
+OUT="$PWD/runs/06r-chain-r$ROUND"
+test ! -e "$OUT"
+mkdir -p "$OUT"
+for mode in inherit aiv-gather aiv-fp32; do
+  env -u MODEL_DIR ./bench8.sh quick-check --soc a2 --version 0.35 --offline \
+    --docker "${DOCKER_BIN:-docker}" --runtime "${RUNTIME:-auto}" --devices "$DEVICES" \
+    --comm-world 8 --ep-chain "$mode" --timeout 600 --output "$OUT/$mode"
+done
+```
+
+从各组 `quick.json` 的 `cases` 报告 reduce_link、route、route_reduce、route_reduce2、even、even_reduce、even_reduce2 的最大 rank P50 和最大 rank P95（µs）。主要比较两次 route_reduce 是否均胜过 inherit，再看均匀路由下变化。联合测试仅用于判断通信在计算间隙是否仍有收益。回报 `dsv41-910-a2-R<轮号>-06r-pre.txt`，若无空闲八路先交只读结果。
 
 ## A2 · 06Q 单卡草稿采样
 
