@@ -15,7 +15,7 @@ def multiplicity(matrix):
     return counts.reshape(*ids.shape[:2], 8, 48)
 
 
-def select(counts, live, order, slots):
+def select(counts, live, order, slots, by_rank=False):
     # The donor never gives away more than half of the pair's load difference.
     quota = np.maximum(0, live-live[..., np.arange(8)^1])//2
     hits = np.take_along_axis(counts, order if order.ndim == 4 else order[None], axis=3)
@@ -29,7 +29,7 @@ def select(counts, live, order, slots):
     changed = live-sent+sent[..., np.arange(8)^1]
     if not np.array_equal(changed.sum(-1), live.sum(-1)) or np.any(changed.max(-1)>live.max(-1)):
         raise ValueError('Invalid reassignment')
-    return changed.max(-1)
+    return changed if by_rank else changed.max(-1)
 
 
 def bounds(calibration, workload):

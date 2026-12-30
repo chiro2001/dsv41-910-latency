@@ -74,6 +74,10 @@ def main(args, window=None):
         stream.wait_stream(side)
         return z
 
+    if window and getattr(args, "online", False):
+        from online_pair import run
+        return run(args, window, rng, stream, side, node, shared)
+
     x = rand(12, 2560)
     bank = [(rand(48, 72, 5120, 32), scale(4608), rand(48, 80, 2304, 32),
              scale(5120), torch.randn((48, 4608), device="npu"))]
