@@ -47,3 +47,12 @@ class ScaleTest(unittest.TestCase):
             with self.assertRaises(ValueError):summarize(dest)
             file.unlink()
             with self.assertRaises(ValueError):summarize(dest)
+
+    def test_selection(self):
+        select=module('selection').select
+        # Repeated token hits must count as a single expert. Owners rotate.
+        samples=[[[0,0,1],[48,49]],[[0,48],[0,48]],[[0,0,48],[0,1,48]]]
+        stats=select(samples,2)
+        self.assertEqual(stats['sample_p50'],(.5,2))
+        self.assertEqual(stats['sample_p95'],(2.,0))
+        self.assertEqual(stats['first_rank'],3)

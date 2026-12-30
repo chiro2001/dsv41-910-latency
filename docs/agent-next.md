@@ -1,4 +1,22 @@
-# 当前任务 · A2 06ZD 同步代码再补一次 AIV
+# 当前任务 · A2 06ZE 确定性开启时的小规约复核
+
+06ZD 已收。上一步短图不代表跨 rank 浮点一致性。继续仅在已授权且空闲的原八路验证，保持 HCCL_DETERMINISTIC=true，使用 06Z 参考目录。**只运行一次下面的脚本**，4 次独立短进程依次请求默认、AIV、AIV、默认。没有模型、编译或系统设置变化。限 480 秒。确认最新 main，若已做 06ZE 就待命。内网 A3 不参与。
+
+```bash
+set -euo pipefail
+umask 077
+: "${REF:?06Z result root}" "${DEVICES:?06ZB devices}" "${ROUND:?new round}"
+git rev-parse --short HEAD
+python3 -B probes/engine8/ep_scale/precision.py --reference "$REF" \
+    --output "$PWD/runs/06ze-r$ROUND" --devices "$DEVICES" \
+    --runtime "${RUNTIME:-auto}" --docker "${DOCKER_BIN:-docker}"
+```
+
+回传 `dsv41-910-a2-R<新轮号>-06ze.txt`，说明实际提交、退出状态和 precision.json 全部数值。若失败只报告首错和完成阶段。禁止关闭确定性或忽略一致性检查，不携带主机、设备编号、原路径或日志。之后待命。
+
+---
+
+## 已完成 · A2 06ZD 同步代码再补一次 AIV（不重复）
 
 06ZC 回执显示运行目录仍在 `3c275e2`。任务和 `--aiv` 同一提交 `02d3e7c` 发布。请先将执行目录同步到干净的最新 main，**在同一目录核对版本、脚本和选项**。任一步失败就停止，勿重复 inherit、勿改脚本或变更运行环境。设备及软件条件沿用 06ZB，限原八路空闲且仍获授权。若已通过 06ZD 则待命，内网 A3 不参与。
 
