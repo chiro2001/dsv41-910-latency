@@ -68,6 +68,122 @@ class Task06(unittest.TestCase):
         tail = argparse.Namespace(**vars(self.args), profile='fast-qb-wo-tail-ep', standalone=True)
         self.assertEqual(b.workload(tail)[1], 'fast-qb-wo-tail-ep')
 
+    def test_draft_sample_scope(self):
+        self.args.stage='one'
+        self.args.profile=b.PROFILES[1]
+        self.args.draft_sample=True
+        self.args.standalone=True
+        self.args.hccl_mode='inherit'
+        plan=self.plan()
+        cmd=b.shard_command(self.args, self.image, plan['devices'][:1], '/stage','/out','job')
+        self.assertIn('DSV41_DRAFT_SAMPLE=1',cmd)
+        self.assertNotIn('--draft-sample',cmd)
+        self.assertIn(b.SAMPLE_FILE,plan['files'])
+        self.assertIn(f'{b.host.ROOT / b.SAMPLE_FILE}:/opt/dsv41/{b.SHARD_FILE}:ro',cmd)
+        self.assertIn(f'{b.host.ROOT / b.SHARD_FILE}:/opt/dsv41/probes/engine8/base_shard910.py:ro',cmd)
+        for stage in ('two','four','eight'):
+            self.args.stage=stage
+            with self.assertRaisesRegex(ValueError,'standalone one'):
+                self.plan()
+        self.args.stage='one'
+        with self.assertRaisesRegex(ValueError,'one physical'):
+            b.shard_command(self.args,self.image, plan['devices'][:2], '/stage','/out','job')
+        for field,value in [('hccl_mode','deterministic'),('profile',b.PROFILE),('standalone',False)]:
+            with patch.object(self.args,field,value):
+                with self.assertRaisesRegex(ValueError,'standalone one'):
+                    self.plan()
+        self.args.draft_sample=False
+        self.assertNotIn(b.SAMPLE_FILE,self.plan()['files'])
+
+    def test_sample_overlay_and_missing_capture(self):
+        import b3_sample_diff as q
+        self.args.stage='one'
+        self.args.profile=b.PROFILES[1]
+        self.args.standalone=True
+        self.args.hccl_mode='inherit'
+        base=self.plan()
+        self.args.draft_sample=True
+        trial=self.plan()
+        q.plans(base,trial)
+        with self.assertRaisesRegex(ValueError,'checkpoint'):
+            q.plans(base,dict(trial,checkpoint={}))
+        with self.assertRaisesRegex(ValueError,'Changed runner/'):
+            q.plans(base,dict(trial,files={**trial['files'],'runner/trace910.py':'bad'}))
+        fixture=self.root/'one'
+        dest=fixture/'bench'/q.PROFILE
+        dest.mkdir(parents=True)
+        row=dict(rank=0,bias_steps=list(range(5)),groups={
+            name:dict(physical=1,logical=8,rank=0) for name in ('tp','ep')})
+        shard=dict(physical=1,logical=8,soc='a2',profile=q.PROFILE,kernel_cores='20',
+                   snapshot=trial['checkpoint'],engram_nodes=trial['nodes'],shards=[row],
+                   kv_cache_memory_bytes=2**30)
+        for evidence in [None,dict(fields=162,prepare=5,sample=4),dict(fields=0,prepare=5,sample=5)]:
+            row['draft_sample']=evidence
+            (dest/'shard.json').write_text(json.dumps(shard))
+            with self.assertRaisesRegex(ValueError,'Missing draft sample'):
+                b.shard_summary(fixture,trial,1)
+        row['draft_sample']=dict(fields=162,prepare=5,sample=5)
+        (dest/'shard.json').write_text(json.dumps(shard))
+        with patch.object(b,'summary',return_value='valid'):
+            self.assertEqual(b.shard_summary(fixture,trial,1),'valid')
+        with self.assertRaisesRegex(ValueError,'Unexpected draft sample'):
+            b.shard_summary(fixture,base,1)
+
+    def test_draft_worker_hook_and_capture(self):
+        import runpy
+        from types import SimpleNamespace as NS
+        seen=[]
+        class Original:
+            def init_worker_extension(self):
+                seen.append('base')
+            def lx_shard(self):
+                return dict(rank=0)
+        stage=NS(ShardTiming=Original,install=lambda:None)
+        npu=NS(is_current_stream_capturing=lambda:False)
+        with patch.dict('sys.modules',{'base_shard910':stage,'torch':NS(npu=npu)}):
+            code=runpy.run_path(str(b.host.ROOT/b.SAMPLE_FILE))
+        wrapper=code['ShardTiming']()
+        bound=NS(ready=True,calls=[0,0],run=lambda kind,args,kw:kind)
+        code['_state'].update(binding=bound,fields=162)
+        with patch.dict(os.environ,{'DSV41_DRAFT_SAMPLE':'1'}), \
+             patch.dict(wrapper.init_worker_extension.__globals__,{'install_sample':lambda:seen.append('sampler')}):
+            wrapper.init_worker_extension()
+        self.assertEqual(seen,['base','sampler'])
+        with self.assertRaises(AssertionError):
+            wrapper.lx_shard()
+        bound.calls=[5,5]
+        self.assertEqual(wrapper.lx_shard(),dict(rank=0,draft_sample=dict(fields=162,prepare=5,sample=5)))
+        gate=code['Capture']({(16,):'standard'},bound,0)
+        self.assertEqual(gate[(16,)],'standard')
+        npu.is_current_stream_capturing=lambda:True
+        self.assertEqual(gate[(16,)](),0)
+        with self.assertRaises(AssertionError):
+            gate[(8,)]
+
+    def test_sample_pairing(self):
+        import b3_sample_diff as q
+        from copy import deepcopy
+        path=self.fixture('one',1)
+        data=b.read(self.root/'one'/'summary.json')
+        for arm in data['audit'].values():
+            arm.update(checked_steps=[63],long_checked_steps=[63])
+        rows=[json.loads(line) for line in (path/'prepare.jsonl').read_text().splitlines()]
+        self.assertTrue(q.checks(data))
+        with patch.object(q,'plans'),patch.object(q,'load',side_effect=lambda trial:
+                  (None,data,trial if trial else rows)):
+            test=deepcopy(rows)
+            self.assertTrue(q.compare(None,test)['gate_ok'])
+            test[0]['sha256']='b'*64
+            test[8]['sha256']='b'*64
+            test[8]['counters'][b.DRAFTS]+=1
+            test[9]['step_ms'].append(1.)
+            result=q.compare(None,test)
+            self.assertFalse(result['gate_ok'])
+            self.assertEqual([r['changed'] for r in result['changes']],
+                             [['sha256'],['sha256','counters'],['steps']])
+            with self.assertRaisesRegex(ValueError,'Unpaired'):
+                q.compare(None,test[::-1])
+
     def fixture(self, key, size):
         base = self.root/key
         folder = base/'bench'/b.PROFILE

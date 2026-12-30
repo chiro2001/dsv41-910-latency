@@ -29,6 +29,18 @@ EXTRA = ('probes/engine8/run.py', 'probes/engine8/shard910.py',
          'deploy/ascend/inside.sh')
 
 
+SAMPLE_FILE = 'probes/engine8/draft_sample910.py'
+SHARD_FILE = 'probes/engine8/shard910.py'
+
+
+def extras(a):
+    if not getattr(a,'draft_sample',False):
+        return EXTRA
+    require(a.stage in ('plan','one') and a.standalone and profile_of(a)==PROFILES[1]
+            and a.hccl_mode=='inherit', 'Draft sampler requires standalone one, tail-ep and inherit')
+    return (*EXTRA, SAMPLE_FILE)
+
+
 def profile_of(a):
     prof = getattr(a, 'profile', PROFILE)
     require(prof in PROFILES, 'Unsupported profile: ' + str(prof))
@@ -44,11 +56,20 @@ def workload(a):
 
 def shard_command(a, image_id, ids, metadata, dest, name):
     flags = host.runtime_flags(a, ids) + host.prepare_overlay()
-    for path in EXTRA:
+    if getattr(a,'draft_sample',False):
+        require(len(ids)==1, 'Expected one physical B3 rank')
+    for path in extras(a):
         src = host.ROOT / path
         require(src.is_file() and not src.is_symlink() and src.resolve().is_relative_to(host.ROOT)
                 and ':' not in str(src), 'Bad overlay file: '+path)
-        flags.extend(['-v', f'{src}:/opt/dsv41/{path}:ro'])
+        target = path
+        if getattr(a,'draft_sample',False):
+            if path == SHARD_FILE:
+                target = 'probes/engine8/base_shard910.py'
+            elif path == SAMPLE_FILE:
+                target = SHARD_FILE
+                flags.extend(['-e','DSV41_DRAFT_SAMPLE=1'])
+        flags.extend(['-v', f'{src}:/opt/dsv41/{target}:ro'])
     return [a.docker, 'run', '--pull=never', '--rm', '--name', name,
             '--network=host', '--ipc=host', '--ulimit', 'memlock=-1:-1', '--init',
             *flags, '-v', f'{metadata}:/weights:ro', '-v', f'{dest}:/results:rw',
@@ -58,6 +79,7 @@ def shard_command(a, image_id, ids, metadata, dest, name):
 
 
 def eight_command(a, image_id, dest):
+    require(not getattr(a,'draft_sample',False), 'No eight-rank sampler overlay')
     extra = workload(a)
     extra[0] = '--profiles'
     return [sys.executable, '-B', str(host.ROOT/'deploy/ascend/host.py'), 'run',
@@ -70,6 +92,7 @@ def eight_command(a, image_id, dest):
 
 
 def plan(a):
+    overlay = extras(a)
     ids = host.devices(a.devices)
     require(a.timeout > 0, 'Invalid timeout')
     nodes = host.engram_plan(a.nodes)
@@ -87,7 +110,7 @@ def plan(a):
     return dict(image_id=image['Id'], base=base, revision=host.revision(), devices=ids,
                 runtime=a.runtime, nodes=nodes, checkpoint=dummy_snapshot(a.model),
                 workload=workload(a), files={p:hashlib.sha256((host.ROOT/p).read_bytes()).hexdigest()
-                                            for p in (*host.PREPARE_FILES, *EXTRA)})
+                                            for p in (*host.PREPARE_FILES, *overlay)})
 
 
 def read(path):
@@ -171,7 +194,14 @@ def shard_summary(first, inputs, size):
             and shard['snapshot']==inputs['checkpoint'] and shard['engram_nodes']==inputs['nodes']
             and shard['kv_cache_memory_bytes']==2**30, 'Unexpected partial-rank launch')
     require([x['rank'] for x in shard['shards']]==list(range(size)), 'Incomplete physical world')
+    sample = SAMPLE_FILE in inputs['files']
+    require(not sample or (size==1 and prof==PROFILES[1]), 'Unexpected sampler recipe')
     for x in shard['shards']:
+        if sample:
+            require(x.get('draft_sample')==dict(fields=162, prepare=5, sample=5)
+                    and x.get('bias_steps')==list(range(5)), 'Missing draft sample checks or capture')
+        else:
+            require('draft_sample' not in x, 'Unexpected draft sample overlay')
         for key in ('tp','ep'):
             group = x['groups'][key]
             require((group['physical'],group['logical'],group['rank'])==(size,8,x['rank'])
@@ -280,6 +310,7 @@ def main():
     p.add_argument('--runtime',choices=('auto','manual','ascend'),default='auto')
     p.add_argument('--profile',choices=PROFILES,default=PROFILE)
     p.add_argument('--hccl-mode',choices=('inherit','default','aiv','deterministic'),default='inherit')
+    p.add_argument('--draft-sample', action='store_true',help='One B3 dummy shard only, draft sampler probe')
     p.add_argument('--standalone',action='store_true',
                    help='Run a single stage (e.g. four or eight) without requiring prior stages in --output')
     p.add_argument('--timeout',type=int,default=1800)

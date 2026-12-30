@@ -1,23 +1,46 @@
-# 当前任务 · A3 16-DIE 八路归约/拓扑快测（07B）（A2 06P 已完成待命）
+# 当前任务 · A2 主代理 06Q 与 A3 子代理 07B
 
-**最新进展摘要：**
-- **A2 侧（已完成待命）**：`06P`（R72，健康会话 `off 18.35 / 18.49 ms`）已验收：单卡 `fast-qb-wo-tail-ep` 全绿（`greedy_match=True`、`checked=63`、4 种子 `same_output/same_counters` 全 `True`），`single 9.94 / 10.95 ms`、`fused 10.00 / 10.94 ms`，对照 `overlap-ep`（`10.04 / 11.04 ms`）单卡净省 `~0.10 / 0.09 ms`，分段 `before 0.03 / target 9.43 / between 0.36 / draft 1.18 ms`。A2 暂无需新操作，等待下一项单卡图内融合方案发布。
-- **A3 16-DIE 侧（当前 P0：`07B`）**：`07A`（R71）已收齐并确认两项极佳结论与一项高价值优化点：
-  1. **零慢卡退化**：`host` 面板 8 路全项健康（`uva_pair 19.0 µs`, `local2m 36.1 µs`, `graph2m 165.5 µs`, `wall_stage 270.3 µs`, 最差比值 `≤1.204×`），不存在 A2 式慢卡退化；
-  2. **确定性归约零开销**：`HCCL_DETERMINISTIC=true` 相对 `inherit` 为 `5.122 vs 5.146 ms`（`-0.5%`，`added_ms` 差 `<0.3%`），且回放与跨 rank 100% 稳定一致；
-  3. **核心抓手**：A3 八路默认 `reduce88` 高达 **`5.15 ms`（`58.5 µs/call`）**，比 A2（`3.75 ms`）反而多花 `1.4 ms`。下一项 **`07B`** 用既有 `comm-check` 在 2–3 分钟内直接定位 **AIV 展开模式、`aiv-gather` 以及 4 卡×2 DIE vs 8 卡×1 DIE 拓扑** 能否立省 `1.5–2.5 ms/step`！
+两台机器独立并行。主代理先派发 07B，随后在 A2 执行 06Q。双方使用干净的 main 副本，确认分配和空闲情况，分别使用新轮号、独立输出目录。已完成的阶段只复核原数据，运行中的任务不重启。禁止加载真实权重、重建镜像、清缓存和改系统设置。任一方向失败不阻断另一方向。每项保留成功数据和第一条错误，禁止循环重试。只汇报脱敏信息。
 
-请确保工作树为干净的最新 `main`（注意 A3 `07A` 运行在旧 `c94785c-dirty`，执行 `07B` 前请拉取最新 `main` 干净副本）。禁止加载真实权重、清缓存、改系统设置或重建镜像。已完成项（A2 `06F–06P`、A3 `07A`）不重跑。
+## A2 · 06Q 单卡草稿采样
+
+**P0** 使用 06P 同一块获准的 910B3。复用原来 0.35 openEuler 组装镜像、首个设备、原节点顺序与 1214 元数据。先在本机定位 06P 根目录 `REF06P`，其中应有 `one/inputs.json` 及 `one/summary.json`。保持原容器运行时选项。只需一次 dummy 引擎启动，首次 Triton 编译可能花费时间。
+
+本轮只改 T5 采样。把五个位置的无状态随机数与首轮 16 个概率块并行生成，后续细采样读取已写入的舍入后 logits。五次条件概率计算依序执行。主干验证、拒绝采样、通信、输入准备和其余权重均按 06P 运行。仅允许 1 个物理 rank，逻辑 TP8+EP8，20 核，BS1，K5。脚本在准备阶段验证 6 组输入各 27 项结果，检查捕图中 5 次 prepare 和 5 次 sample。采样改动对 off、fused、single 三组同时生效，必须分别对照 06P 同名组。
+
+```bash
+set -euo pipefail
+umask 077
+: "${REF06P:?原 06P 根目录}" "${ROUND:?新轮号}" "${IMG_H:?原组装镜像}"
+: "${MODEL_DIR:?原元数据目录}" "${DEVICES:?原顺序}" "${NODES:?原顺序}"
+export IMG_H MODEL_DIR DEVICES NODES
+OUT="$PWD/runs/06q-r$ROUND"
+test ! -e "$OUT"
+mkdir -p "$OUT"
+flags=(--output "$OUT" --profile fast-qb-wo-tail-ep --standalone --draft-sample --timeout 900)
+# 若 06P 显式指定了 --runtime 或 --docker，在 flags 中原样补上。
+python3 -B deploy/ascend/b3_compare.py plan "${flags[@]}" >"$OUT/plan.json"
+python3 -B deploy/ascend/b3_sample_diff.py "$REF06P" --plan "$OUT/plan.json"
+python3 -B deploy/ascend/b3_compare.py one "${flags[@]}"
+python3 -B deploy/ascend/b3_sample_diff.py "$REF06P" --trial "$OUT" | tee "$OUT/paired.json"
+```
+
+1. 预检不通过就停，报告不一致字段。禁止修改 06P 证据、放宽断言或自动重跑基线。
+2. 核对 `DRAFT_SAMPLE_CHECK`、`DRAFT_SAMPLE_CAPTURE` 与 `shard.json`。报告 4 条贪心检查和 24 条计时记录的跨轮配对，含时延间隔数、输出、一致性计数。若 `gate_ok=false`，保留差异的模式、长度、种子和字段，回退 06P。
+3. 给出两个长度的 single 均值、P95、归一吞吐、接受长度、四个种子的差值以及两轮 target、between、draft 分段。另报 off 和 fused 是否同向变化。正式数据与独立诊断分开。跨进程结果只作观察。不得据此扩至多卡或推算八路收益。
+4. 回报 `dsv41-910-a2-R<轮号>-06q.txt` 后等待下一阶段。若启动失败，注明预检、编译、捕图、数值检查或引擎运行中的首个失败点。
 
 ---
 
-## A3（16-DIE）· 07B 八路 HCCL 展开模式 + Gather 精度 + 拓扑对照快测（~2–3 分钟）
+## A3（16-DIE）· 07B 八路 HCCL 展开模式 + Gather 精度 + 拓扑对照快测
 
-**P0** 在 16-DIE A3 环境上，拉取最新干净 `main`，复用已有 `v0.35.0rc1-a3-openeuler` 基础镜像，零权重、零重编。先只读运行 `npu-smi info` 与 `npu-smi info -t topo`（仅本地判断卡内/跨卡拓扑与空闲情况，不把原始拓扑矩阵或物理卡号写入回传文本）：
+两套布局可以共用部分 DIE，须依次独占测量。精度对照不要传 `--hccl-mode`，容器内不能强开 `HCCL_DETERMINISTIC=true`。若已强开，保留其他结果并报告冲突，不修改系统设置。07A 的 5.176 ms 是连续 88 次归约的微测结果。请同时报告与计算交错时的增量 `added_ms`，实际整步留到 07C 验证。
+
+**P0** 在 16-DIE A3 环境上，拉取最新干净 `main`，复用已有 `v0.35.0rc1-a3-openeuler` 基础镜像，不加载权重，不重建镜像。先只读运行 `npu-smi info` 与 `npu-smi info -t topo`（仅本地判断卡内/跨卡拓扑与空闲情况，不把原始拓扑矩阵或物理卡号写入回传文本）：
 
 1. **`07B-1`（展开模式对照，~45s）**：在 `07A` 同一组空闲 8 DIE（`A3_DEVICES`）上执行默认 `comm-check`（自动做 `inherit` vs `aiv`/`default` 四轮 ABBA，并打印各自实际 `HCCL_OP_EXPANSION_MODE`）。
-2. **`07B-2`（Gather/FP32 精度与速度对照，~60s）**：在同一组 `A3_DEVICES` 上执行 `comm-check --comm-precision`（ABBA 六轮对比 `aiv`、`aiv-fp32`、`aiv-gather` 的 88 次归约耗时、`added_ms` 与跨进程确定性）。
-3. **`07B-3`（可选拓扑对照，~45s）**：若本机 16 个 DIE 全部空闲，按本地 `npu-smi info -t topo` 构造与 `A3_DEVICES` 互补的另一组 8 DIE 布局 `A3_DEVICES_ALT`（即：若 `A3_DEVICES` 是 **4 卡×2 DIE**，则 `A3_DEVICES_ALT` 取 **8 卡×1 DIE**；反之亦然；若其余 DIE 有占用则跳过本项并说明），在 `A3_DEVICES_ALT` 上跑一次 `comm-check` 展开模式对照。
+2. **`07B-2`（Gather/FP32 精度与速度对照，~60s）**：在同一组 `A3_DEVICES` 上执行 `comm-check --comm-precision`（正反序各一轮，共六条记录，对比 `aiv`、`aiv-fp32`、`aiv-gather` 的 88 次归约耗时、`added_ms` 与跨进程确定性）。
+3. **`07B-3`（可选拓扑对照，~45s）**：若本机 16 个 DIE 全部空闲，按本地 `npu-smi info -t topo` 构造与 `A3_DEVICES` 不同的另一组 8 DIE 布局 `A3_DEVICES_ALT`（即：若 `A3_DEVICES` 是 **4 卡×2 DIE**，则 `A3_DEVICES_ALT` 取 **8 卡×1 DIE**；反之亦然；若其余 DIE 有占用则跳过本项并说明），在 `A3_DEVICES_ALT` 上跑一次 `comm-check` 展开模式对照。
 
 ```bash
 set -euo pipefail
@@ -36,7 +59,7 @@ python3 -B deploy/ascend/feedback.py --comm "$OUT/comm-exp/comm.json" --soc a3 -
 # 2) aiv vs aiv-fp32 vs aiv-gather 对照
 env -u MODEL_DIR ./bench8.sh comm-check "${common[@]}" --devices "$A3_DEVICES" --comm-precision --output "$OUT/comm-prec"
 python3 -B deploy/ascend/feedback.py --comm "$OUT/comm-prec/comm.json" --soc a3 --round "$ROUND" --dest "$OUT/comm-prec-report"
-# 3) 可选：若 16 DIE 均空闲且已设置互补拓扑 A3_DEVICES_ALT（4卡x2DIE <-> 8卡x1DIE）
+# 3) 可选：若 16 DIE 均空闲且已设置另一拓扑 A3_DEVICES_ALT（4卡x2DIE <-> 8卡x1DIE）
 if [[ -n ${A3_DEVICES_ALT:-} ]]; then
     env -u MODEL_DIR ./bench8.sh comm-check "${common[@]}" --devices "$A3_DEVICES_ALT" --output "$OUT/comm-alt"
     python3 -B deploy/ascend/feedback.py --comm "$OUT/comm-alt/comm.json" --soc a3 --round "$ROUND" --dest "$OUT/comm-alt-report"
@@ -44,10 +67,10 @@ fi
 ```
 
 - **A3 汇报要点**（命名 `dsv41-910-a3-R<轮号>-07b.txt`，脱敏，不泄露主机名、物理卡号、路径或原始拓扑矩阵）：
-  1. `07B-1`：`inherit` 与对照模式（标明是 `aiv` 还是 `default`，及两侧 `HCCL_OP_EXPANSION_MODE` 值）的两轮 `mean_ms / p50_ms / p95_ms / us_per_call / added_ms`，明确给出最优展开模式。
-  2. `07B-2`：`aiv`、`aiv-fp32`、`aiv-gather` 各自两轮 `mean_ms / p50_ms / p95_ms / us_per_call / added_ms`、`consistent_across_passes`、`fp_ref_mismatches`（判断 `aiv-gather` 是否同时具备最快速度与 100% 确定性）。
+  1. `07B-1`：`inherit` 与对照模式（标明是 `aiv` 还是 `default`，及两侧 `HCCL_OP_EXPANSION_MODE` 值）的两轮 `mean_ms / p50_ms / p95_ms / us_per_call / added_ms`，从原始 comm.json 的 env 读取实际生效的设置。按 added_ms 和 P95 一起判断。
+  2. `07B-2`：`aiv`、`aiv-fp32`、`aiv-gather` 各自两轮 `mean_ms / p50_ms / p95_ms / us_per_call / added_ms`、`consistent_across_passes`、`fp_ref_mismatches`。单独报告重复性、跨 rank 一致性和相对 FP32 参考的偏差。
   3. `07B-3`：仅以抽象标签标明 `A3_DEVICES` 与 `A3_DEVICES_ALT` 分别属于 `4-card x 2-die` 还是 `8-card x 1-die`，给出两套拓扑在最快展开模式下的 `mean_ms / p50_ms / added_ms` 对比（若因其他 DIE 占用跳过则注明）。
-  4. 顺带只读汇报本机是否已有组装好的 A3 引擎镜像（仅报镜像标签/特性摘要，不报路径）及可用 dummy 元数据目录状态，便于下一步直接启动 `07C` A3 八路 dummy 引擎基线。完成后待命，不重试。
+  4. 顺带只读汇报本机是否已有组装好的 A3 引擎镜像，核对 `weights-v2`、`hidden-sum`、`hccl-mode`、`hccl-deterministic` 标签及可用 dummy 元数据状态，便于下一步直接启动 `07C` A3 八路 dummy 引擎基线。完成后待命，不重试。
 
 ---
 
