@@ -84,9 +84,13 @@ def _shared_intervals(cycles):
     target=('MoeGating','lx_nz_tri','lx_nz8_act',('lx_tokdown','lx_tri_down'),'lx_nz8_sum')
     draft=('MoeGating','lx_nz5_quant','lx_nz5_up','lx_nz5_act','lx_nz5_pad','lx_nz5_sum')
     w8=('DynamicQuantV2','lx_share_up','DequantSwigluQuant','lx_share_down')
+    d84=('DynamicQuantV2','lx_share_limited_up','DequantSwigluQuant','sd84')
     # Only the T6 dual gate has already quantized the shared input.
     limited=('lx_share_limited_up','DequantSwigluQuant','lx_share_limited_down')
     split=any('lx_dual_gate' in r[1] for r in cycles[0][1]) if cycles else False
+    resident=any('sd84' in r[1] for r in cycles[0][1]) if cycles else False
+    if resident and split:
+        return cycles,{}
     count=132 if split else 172
     trimmed=[]
     concurrent=[]
@@ -99,6 +103,10 @@ def _shared_intervals(cycles):
         omit=set()
         total=overlap=0.
         layers=[(i,draft if split else ep,w8) for i in gates]+[(i,target,limited) for i in dual]
+        if resident:
+            # windows() starts in target layer zero. The final three T5
+            # branches must still use both original shared projections.
+            layers=[(i,ep,d84 if j<40 else w8) for j,i in enumerate(gates)]
         for i,main,side in layers:
             end=i+len(main)+len(side)
             ordered=[]
@@ -317,7 +325,7 @@ def feedback(root, plan, profiles):
                         ('nz_w2',r'lx_tokdown|lx_nz5_pad|lx_tri_down'),
                         ('nz_act',r'lx_nz[58]_act'),
                         ('shared_up',r'lx_share_(limited_)?up'),
-                        ('shared_down',r'lx_share_(limited_)?down'),
+                        ('shared_down',r'lx_share_(limited_)?down|sd84'),
                         ('reduce','hcom_allReduce'),
                         ('rank_sum','lx_rank_order_sum'),
                         ('gather','hcom_allGather'),

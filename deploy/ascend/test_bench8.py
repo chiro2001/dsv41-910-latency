@@ -1248,6 +1248,13 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(meta['shared_records_per_cycle'],172)
         self.assertAlmostEqual(meta['shared_side_ms'],.2365)
         self.assertEqual(meta['shared_side_ms'],meta['shared_concurrent_ms'])
+        def shared84(records):
+            return [(t,k.replace('lx_share_up','lx_share_limited_up')
+                        .replace('lx_share_down','_Z4sd84ILi2ELi2ELi4EEv'),dt) for t,k,dt in records]
+        joint=shared84(raw[:440])+raw[440:]
+        self.assertEqual(main_intervals([(430,joint)]),result)
+        for mixed in (shared84(raw),shared84(raw[:429])+raw[429:]):
+            self.assertEqual(main_intervals([(430,mixed)]),[(430,mixed)])
         # Refuse to assign a partially missing, reordered or late branch.
         for replacement in [(5,'unknown',2),(5,'lx_share_down',5),(4,'lx_share_down',2)]:
             bad=raw.copy()
