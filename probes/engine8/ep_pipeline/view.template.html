@@ -1,0 +1,86 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>910C · 专家分支逐核时间线</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1440px;padding:22px 4%;background:#f6f7f3;color:#132e34;font:15px/1.6 system-ui,sans-serif}
+h1{font-size:clamp(22px,3vw,34px);letter-spacing:-.03em;margin:6px 0}
+small,footer{color:#53666c}header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap}
+nav,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0}
+select,button{font:inherit;padding:5px 9px;border:1px solid #b8c5c3;border-radius:6px;background:white;color:inherit}
+button{background:#15393d;color:white;cursor:pointer}
+section{background:white;border:1px solid #d9e1df;border-radius:10px;padding:12px 20px}
+#metrics{font:600 16px/1.6 system-ui;font-variant-numeric:tabular-nums}
+#details{display:block;background:#ecf2ef;padding:6px 10px;min-height:36px;font:14px/1.7 monospace}
+#chart{display:block;width:100%;height:810px}
+i{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:5px}
+#legend{font-size:13px}footer{margin:14px 0}b{font-weight:650}
+</style>
+<header><div><small>ASCEND 910C　 /　T6　 /　24 CUBE + 48 VECTOR</small>
+<h1>路由与共享专家 · 核内时间线</h1></div><button id="save">导出当前 Perfetto JSON</button></header>
+<nav><label>样本组 <select id="seed"></select></label><label>活跃专家 <select id="n"></select></label>
+<label>调度 <select id="mode"></select></label><label>显示 <select id="focus"><option value="all">全部 72 核</option><option value="cube">Cube</option><option value="vector">Vector</option><option value="shared">共享相关核</option></select></label></nav>
+<section>
+<div id="metrics"></div>
+<small>上方为无埋点图回放的每层中位数。下方为同配置诊断构建第 1 次采样。各轨道来自同一次启动。</small>
+<div id="legend" class="row"></div>
+<output id="details">在时间线上移动指针，查看每个逻辑核的阶段与起止 tick。</output>
+<canvas id="chart"></canvas>
+</section>
+<footer>单 DIE 局部测量，包含预量化共享支路和路由 W1、激活、W2。未包含 Gate、最终合并、规约、mHC 或模型调度。
+横轴用同设备 Event 标定，微秒为近似值。刻度零点取同次最早标记。标量发令区间可以有 DMA 和计算重叠。等待区间包含其他核仍在执行的时间，不能相加推断加速。
+首批值为上限，至少两个专家时为后批保留一个。18C 后批在第二次发布前反量化，24C 后批在发布后反量化。</footer>
+<script>
+const cases=/*DATA*/[], el=k=>document.getElementById(k), cv=el('chart')
+const paint=['#166587','#179480','#da8844','#a15a89','#bdc9c9']
+const keys=['路由与投影','共享支路','等待配对信号','全体会合或发布','准备、预留与收尾']
+el('legend').innerHTML=keys.map((t,i)=>'<span><i style="background:'+paint[i]+'"></i>'+t+'</span>').join('')
+function kind(t){return /join|wait all/.test(t)?3:/wait/.test(t)?2:/shared|scale/.test(t)?1:/W1|W2|pack/.test(t)?0:4}
+for(const field of ['seed','n','mode']){
+ const map=new Map(cases.map(c=>[c[field],field==='mode'?'首批 '+c.first+' · 后批 '+c.rest+'C':String(c[field])]))
+ for(const [k,v] of map)el(field).add(new Option(v,k))
+}
+el('mode').value=4;el('n').value=8
+const labels=i=>i<24?'C'+i:'V'+(i-24)
+const group=i=>[18,20,22,24,60,66,68,72].findIndex(x=>x>i)
+let active,hit=[]
+function draw(){
+ const c=active=cases.find(c=>['seed','n','mode'].every(k=>c[k]===+el(k).value)), f=el('focus').value
+ el('metrics').textContent='双流 '+c.base.toFixed(2)+' µs　 /　单次启动 '+c.mix.toFixed(2)+' µs　 /　差值 '+(c.mix>c.base?'+':'')+(c.mix-c.base).toFixed(2)+' µs　 ·　'+c.pairs+' 对'
+ const ctx=cv.getContext('2d'), w=cv.clientWidth,h=cv.clientHeight,d=devicePixelRatio
+ cv.width=w*d;cv.height=h*d;ctx.scale(d,d);ctx.font='11px monospace'
+ const ids=c.starts.map((_,i)=>i).filter(i=>f==='all'||(f==='cube'&&i<24)||(f==='vector'&&i>=24)||(f==='shared'&&((i>=18&&i<24)||i>=60)))
+ const step=(h-40)/ids.length,end=Math.ceil(Math.max(...c.starts.map(r=>r.at(-1)))/c.rate/10)*10, scale=(w-65)/end
+ const x=t=>43+t*scale/c.rate
+ hit=[]
+ for(let j=0;j<=end;j+=w<720?20:10){
+  ctx.fillStyle='#dae4e1';ctx.fillRect(43+j*scale,26,1,h-30)
+  ctx.fillStyle='#425968';ctx.fillText(j+(j?'':' µs'),40+j*scale,17)
+ }
+ ids.forEach((i,k)=>{
+  let y=30+k*step,row=c.starts[i]
+  ctx.fillStyle='#334e56';ctx.fillText(labels(i),3,y+step*.5+3)
+  const tags=c.names[group(i)]
+  tags.forEach((name,j)=>{
+   let a=x(row[j]),b=x(row[j+1])
+   ctx.fillStyle=paint[kind(name)]
+   if(b>a)ctx.fillRect(a,y,b-a,step-1.5)
+   if(step>=18&&b-a>ctx.measureText(name).width+8){ctx.fillStyle='#fff';ctx.fillText(name,a+3,y+step*.5+3)}
+   hit.push({a,b,y,step,text:labels(i)+'   '+name+'   '+row[j]+' → '+row[j+1]+' ticks   ≈ '+((row[j+1]-row[j])/c.rate).toFixed(2)+' µs'})
+  })
+ })
+}
+cv.onpointermove=e=>{const r=hit.find(o=>e.offsetX>=o.a&&e.offsetX<o.b&&e.offsetY>=o.y&&e.offsetY<o.y+o.step);el('details').textContent=r?r.text:'当前指针处没有标记区间'}
+el('save').onclick=()=>{
+ const traceEvents=[],c=active
+ c.starts.forEach((row,i)=>{
+  traceEvents.push({ph:'M',pid:1,tid:i+1,name:'thread_name',args:{name:labels(i)}})
+  c.names[group(i)].forEach((name,j)=>{
+   const a=row[j],b=row[j+1]
+   traceEvents.push({name,pid:1,tid:i+1,ts:a/c.rate,...(b>a?{ph:'X',dur:(b-a)/c.rate}:{ph:'i',s:'t'}),args:{start_tick:a,end_tick:b,approximate_ticks_per_us:c.rate}})
+  })
+ })
+ const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([JSON.stringify({traceEvents})],{type:'application/json'}));link.download='ep8-'+c.seed+'-'+c.n+'-'+c.mode+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),2000)
+}
+document.querySelectorAll('select').forEach(x=>x.onchange=draw)
+window.onresize=draw;draw()
+</script></html>

@@ -1,8 +1,10 @@
-# 910C 单 DIE 的 EP8 专家流水实验
+# 910C EP8 专家流水与八路诊断
+
+[八路负载与分阶段尾差](../../../docs/ep8-tail.html) · [整层数据依赖与等待预测](DESIGN.md) · [72 核时间线，下载后离线打开](../../../docs/ep-lanes.html) · [路由、共享和 SIO 诊断](MEASURE.md)
 
 [三页 PDF](../../../docs/superkernel-pipeline.pdf) · [交互图，下载后离线打开](../../../docs/superkernel-pipeline.html) · [两层设计与早期实验](../../../docs/superkernel-schedule.md)
 
-本实验覆盖 T6 本地路由专家的 W1、SwiGLU、动态量化与 W2。每个逻辑 rank 有 48 个完整专家，6 个 token 各选 6 个不同专家。主路径保持不变。实验未包含共享专家、跨路通信和下一层。
+本实验覆盖 T6 本地路由专家的 W1、SwiGLU、动态量化与 W2。每个逻辑 rank 有 48 个完整专家，6 个 token 各选 6 个不同专家。主路径保持不变。本页早期实验未包含共享专家、跨路通信和下一层。后续的两支并行与 SIO 诊断单列。
 
 ## 20C 开测前的数据依赖
 

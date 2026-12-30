@@ -4,8 +4,12 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 BITMAP = HERE.parent / "ep_bitmap"
-sys.path.insert(0, str(HERE.parent / "ep_prefetch"))
-from emit import source as down_source  # noqa: E402
+_paths = sys.path[:]
+try:
+    sys.path.insert(0, str(HERE.parent / "ep_prefetch"))
+    from emit import source as down_source
+finally:
+    sys.path[:] = _paths
 
 
 def once(s, before, after, n=1):

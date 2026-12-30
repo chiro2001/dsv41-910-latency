@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${ASCEND_HOME_PATH:?Source the CANN environment first}"
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+dir=${1:-"$here/build/mix"}
+mkdir -p "$dir"
+compile() {
+    local suffix=$1
+    shift
+    python3 -B "$here/mix.py" "$dir/$suffix.asc" "$@"
+    bisheng -x asc --npu-arch=dav-2201 -O3 -fPIC -std=c++17 -shared \
+        -I"$ASCEND_HOME_PATH/include" -I"$root/moe" "$dir/$suffix.asc" -o "$dir/$suffix.so" \
+        -L"$ASCEND_HOME_PATH/lib64" -lascendcl -lruntime
+}
+compile mix &
+a=$!
+compile mix_ticks --trace &
+b=$!
+rc=0
+wait "$a" || rc=1
+wait "$b" || rc=1
+exit "$rc"

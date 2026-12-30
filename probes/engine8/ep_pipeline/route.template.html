@@ -1,0 +1,60 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>八路 EP8 · 路由分支尾差</title>
+<style>
+*{box-sizing:border-box}body{font:15px/1.65 system-ui,sans-serif;color:#153238;background:#f6f7f3;margin:auto;max-width:1130px;padding:24px 4%}
+h1,h2{margin:4px 0 12px;line-height:1.25}h1{font-size:clamp(24px,4vw,36px)}h2{font-size:18px}
+small,footer{color:#50646b}.flex{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:12px 0}
+section{background:white;border:1px solid #d9e1df;border-radius:10px;padding:16px 2%;margin:14px 0}
+select,button{font:inherit;border:1px solid #b8c5c3;border-radius:6px;background:white;color:inherit;padding:5px 9px}
+button{background:#15393d;color:white;cursor:pointer}
+#metrics{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(166px,1fr))}
+#metrics div{border-left:3px solid #179480;padding-left:12px}
+strong{display:block;font-size:25px;font-weight:600;font-variant-numeric:tabular-nums}
+canvas{width:100%;height:155px;display:block;cursor:crosshair}
+.r{display:grid;grid-template-columns:58px 60px minmax(90px,1fr) 68px;font:14px monospace;align-items:center;min-height:30px;text-align:center}
+.r:first-child{font-family:system-ui}.bar{display:flex;height:17px}.bar i{display:block}#keys{font-size:13px}
+label{white-space:nowrap}output{font-variant-numeric:tabular-nums}footer{font-size:14px}
+</style>
+<small>ASCEND 910C　 /　8 DIE　 /　TP8 + EP8　 /　T6</small>
+<h1>哪些层在等最忙的专家分片？</h1>
+<div class="flex"><label>输入长度 <select id="prompt"><option>128</option><option>2048</option></select></label>
+<label>保留步序 <select id="step"></select></label><label>层 <select id="layer"></select></label><button id="worst">跳到本步最大尾差</button></div>
+<section><h2>当前长度的全部样本</h2><div id="metrics"></div>
+<small id="summary"></small></section>
+<section><h2>本步 40 层的路由分支尾差</h2>
+<small>每层用同一路的 W1 入口至 W2 收尾计时。柱高为最慢一路减八路平均，单位 tick。点选一层展开。</small>
+<canvas id="plot"></canvas>
+<div class="flex"><h2 id="sub"></h2><output id="difference"></output></div>
+<div id="keys" class="flex"></div><div id="bars"></div>
+<small>按耗时从长到短重新排序。悬停色块查看时长。每一路以自己的 W1 入口为零点，不能比较跨路起始时刻。</small></section>
+<footer>八路 vLLM 0.35 图内诊断 · 1214 W4A8 dummy · BS=1 · DSpark K=5 · 真实拒绝采样。每个请求去掉首尾各 3 步。活跃专家指当前一路中不同的专家数。仅展示主干路由分支，未计入共享、合并、规约及草稿。逐层尾差包含已被其他工作覆盖的时间，不代表端到端可回收时延。图中未保存路由 ID 或设备号。</footer>
+<script>
+const data=/*DATA*/{}, el=id=>document.getElementById(id),mean=x=>x.reduce((a,b)=>a+b,0)/x.length
+const names=['W1','间隔 1','激活和量化','间隔 2','W2'],colors=['#166587','#d9b289','#a15a89','#de8543','#179480']
+el('keys').innerHTML=names.map((k,i)=>'<span><b style="color:'+colors[i]+'">■</b> '+k+'</span>').join('')
+const series=()=>data[el('prompt').value],frame=()=>series()[+el('step').value],delta=(v,i=6)=>v[0][i]-mean(v.map(r=>r[i]))
+for(let i=0;i<40;i++)el('layer').add(new Option(i,i))
+function summary(){
+ el('step').replaceChildren(...series().map((x,j)=>new Option(j+1,j)))
+ const all=series().flat(),hits=all.filter(v=>v[0][0]===Math.max(...v.map(r=>r[0]))).length
+ const pct=i=>(100*mean(all.map(v=>delta(v,i)))/mean(all.map(v=>delta(v)))).toFixed(1)+'%'
+ el('metrics').innerHTML=[['最慢路属于最重负载组',hits+' / '+all.length],['路均活跃专家',mean(all.map(v=>mean(v.map(r=>r[0])))).toFixed(2)],['W1 占尾差',pct(1)],['W2 占尾差',pct(5)]].map(([k,v])=>'<div>'+k+'<strong>'+v+'</strong></div>').join('')
+ const ties=all.filter(v=>v.filter(r=>r[0]===Math.max(...v.map(t=>t[0]))).length>1).length
+ el('summary').textContent='共 '+series().length+' 步，'+ties+' 个层次样本存在多个并列最重分片。W1 和 W2 按同一最慢路与八路均值之差计算占比。'
+ worst()
+}
+function worst(){let d=frame().map(v=>delta(v));el('layer').value=d.indexOf(Math.max(...d));draw()}
+function draw(){
+ const l=+el('layer').value,f=frame(),v=f[l],a=f.map(x=>delta(x)),cv=el('plot'),w=cv.clientWidth,h=155,k=devicePixelRatio,g=cv.getContext('2d')
+ cv.width=w*k;cv.height=h*k;g.scale(k,k);g.font='11px monospace'
+ const scale=110/Math.max(...a)
+ a.forEach((m,i)=>{g.fillStyle=i===l?'#de8543':'#166587';g.fillRect(i*w/40+1,126-m*scale,w/40-2,m*scale);if(i===l||i%5===0)g.fillText(i,i*w/40,143)})
+ el('sub').textContent='第 '+l+' 层'
+ el('difference').textContent='尾差 '+delta(v).toFixed(1)+' tick · 最慢路 '+v[0][0]+' 个活跃专家'
+ el('bars').innerHTML='<div class="r"><span>序位</span><span>专家数</span><span>各阶段用时</span><span>tick</span></div>'+v.map((r,i)=>'<div class="r"><span>'+(i+1)+'</span><span>'+r[0]+'</span><div class="bar">'+names.map((n,j)=>'<i title="'+n+' '+r[j+1]+' tick" style="width:'+100*r[j+1]/v[0][6]+'%;background:'+colors[j]+'"></i>').join('')+'</div><span>'+r[6]+'</span></div>').join('')
+}
+el('prompt').onchange=summary;el('step').onchange=el('worst').onclick=worst;el('layer').onchange=window.onresize=draw
+el('plot').onclick=e=>{el('layer').value=Math.min(39,Math.floor(e.offsetX*40/el('plot').clientWidth));draw()}
+summary()
+</script></html>
