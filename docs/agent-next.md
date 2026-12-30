@@ -1,4 +1,27 @@
-# 当前任务 · A2 06W 只读复核 06V，内网 A3 已结束
+# 当前任务 · A2 06X 无模型的八路提交对照，内网 A3 已结束
+
+06W 已收。两个边界 80 和 87 分别在 T6→T5 和 T5→下一次 T6 的嵌入归约前。慢态 trace 在一个逻辑 rank 上出现约 100 ms 的不可见时间，其余七路在通信中等待。单看 trace 不能排除采集扰动，也不能证明是 PCIe 或 NUMA。
+
+**A2 主代理** 只有原八路仍获授权且空闲时，复用 06V 顺序运行一次下列快测。只做微测，禁用 profiler，不加载模型或真实权重，不启动整模，不改系统配置。内网 A3 继续待命，勿重启。使用原先能跑 host-path 的 v0.35 openEuler 基础镜像和容器运行时，缺资源或失败就反馈具体阻断。无需重建组装镜像。
+
+```bash
+set -euo pipefail
+umask 077
+: "${DEVICES:?原八路顺序}" "${ROUND:?新轮号}"
+OUT="$PWD/runs/06x-r$ROUND"
+test ! -e "$OUT"
+env -u MODEL_DIR ./bench8.sh quick-check --soc a2 --version 0.35 --offline \
+    --docker "${DOCKER_BIN:-docker}" --runtime "${RUNTIME:-auto}" --devices "$DEVICES" \
+    --host-path --launch-probe --timeout 420 --output "$OUT"
+```
+
+每路先做原 host-path 小测，再交替执行 24 次设备加法和一次包含同样 24 个加法的图回放。该部分没有通信、模型、Engram、事件打点和计时内的数据拷贝。各自 32 次，逐次校验结果。两段间设备状态可能发生变化，不能把探针对比直接外推到整步。
+
+回传一份 `dsv41-910-a2-R<新轮号>-06x.txt`。从 `launch.json` 摘录八个逻辑 rank 的 eager24 和 graph24 各自 wall / enqueue / drain / thread_cpu 的 P50、P95（单位 µs），从 `quick.json` 摘录 submit2m、graph2m、local2m、uva_pair、wall_hbm、wall_uva 的八路 P50。对照逻辑 rank 1 和其余路中位数，并标明现时最慢路。禁止回传原始路径、机器标识、设备及节点编号。完成后待命。
+
+---
+
+## 已完成 · A2 06W 只读复核 06V（不重复）
 
 已收 06V。**本次只处理已有数据**，不加载模型，不启动设备、采集、重编或新测试，不重试旧轮。内网 A3 继续停机待命，不拉起子代理。下文的单独开发机优化无需内网执行。
 

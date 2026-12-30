@@ -252,6 +252,7 @@ def standalone(a, base):
         if a.action=='quick-check':
             parameters+=[str(a.comm_world),a.soc]
             if a.host_path:parameters.append('--host-path')
+            if a.launch_probe:parameters.append('--launch-probe')
             if a.host_nodes is not None:parameters+=['--host-nodes',a.host_nodes]
             if a.host_cross is not None:parameters+=['--host-cross',a.host_cross]
             if a.host_register:parameters.append('--host-register')
@@ -323,6 +324,11 @@ def standalone(a, base):
     if a.action=='quick-check':
         from quick910 import collect
         out=collect(dest,a.comm_world,a.soc,a.host_path,a.ep_chain)
+        if a.launch_probe:
+            from quick910 import launch_summary
+            data=launch_summary(dest,a.comm_world)
+            (dest/'launch.json').write_text(json.dumps(data,allow_nan=False,indent=2)+'\n')
+            print('Launch wall/enqueue/drain/thread_cpu [P50,P95] us',json.dumps(data))
         if out.get('cross_nodes')!=(node_plan(a.host_cross,a.comm_world) if a.host_cross else None):
             raise ValueError('Worker crossover differs from requested plan')
         if out.get('host_register',False)!=a.host_register:
@@ -480,6 +486,8 @@ def main():
                    help='quick-check only: W4A8 projection and reduction chain on two or eight ranks')
     p.add_argument('--host-path',action='store_true',
                    help='quick-check only: compare pinned copies and the two T6 Engram lookups on UVA and HBM')
+    p.add_argument('--launch-probe',action='store_true',
+                   help='after --host-path, compare 24 local tasks with one graph replay')
     p.add_argument('--engram-nodes',help='Model runs: CPU node only during each Engram allocation, x keeps a rank unchanged')
     p.add_argument('--host-nodes',help='--host-path only: CPU NUMA node per logical rank, comma-separated')
     p.add_argument('--host-cross',help='--host-path with --host-nodes: second CPU node plan for a fixed-graph crossover')
@@ -581,6 +589,8 @@ def main():
     if a.sum_method!='native' and (a.action not in ('plan','check','build','all','run')
             or a.draft!='graph' or a.native_only):
         p.error('--sum-method requires a graph model benchmark with extensions enabled')
+    if a.launch_probe and (not a.host_path or a.host_cross is not None or a.host_register):
+        p.error('--launch-probe requires --host-path without cross or registration')
     if a.host_path and a.action!='quick-check':
         p.error('--host-path requires quick-check')
     if a.comm_world is not None and a.action not in ('comm-check','quick-check'):

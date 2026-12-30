@@ -82,7 +82,59 @@ def collect(path, world, soc, host_path=False, ep_chain=None):
     return summary(ranks,world,soc,host_path,ep_chain)
 
 
-def worker(path, world, soc, host_path=False, ep_chain=None, host_nodes=None, host_register=False, host_cross=None):
+def launch_samples(torch, stream, rank):
+    """Time the same small, ordered device updates with and without graph capture."""
+    from time import thread_time_ns
+    x=torch.zeros(1024,device='npu',dtype=torch.float32)
+    one=torch.ones_like(x)
+    def eager():
+        for _ in range(24):
+            x.add_(one)
+    for _ in range(3):
+        eager()
+    stream.synchronize()
+    graph=torch.npu.NPUGraph()
+    with torch.npu.graph(graph,stream=stream):
+        eager()
+    result={'eager24':[], 'graph24':[]}
+    # No events, rank barriers or CPU copies between start and completion.
+    # Reverse order at every pair so a steady drift affects both arms.
+    for j in range(REPEATS+4):
+        arms=(('eager24',eager),('graph24',graph.replay))
+        for key,fn in arms[::1 if j%2==0 else -1]:
+            x.fill_(rank)
+            stream.synchronize()
+            a=perf_counter_ns()
+            cpu=thread_time_ns()
+            fn()
+            b=perf_counter_ns()
+            stream.synchronize()
+            end=perf_counter_ns()
+            cost=thread_time_ns()-cpu
+            if j>=4:
+                result[key].append([b-a,end-b,cost])
+            require((x.cpu()==rank+24).all().item(),'Bad launch probe output')
+    return result
+
+
+def launch_summary(path,world):
+    result={}
+    for r in range(world):
+        row=json.loads((path/f'launch-{r}.json').read_text())
+        require(row.get('rank')==r and row.get('world')==world and
+                set(row['samples'])=={'eager24','graph24'},'Incomplete launch ranks')
+        result[str(r)]={}
+        for key,points in row['samples'].items():
+            require(len(points)==REPEATS and all(len(p)==3 and
+                    all(type(x) is int and x>=0 for x in p) for p in points),'Bad launch samples')
+            series=zip(*[(a+b,a,b,c) for a,b,c in points])
+            result[str(r)][key]={k:[round(median(v)/1000,2),round(sorted(v)[math.ceil(.95*len(v))-1]/1000,2)]
+                for k,v in zip(('wall','enqueue','drain','thread_cpu'),series)}
+    return result
+
+
+def worker(path, world, soc, host_path=False, ep_chain=None, host_nodes=None, host_register=False,
+           host_cross=None, launch_probe=False):
     r=int(os.environ['LOCAL_RANK'])
     require(0<=r<world and (host_path or (not host_register and host_nodes is None)),
             'Invalid host placement')
@@ -241,6 +293,13 @@ def worker(path, world, soc, host_path=False, ep_chain=None, host_nodes=None, ho
         if ep_chain:row['ep_chain']=ep_chain
         with (path/f'probe-{r}.json').open('x') as out:
             json.dump(row,out,allow_nan=False)
+        if launch_probe:
+            require(host_path and host_cross is None and not host_register,'Expected plain host path')
+            dist.barrier()
+            stream.synchronize()
+            samples=launch_samples(torch,stream,r)
+            with (path/f'launch-{r}.json').open('x') as out:
+                json.dump(dict(rank=r,world=world,samples=samples),out,allow_nan=False)
     finally:
         dist.destroy_process_group()
 
@@ -254,6 +313,7 @@ if __name__=='__main__':
     p.add_argument('--host-nodes')
     p.add_argument('--host-cross')
     p.add_argument('--host-register',action='store_true')
+    p.add_argument('--launch-probe',action='store_true')
     p.add_argument('--ep-chain',choices=CHAIN_MODES)
     a=p.parse_args()
-    worker(a.dir,a.world,a.soc,a.host_path,a.ep_chain,a.host_nodes,a.host_register,a.host_cross)
+    worker(a.dir,a.world,a.soc,a.host_path,a.ep_chain,a.host_nodes,a.host_register,a.host_cross,a.launch_probe)

@@ -31,6 +31,22 @@ class Quick(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
+    def test_launch_summary(self):
+        from quick910 import launch_summary
+        for r in range(2):
+            samples={k:[[1000*i,1000*(40-i),2000*r] for i in range(32)]
+                     for k in ('eager24','graph24')}
+            path=self.root/f'launch-{r}.json'
+            path.write_text(json.dumps(dict(rank=r,world=2,samples=samples)))
+        stats=launch_summary(self.root,2)
+        self.assertEqual(stats['0']['eager24']['wall'],[40.,40.])
+        self.assertEqual(stats['1']['graph24']['enqueue'],[15.5,30.])
+        self.assertEqual(stats['1']['graph24']['thread_cpu'],[2.,2.])
+        samples['graph24'].pop()
+        path.write_text(json.dumps(dict(rank=1,world=2,samples=samples)))
+        with self.assertRaises(ValueError):
+            launch_summary(self.root,2)
+
     def test_host(self):
         make(self.root/'host', True)
         a = probe(self.root, 'host', 1)
