@@ -53,6 +53,15 @@ class TestStepAudit(unittest.TestCase):
         z["swa_captures"]["1"] = 2
         self.assertRaises(ValueError, check_hc, h, "on")
 
+    def test_partial_w2(self):
+        h = detail()["hooks"]
+        h["pair109"]["dual119"] = 36
+        check_peer(h, "on", False, True)
+        self.assertRaises(ValueError, check_peer, h, "on", False)
+        for n in (0, 12, 35, 37, 120):
+            h["pair109"]["dual119"] = n
+            self.assertRaises(ValueError, check_peer, h, "on", False, True)
+
     def test_dual_and_peer(self):
         h = detail()["hooks"]
         check_peer(h, "on", False)

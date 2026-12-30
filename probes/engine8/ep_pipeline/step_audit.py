@@ -47,17 +47,21 @@ def check_hc(hooks, mode):
                 "入口逐位核对失败或调用次数不符")
 
 
-def check_peer(h, mode, dual):
+def check_peer(h, mode, dual, twin12=False):
     p = h["peer8"]
     require(p["groups"] == [7, 7] and p["merged"] == 120 and p["errors"] == p["diff"] == 0,
             "规约分组、覆盖或数值不符")
     require(p["calls"] == 0 if mode == "on" else p["calls"] > 0, "规约参考次数不符")
-    require(h["pair109"].get("dual119") == (120 if dual else None), "W2 分列覆盖不符")
+    require(not (dual and twin12), "W2 分列模式冲突")
+    captures = 120 if dual else 36 if twin12 else None
+    require(h["pair109"].get("dual119") == captures, "W2 分列覆盖不符")
     require(("neon117" in h) != dual, "草稿路径不符")
 
 
 def verify(root, reference, mode, variant):
+    require(variant in ("w2", "draft", "hc", "twin12"), "未知路径")
     dual = variant == "w2"
+    hc = variant in ("hc", "twin12")
     result = audit(root, reference, mode, True, 2 if dual else 4, not dual)
     rows = [json.loads((root / "canary.json").read_text())]
     rows += read_rows(root / "requests.jsonl") + read_rows(root / "prepare-events.jsonl")
@@ -66,9 +70,9 @@ def verify(root, reference, mode, variant):
     for i, row in enumerate(rows):
         counts = []
         for d in row["details"]:
-            check_peer(d["hooks"], mode, dual)
-            require(("hcpre123" in d["hooks"]) == (variant == "hc"), "入口路径不符")
-            if variant == "hc":
+            check_peer(d["hooks"], mode, dual, variant == "twin12")
+            require(("hcpre123" in d["hooks"]) == hc, "入口路径不符")
+            if hc:
                 check_hc(d["hooks"], mode)
             if not dual:
                 counts.append(check_draft(d, mode, i == 0))
@@ -84,6 +88,6 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("reference", type=Path)
     parser.add_argument("mode", choices=("on", "check"))
-    parser.add_argument("variant", choices=("w2", "draft", "hc"))
+    parser.add_argument("variant", choices=("w2", "draft", "hc", "twin12"))
     args = parser.parse_args()
     print(json.dumps(verify(**vars(args))))
