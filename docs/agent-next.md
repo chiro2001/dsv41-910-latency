@@ -1,4 +1,53 @@
-# 当前任务 · A2 06V 限时八路 FFN 诊断，A3 已结束
+# 当前任务 · A2 06W 只读复核 06V，内网 A3 已结束
+
+已收 06V。**本次只处理已有数据**，不加载模型，不启动设备、采集、重编或新测试，不重试旧轮。内网 A3 继续停机待命，不拉起子代理。下文的单独开发机优化无需内网执行。
+
+**A2 主代理** 在 06V 已完成的 `fast-qb-wo-tail-ep` 目录上执行一次。目标是确认独立 trace 的长间隔发生在 T6/T5 的哪一端，并核对正式计时的抖动及输出。不要把 96 ms 的 other 预先归为请求间隔、主机、通信或模型开销。对照 06R 的启动日志即可，不重跑。只读挂载，使用原有组装镜像，不挂设备、权重或网络。
+
+```bash
+set -euo pipefail
+: "${GROUP:?06V 已完成的 profile 目录绝对路径}" "${IMG:?06V 组装镜像}"
+DOCKER_BIN=${DOCKER_BIN:-docker}
+ID=$("$DOCKER_BIN" image inspect --format '{{.Id}}' "$IMG")
+"$DOCKER_BIN" run --rm --network=none -i -v "$GROUP:/group:ro" \
+    -v "$PWD/deploy/ascend:/analysis:ro" --entrypoint python3 "$ID" -B - <<'PY'
+import json, sys
+from pathlib import Path
+from statistics import mean, median
+sys.path.insert(0,'/analysis')
+import profile_gaps
+p=Path('/group')
+r=json.loads((p/'prepare.json').read_text())
+v=r['lengths']['128']
+print('pairs',v.get('same_output'),v.get('same_counters'),v.get('paired_ms_saved'))
+for line in (p/'prepare.jsonl').read_text().splitlines():
+    x=json.loads(line)
+    a=x.get('step_ms',[])
+    if a:
+        print(x['mode'],x['seed'],len(a),'mean/median/max',*[round(f(a),2) for f in (mean,median,max)],
+              'by step',[round(z,1) for z in a])
+for mode,sub in [('off',''),('single','prepare-trace')]:
+    rows=profile_gaps.read(p/sub/'operators/128',edges=True)
+    print(mode,'ranks',len(rows))
+    for rank,r in rows.items():
+        m=r['interior_mean']
+        print(rank,'window/p50/visible/uncovered/maxhole/uva/hcom',
+              *[round(x,2) for x in (m['window_ms'],r['interior_p50_ms'],m['visible_ms'],m['uncovered_ms'],
+                                     r['interior_max_gap_ms'],m['uva_ms'],m['hcom_ms'])])
+    for edge in ('80','87'):
+        x=[r['before_reduce'][edge] for r in rows.values()]
+        print(edge,'width/holes/median_holes',[round(mean(y[k] for y in x),3) for k in
+            ('window_ms','uncovered_ms','p50_uncovered_ms')])
+        print('top',[(a['before'][:72],a['after'][:72],round(a['ms_per_window'],2))
+                    for a in max(x,key=lambda t:t['uncovered_ms'])['top_gaps'][:3]])
+PY
+```
+
+请回传一份 `dsv41-910-a2-R<新轮号>-06w.txt`。汇总以上数值和 `boot_timeline.py` 的 06R→06V 最慢两段。仅用逻辑 rank，不传主机、路径及原始日志。若有已存 06R 的 CPU 或事件诊断，可附上 single 慢阶段。任一阶段缺失或失败只回已得到的部分与错误类别，之后待命。注意正式步时和独立 trace 的时长不能相减。FFN 等待已经与慢 rank 的计算重叠，单凭最慢 rank 轮换不能判定为主机访问异常。
+
+---
+
+## 已完成 · A2 06V 限时八路 FFN 诊断（不重复）
 
 **同一项任务只执行一次。** 本次仅改进离线解析。在跑或已完成 06V 的不重启、不重新测量。新解析器会在 `prepare-trace/operators/128/ep_skew.json` 自动生成统计，可直接读取。旧版按下方方式离线读取。
 
