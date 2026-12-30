@@ -7,7 +7,9 @@ from pathlib import Path
 import numpy as np
 
 
-def decode(root, record):
+def decode(root, record, grid=18):
+    if grid not in (18,24):
+        raise ValueError("Unexpected W1 grid")
     rank = record["rank"]
     start, end, digest = record["hooks"]["clock73"]
     if (type(rank) is not int or not 0 <= rank < 8 or type(start) is not int or type(end) is not int
@@ -19,7 +21,7 @@ def decode(root, record):
     blob = (root/f"clock_{rank}_{start}_{end}.bin").read_bytes()
     if hashlib.sha256(blob).hexdigest() != digest:
         raise ValueError("Ring digest changed")
-    ring = np.frombuffer(blob, dtype='<i8').reshape(40, cycles, 74, 6)
+    ring = np.frombuffer(blob, dtype='<i8').reshape(40, cycles, grid+56, 6)
     if not np.all(ring[..., 0] == np.arange(start+1, end+1)[None, :, None]):
         raise ValueError("Invocation generation mismatch")
     if (ring[..., 1].min() <= 0 or np.diff(ring[..., 1:5], axis=-1).min() < 0
@@ -38,9 +40,12 @@ def windows(x):
 
 def measure(x):
     # rank, layer, step, lane, marker
+    grid = x.shape[-2]-56
+    if grid not in (18,24):
+        raise ValueError("Unexpected W1 grid")
     mask = x[..., 0, 5]
     n = np.unpackbits(np.ascontiguousarray(mask).view(np.uint8).reshape(*mask.shape, 8), axis=-1).sum(-1)
-    up, act, down = [windows(x[..., v, :]) for v in (slice(18), slice(18, 54), slice(54, 74))]
+    up, act, down = [windows(x[..., v, :]) for v in (slice(grid), slice(grid, grid+36), slice(grid+36, None))]
     data = {"up": up[1]-up[0], "gap1": act[0]-up[1], "pack": act[1]-act[0],
             "gap2": down[0]-act[1], "down": down[1]-down[0], "total": down[1]-up[0]}
     if min(int(r.min()) for r in data.values()) < 0:

@@ -65,7 +65,8 @@ def scatter():
     clock.ticks[9]=first;
     clock.flush(local+ring+(((gen-1)%64)*40+layer)*LANES*128,0);
 #endif''')
-    return once(s, '    epoch.SetValue(0,gen);', '''    epoch.SetValue(0,gen);
+    return once(s, '    clock.mark(5);\n    epoch.SetValue(0,gen);', '''    clock.mark(5);
+    epoch.SetValue(0,gen);
     if(!lane && n>0) epoch.SetValue(2,epoch.GetValue(2)+n);''')
 
 

@@ -37,8 +37,8 @@ def validate(x):
     ordered(v[:, :, 18:], [1, 4, 5, 6, 9, 7, 8, 14])
 
 
-def load(root, rec):
-    route = decode(root, rec)
+def load(root, rec, grid=18):
+    route = decode(root, rec, grid)
     h = rec["hooks"]
     start, end, digest = h["edge_clock"]
     if [start, end] != h["clock73"][:2] or h["edge_capture"] != [120, 90]:

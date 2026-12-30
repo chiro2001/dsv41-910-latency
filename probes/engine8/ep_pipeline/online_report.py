@@ -9,6 +9,8 @@ def summary(path):
     a, b = (json.loads((path/f'rank{i}.json').read_text()) for i in range(2))
     if any(a[key] != b[key] for key in ['times', 'generation', 'aligned', 'steps']):
         raise ValueError('Mismatched peer report')
+    if a.get('skip_empty', False) != b.get('skip_empty', False):
+        raise ValueError('Mismatched notification protocol')
     steps = a['steps']
     times = np.array(a['times'], dtype=np.float64)
     if (times.shape != (5, steps) or not steps or not np.isfinite(times).all()
@@ -19,7 +21,7 @@ def summary(path):
     if (a['aligned'] % (10*steps) or a['aligned'] < 20*steps
             or a['generation'] != 2*steps + a['aligned']*3//5):
         raise ValueError('Missing alignment or return')
-    return dict(steps=steps, generation=a['generation'], start_barriers=a['aligned'],
+    return dict(skip_empty=a.get('skip_empty', False), steps=steps, generation=a['generation'], start_barriers=a['aligned'],
                 checked=a['checks']+b['checks'], returned=a['moved']+b['moved'],
                 columns=['original', 'notify', 'same_pair', 'online_ids', 'online_masks'],
                 ms=times.mean(1).round(5).tolist(),

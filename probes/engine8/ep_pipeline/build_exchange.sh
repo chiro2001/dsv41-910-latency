@@ -13,9 +13,12 @@ compile() {
 }
 compile scatter scatter &
 a=$!
+compile scatter scatter_sparse -DEP_SKIP_EMPTY &
+s=$!
 compile scatter scatter_ticks -DEP_TRACE &
 b=$!
 rc=0
 wait "$a" || rc=1
 wait "$b" || rc=1
+wait "$s" || rc=1
 exit "$rc"

@@ -49,6 +49,7 @@ def run(args, window, rng, stream, side, node, shared):
     candidate = load(args.lib/'online_route.so', False)
     schedule = library(args.lib/'online.so')
     scatter = exchange(args.lib/'scatter.so')
+    migrate = exchange(args.lib/'scatter_sparse.so') if args.skip_empty else scatter
     torch.npu.manual_seed(args.seed)
 
     def rand(*shape):
@@ -87,7 +88,8 @@ def run(args, window, rng, stream, side, node, shared):
         fn(stream.npu_stream, *(v.data_ptr() for v in tensors), 0, 1)
         stream.wait_stream(side)
         if mode:
-            scatter(stream.npu_stream, dy.data_ptr(), ts.data_ptr(), meta[48:].data_ptr(),
+            send = migrate if mode >= 2 else scatter
+            send(stream.npu_stream, dy.data_ptr(), ts.data_ptr(), meta[48:].data_ptr(),
                     window.local, window.remote, log[j].data_ptr(), j)
         return z
 
@@ -109,7 +111,7 @@ def run(args, window, rng, stream, side, node, shared):
     align_base = 12*1024*1024
     align_meta = torch.zeros(8, device='npu', dtype=torch.int32)
     align_count = 0
-    report = dict(steps=len(plan), checks=0, moved=0, times=[[] for _ in range(5)])
+    report = dict(skip_empty=args.skip_empty, steps=len(plan), checks=0, moved=0, times=[[] for _ in range(5)])
     for k, frame in enumerate(plan):
         # Changing which logical pair is represented is a test harness operation.
         for j in range(40):
@@ -185,6 +187,7 @@ if __name__ == '__main__':
     for name in ('lib', 'headroom', 'share', 'd84', 'workload', 'out'):
         p.add_argument('--'+name, type=Path, required=True)
     p.add_argument('--calibration', nargs='+', type=Path, required=True)
+    p.add_argument('--skip-empty', action='store_true')
     p.add_argument('--seed', type=int, default=710)
     p.add_argument('--pairs', type=int, default=3, choices=range(1, 15))
     args = p.parse_args()

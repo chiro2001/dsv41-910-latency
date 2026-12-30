@@ -1,0 +1,47 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EP8 · 一次图回放内的多核调度</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1100px;padding:30px 4%;font:16px/1.65 system-ui,sans-serif;color:#143244;background:#f4f6f6}
+h1,h2,p{margin:0 0 10px}h1{font-size:clamp(24px,4vw,36px);line-height:1.25}h2{font-size:18px}button{padding:4px 14px;background:white;border:1px solid #7192a0;border-radius:16px;font:inherit;color:inherit;cursor:pointer}button[aria-pressed=true]{color:white;background:#143244}
+header,nav,.key{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{justify-content:space-between}section{background:white;border-radius:16px;margin:16px auto;padding:20px;border:1px solid #dde5e5}
+small,footer,.note{font-size:14px;color:#4a6271}table{width:100%;font-variant-numeric:tabular-nums;border-collapse:collapse}
+td,th{text-align:right;border-bottom:1px solid #dde5e5;padding:6px 0}td:first-child,th:first-child{text-align:left}
+.row{display:grid;grid-template-columns:4em auto;gap:8px;margin:6px 0;align-items:center}
+.track{position:relative;height:32px;background:#f0f3f4;border-radius:4px}
+.bar{position:absolute;top:0;height:100%;display:grid;place-items:center;font-size:13px;font-weight:600;color:white;overflow:hidden;white-space:nowrap}
+.key span{font-size:13px;display:inline-flex;gap:5px;align-items:center}.key i{height:12px;width:12px;border-radius:3px}
+@media(max-width:600px){section{padding:12px}body{font-size:14px}.bar{font-size:10px}}
+</style>
+<header><small>910C · TP8 + EP8 · 主干 T6 · 1214 W4A8 dummy</small><nav>
+<button data-n="128">L128</button><button data-n="2048">L2048</button></nav></header>
+<h1>两支专家在哪里会合？</h1>
+<p>同一次图回放内，Gate、路由、共享、合并归约分开启动。每层选路由专家用时最长与最短的两路，分别以本路 Gate 入口为零，显示相对时刻的均值。</p>
+<div id="key" class="key"></div><div id="tracks"></div>
+<section><h2>两支专家与归约 · 平均 tick</h2><table id="stages"></table></section>
+<section><h2>从当前 Gate 到下一层 Gate · 平均 tick</h2><p class="note">保持当前层所选 rank，沿同一路追踪至下一层。30 处复用层有细分打点，另外 9 处单列整体时长。最后一层没有下一层。</p><table id="next"></table></section>
+<footer>真实拒绝采样，BS=1，K=5，每个输入长度两次请求。所有时差只在同一 DIE 内计算。空白区间可能包含其他计算、调度与插桩。共享激活段含前后调度开销。平均图不代表任意一次具体调度，重叠率按每次实际相交区间之和除以共享跨度之和。时标未覆盖完整 Attention、草稿及采样。</footer>
+<script>
+const data={"128":{"samples":1400,"long":{"gate":956.62,"to_route":114.7,"to_shared":2871.98,"upper":610.6,"swiglu_interval":408.51,"lower":511.5,"shared":1530.62,"route":4919.92,"up":2877.93,"pack":292.04,"down":1571.32,"gap1":124.97,"gap2":53.66,"route_gaps":178.63,"overlap":1530.62,"shared_late":0.0,"post_join":136.04,"merge":469.92,"ffn":6597.2,"shared_late_count":0,"shared_ends_before_w2":0,"end_margin_q10_q50_q90":[356.0,601.0,947.3],"ready_by_mid_w2":190,"ready_by_3q_w2":1295,"shared_overlap_fraction":1.0,"reuse":{"ffn":6597.35,"to_join":152.06,"join":1522.48,"remainder":1703.99,"total":9975.88},"other":{"ffn":6614.69,"remainder":6631.95,"total":13246.63}},"short":{"gate":967.46,"to_route":114.54,"to_shared":856.25,"upper":592.76,"swiglu_interval":426.77,"lower":333.28,"shared":1352.8,"route":1760.77,"up":827.69,"pack":279.0,"down":481.39,"gap1":116.71,"gap2":55.98,"route_gaps":172.69,"overlap":1018.58,"shared_late":334.22,"post_join":148.37,"merge":3258.41,"ffn":6583.77,"shared_late_count":1387,"shared_ends_before_w2":0,"end_margin_q10_q50_q90":[-591.2,-305.0,-114.0],"ready_by_mid_w2":0,"ready_by_3q_w2":0,"shared_overlap_fraction":0.75294,"reuse":{"ffn":6583.76,"to_join":149.99,"join":1527.34,"remainder":1714.68,"total":9975.77},"other":{"ffn":6601.08,"remainder":6646.01,"total":13247.09}}},"2048":{"samples":1440,"long":{"gate":955.28,"to_route":114.65,"to_shared":2994.05,"upper":610.47,"swiglu_interval":409.51,"lower":511.87,"shared":1531.85,"route":5098.04,"up":2996.65,"pack":290.69,"down":1631.71,"gap1":125.22,"gap2":53.78,"route_gaps":179.0,"overlap":1531.7,"shared_late":0.15,"post_join":136.32,"merge":471.33,"ffn":6775.77,"shared_late_count":2,"shared_ends_before_w2":0,"end_margin_q10_q50_q90":[373.0,652.0,1037.0],"ready_by_mid_w2":259,"ready_by_3q_w2":1333,"shared_overlap_fraction":0.9999,"reuse":{"ffn":6784.35,"to_join":135.9,"join":1723.98,"remainder":1695.28,"total":10339.5},"other":{"ffn":6770.83,"remainder":8687.43,"total":15458.26}},"short":{"gate":972.74,"to_route":114.64,"to_shared":834.88,"upper":601.85,"swiglu_interval":428.39,"lower":331.25,"shared":1361.49,"route":1744.66,"up":814.15,"pack":277.68,"down":479.0,"gap1":118.78,"gap2":55.05,"route_gaps":173.83,"overlap":1024.18,"shared_late":337.31,"post_join":148.21,"merge":3444.03,"ffn":6761.59,"shared_late_count":1433,"shared_ends_before_w2":0,"end_margin_q10_q50_q90":[-558.0,-319.5,-121.9],"ready_by_mid_w2":0,"ready_by_3q_w2":0,"shared_overlap_fraction":0.75225,"reuse":{"ffn":6770.35,"to_join":133.65,"join":1722.06,"remainder":1714.87,"total":10340.92},"other":{"ffn":6755.75,"remainder":8701.05,"total":15456.8}}}};
+const colors=['#24495e','#007569','#7554ab','#a65125','#3365b0','#694276','#41754a','#9c3959'];
+const labels=['mHC + Gate','W1','量化激活','W2','共享上投影','共享激活区间','共享下投影','合并与规约'];
+const by=id=>document.getElementById(id);
+by('key').innerHTML=labels.map((s,i)=>'<span><i style="background:'+colors[i]+'"></i>'+s+'</span>').join('');
+function show(n){
+ const d=data[n], max=Math.max(d.long.ffn,d.short.ffn);
+ document.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.n==n));
+ function line(title,bars){return '<div class="row"><span>'+title+'</span><div class="track">'+bars.map(([i,x,w])=>{
+ const desc=labels[i]+' · '+Math.round(w)+' tick';
+ return '<span class="bar" aria-label="'+desc+'" title="'+desc+'" style="left:'+100*x/max+'%;width:'+100*w/max+'%;background:'+colors[i]+'">'+(w/max>0.085?Math.round(w):'')+'</span>'}).join('')+'</div></div>'}
+ by('tracks').innerHTML=[d.long,d.short].map((s,i)=>{
+ const r=s.gate+s.to_route,u=s.gate+s.to_shared;
+ return '<section><h2>路由'+(i?'最短':'最长')+'的一路 · '+s.ffn+' tick</h2>'+
+ line('主流',[[0,0,s.gate],[1,r,s.up],[2,r+s.up+s.gap1,s.pack],[3,r+s.route-s.down,s.down],[7,s.ffn-s.merge,s.merge]])+
+ line('共享流',[[4,u,s.upper],[5,u+s.upper,s.swiglu_interval],[6,u+s.shared-s.lower,s.lower]])+
+ '<p class="note">共享分支有 '+(100*s.shared_overlap_fraction).toFixed(2)+'% 的跨度与路由重叠。共享下投影晚于 W2 结束的样本占 '+s.shared_late_count+' / '+d.samples+'。</p><p class="note">到 W2 时间窗口的 50% / 75% 时，共享下投影已结束的比例分别为 '+(100*s.ready_by_mid_w2/d.samples).toFixed(1)+'% / '+(100*s.ready_by_3q_w2/d.samples).toFixed(1)+'%。</p></section>'}).join('');
+ function table(id,rows){by(id).innerHTML='<tr><th>阶段</th><th>路由最长</th><th>路由最短</th></tr>'+rows.map(([s,k])=>'<tr><td>'+s+'</td>'+[d.long,d.short].map(z=>'<td>'+k.split('.').reduce((a,b)=>a[b],z)+'</td>').join('')+'</tr>').join('')}
+ table('stages',[['mHC 与 Gate','gate'],['Gate 后至 W1','to_route'],['W1','up'],['激活量化','pack'],['W2','down'],['两段启动间隔','route_gaps'],['共享分支全段','shared'],['两支重叠','overlap'],['共享晚于 W2 的部分','shared_late'],['两支结束至合并','post_join'],['合并与规约','merge'],['Gate 至规约结束','ffn']]);
+ table('next',[['复用层 FFN','reuse.ffn'],['至下层入口','reuse.to_join'],['下层融合段','reuse.join'],['融合段后至 Gate','reuse.remainder'],['复用层总计','reuse.total'],['其他层总计','other.total']]);
+}
+document.querySelectorAll('button').forEach(b=>b.onclick=()=>show(b.dataset.n));show('128');
+</script></html>

@@ -12,6 +12,10 @@ for name in run plan exchange; do
     if [[ $name == exchange && ${EP_RETURN_CLOCK:-0} == 1 ]]; then
         flags+=(-DEP_TRACE)
     fi
+    if [[ $name == exchange && ${EP_SKIP_EMPTY:-0} == 1 ]]; then
+        [[ ${EP_RETURN_CLOCK:-0} == 0 ]] || { echo "Empty frames lack return-clock marks" >&2; exit 2; }
+        flags+=(-DEP_SKIP_EMPTY)
+    fi
     bisheng "${flags[@]}" -x asc --npu-arch=dav-2201 -O3 -fPIC -std=c++17 -shared \
         -I"$ASCEND_HOME_PATH/include" -I"$root/moe" -I"$here" -I"$here/../comm8_fanout" \
         "$name.asc" -o "ep_$name.so" -L"$ASCEND_HOME_PATH/lib64" -lascendcl -lruntime &
