@@ -565,6 +565,8 @@ def report(root, requested=None, *, audit=False):
     if mode=='deterministic':
         require(isinstance(env,dict) and env.get('HCCL_DETERMINISTIC')=='true',
                 'Deterministic HCCL request missing in preflight')
+        if (plan.get('ep_prefetch') or {}).get('requested_expansion')=='AIV':
+            require(env.get('HCCL_OP_EXPANSION_MODE')=='AIV','AIV missing in preflight')
     elif mode!='inherit':
         require(isinstance(env,dict) and env.get('HCCL_OP_EXPANSION_MODE')==('AIV' if mode=='aiv' else None),
                 'HCCL mode mismatch in preflight')

@@ -193,6 +193,14 @@ class A3PolicyTests(unittest.TestCase):
             self.assertIn('DSV41_EP_SHARED_D84=1',cmd)
             self.assertIn('--worker-launch',cmd)
             self.assertNotIn('--a3-ep-allgather',cmd)
+            self.assertNotIn('HCCL_OP_EXPANSION_MODE=AIV',cmd)
+            a.ep_aiv=True
+            for profile in ('check',host.TAIL_EP):
+                host.run_one(a,[],Path(tmp),profile)
+                cmd=proc.call_args.args[0]
+                self.assertIn('HCCL_OP_EXPANSION_MODE=AIV',cmd[:cmd.index(a.image_id)])
+                self.assertIn('HCCL_DETERMINISTIC=true',cmd[:cmd.index(a.image_id)])
+                self.assertEqual(cmd[cmd.index('--hccl-mode')+1],'deterministic')
             a.kernel_cores='24'
             with self.assertRaisesRegex(ValueError,'Unexpected EP prefetch'):
                 host.run_one(a,[],Path(tmp),host.TAIL_EP)
@@ -220,6 +228,12 @@ class A3PolicyTests(unittest.TestCase):
             result=json.loads(stream.getvalue())
             self.assertEqual(result['ep_prefetch']['plan'],'stagger20')
             self.assertNotIn('a3_ep_allgather',result)
+            self.assertNotIn('requested_expansion',result['ep_prefetch'])
+            with patch.object(sys,'argv',argv+['--ep-aiv']),redirect_stdout(io.StringIO()) as stream:
+                host.main()
+            self.assertEqual(json.loads(stream.getvalue())['ep_prefetch']['requested_expansion'],'AIV')
+            with patch.object(sys,'argv',['host.py','plan','--soc','a3','--ep-aiv']),redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+                host.main()
             for args in (['--kernel-cores','24'],['--soc','a3'],['--sum-method','fp32'],
                          ['--hccl-mode','inherit'],['--ep-prefetch','stagger']):
                 with patch.object(sys,'argv',argv+args),redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):

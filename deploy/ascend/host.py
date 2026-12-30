@@ -478,6 +478,10 @@ def run_one(a,flags,path,profile):
          '--lengths',a.lengths,'--tokens',str(a.tokens),'--repeat',str(a.repeat),
          '--context',str(a.context),'--memory',str(a.memory),'--draft',a.draft,
          '--temperature',str(a.temperature),'--seed',str(a.seed)]
+    if getattr(a,'ep_aiv',False):
+        # The check and all workers must see the same HCCL environment before import.
+        pos=cmd.index(a.image_id)
+        cmd[pos:pos]=['-e','HCCL_OP_EXPANSION_MODE=AIV','-e','HCCL_DETERMINISTIC=true']
     if getattr(a,'ep_prefetch',None) and profile!='check':
         b3=a.ep_prefetch=='stagger20'
         if (profile!=TAIL_EP or b3==a.a3_ep_allgather or
@@ -570,6 +574,8 @@ def main():
                    help='A3 dummy tail-ep only: use the AllGather MoE policy on eight real ranks')
     p.add_argument('--ep-prefetch',choices=('split','full','stagger','stagger20'),
                    help='T6 EP8 cross-expert reads on A3 dummy AllGather or A2 stagger20')
+    p.add_argument('--ep-aiv',action='store_true',
+                   help='A2 stagger20 dummy only, request AIV expansion and keep deterministic HCCL')
     p.add_argument('--ep-shared-d84',action='store_true',
                    help='Pair 18-block EP8 W1 with a limited shared up and a resident two-block down')
     p.add_argument('--ep-sparse6',action='store_true',
@@ -653,6 +659,8 @@ def main():
         p.error('--ep-sparse6 requires --ep-prefetch stagger --ep-shared-d84')
     if a.ep_shared_d84 and a.ep_prefetch not in ('split','stagger','stagger20'):
         p.error('--ep-shared-d84 requires --ep-prefetch split, stagger or stagger20')
+    if a.ep_aiv and a.ep_prefetch!='stagger20':
+        p.error('--ep-aiv requires the A2 stagger20 diagnostic')
     if a.ep_prefetch=='stagger20':
         if not (a.action in ('plan','run') and a.soc=='a2' and a.weights=='dummy'
                 and a.profiles==TAIL_EP and a.kernel_cores=='20' and a.prepare_t6=='single'
@@ -830,6 +838,8 @@ def main():
     if a.a3_ep_allgather:plan['a3_ep_allgather']=True
     if a.ep_prefetch:
         plan['ep_prefetch']=dict(plan=a.ep_prefetch,sources=prefetch_sources())
+        if a.ep_aiv:
+            plan['ep_prefetch']['requested_expansion']='AIV'
         if a.ep_shared_d84:
             plan['ep_prefetch']['d84_sources']=shared_d84_sources()
         if a.ep_sparse6:

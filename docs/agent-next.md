@@ -1,4 +1,37 @@
-# 当前任务 · A2 06ZE 确定性开启时的小规约复核
+# 当前任务 · A2 06ZF 八路确定性 AIV 整模配对
+
+06ZE 已收到。A2 的 BF16 抽样对照在确定性开启时一致。A3 上相同实验两种结果不同，内网 A3 继续待命。**A2 主代理只做一对 L128 dummy**，在原八路仍获授权、全部空闲、沿用 06Z 镜像与元数据且有时间跑完两组时执行。依次运行 AIV 候选和新鲜默认对照，禁止并发使用同一组设备。已执行、资源不满足或任何一步失败即停，不重复跑。不要修改系统、镜像或宿主 HCCL 环境。仅编译两组相同的小型 EP 插件。
+
+在干净的最新 main 根目录执行。两组均保留 deterministic，AIV 只对自己的容器生效。
+
+```bash
+set -euo pipefail
+umask 077
+: "${IMG:?06Z image}" "${MODEL_DIR:?06Z metadata}" "${NODES:?06Z placement}" "${DEVICES:?06Z order}" "${ROUND:?new round}"
+DOCKER_BIN=${DOCKER_BIN:-docker}
+ID=$("$DOCKER_BIN" image inspect --format '{{.Id}}' "$IMG")
+OUT="$PWD/runs/06zf-r$ROUND"
+test ! -e "$OUT"
+git rev-parse --short HEAD
+flags=(--soc a2 --version 0.35 --offline --docker "$DOCKER_BIN" --runtime "${RUNTIME:-auto}"
+       --devices "$DEVICES" --image "$ID" --model "$MODEL_DIR" --weights dummy --profiles fast-qb-wo-tail-ep
+       --engram-nodes "$NODES" --kernel-cores 20 --hccl-mode deterministic --sum-method native
+       --draft graph --context 8192 --memory 0.90 --lengths 128 --tokens 128 --repeat 2
+       --temperature 1 --seed 77 --triton-cache --prepare-t6 single --prepare-cpu --worker-launch
+       --ep-prefetch stagger20 --ep-shared-d84 --timeout 960)
+for arm in aiv ref; do
+    extra=()
+    if [[ $arm == aiv ]]; then extra=(--ep-aiv); fi
+    ./bench8.sh plan "${flags[@]}" "${extra[@]}" >/dev/null
+    ./bench8.sh run "${flags[@]}" "${extra[@]}" --output "$OUT/$arm"
+done
+```
+
+回传 `dsv41-910-a2-R<新轮号>-06zf.txt`，给出版本与退出状态，两个 summary 的 hccl_env，确认两侧确定性为 true 且仅候选请求 AIV。核对模型元数据、镜像和插件散列。沿用 06ZA 的逐项核对方法，报告两组 canary、requests、prepare 的摘要、计数及步数一致数和首处分歧，返还 single 与 off 的均值、P95、各 seed 均值、接受长度和最慢路 inputs/metadata/lookup 的 wall 与 CPU 时间。主机状态不同时保留观测，勿宣称已验证增益。失败只报首错和完成阶段。勿带主机、设备编号、原始路径或日志。随后待命。
+
+---
+
+## 已完成 · A2 06ZE 确定性开启时的小规约复核
 
 06ZD 已收。上一步短图不代表跨 rank 浮点一致性。继续仅在已授权且空闲的原八路验证，保持 HCCL_DETERMINISTIC=true，使用 06Z 参考目录。**只运行一次下面的脚本**，4 次独立短进程依次请求默认、AIV、AIV、默认。没有模型、编译或系统设置变化。限 480 秒。确认最新 main，若已做 06ZE 就待命。内网 A3 不参与。
 
