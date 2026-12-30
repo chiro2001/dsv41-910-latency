@@ -32,3 +32,6 @@ fi
 if [[ ${5:-} == bitmap ]]; then
     bash "$here/../ep_bitmap/build.sh" "$dir/bitmap"
 fi
+if [[ ${6:-} == fast8 ]]; then
+    bash "$here/../fast8/build.sh" "$dir/fast8"
+fi

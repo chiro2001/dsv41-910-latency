@@ -8,6 +8,8 @@
 
 **[A3 同机 1 / 2 / 4 / 8 DIE 归因](probes/engine8/ep_scale/README.md)**　固定每路分片和八路候选算子，L128 dummy 引擎短测为 9.14 / 11.50 / 11.72 / 12.99 ms。增量主要出现在主干图。附专家负载、规约节奏、主机和拓扑对照。
 
+**[A3 八路图内融合与分块规约](probes/engine8/fast8/README.md)**　同机 8 个 910C DIE，TP8 + EP8，1214 W4A8 dummy，BS=1，DSpark K=5，真实拒绝采样。对照为下方位图版本。合并 40 层门控、30 层注意力并替换图内 88 次隐状态规约后，L128 / L2048 四种子平均步时为 **11.539 / 12.727 ms**，缩短 9.15% / 8.49%。37 条输出与计数一致。仅限 A3 实验，首次冷启动超时和重测条件见链接。真实权重、生产稳定性待验。
+
 **[A3 八路 TP8 + EP8](probes/engine8/ep_bitmap/README.md)**　8 个 910C DIE、1214 W4A8 dummy、BS=1、DSpark K=5、真实拒绝采样、确定性原生归约。在[预取、共享专家分流和稀疏注意力](probes/engine8/ep_prefetch/README.md)之上并行执行 Top6 与激活量化，按本地专家位图执行 W1。同版本四种子，L128 / L2048 平均步时从 13.053 / 14.192 ms 降至 **12.701 / 13.907 ms**，37 条输出与计数一致。真实权重精度与吞吐待验。
 
 **[A3 单 DIE 最新实测](docs/a3-single-die.md)**　单请求、DSpark K=5、真实拒绝采样。在按行交接和提前读取 KV 的基础上合并草稿输入准备，两次启动合并后，L128 / L2048 平均 **6.1425 / 6.5152 ms**，P95 为 **7.2421 / 7.5919 ms**。可[核验草稿投影取行](probes/engine8/draft_ordered/README.md)。裁剪 dummy 模型模拟 EP8 的一个分片，不含八路通信。可[单测草稿 W1](probes/engine8/draft_w1/README.md)、[离线复算](bench/a3_single_die.py)、[单测投影和注意力](probes/engine8/qa_attention/README.md)、[单测共享下投影](probes/engine8/shared_down/README.md)、[单测 6V 注意力](probes/engine8/attention6/README.md)、[单测 W2](probes/engine8/w2_layout/README.md)、[单测 W1](probes/engine8/w1_stagger/README.md)或[单测 Engram WKV](probes/engine8/engram_wkv/README.md)。

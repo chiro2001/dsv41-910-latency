@@ -386,6 +386,21 @@ BITMAP_DIR = 'probes/engine8/ep_bitmap'
 BITMAP_LIBS = ('rfhost.so','top_reg.so','up_reg.so','act_reg.so')
 
 
+FAST8_DIR = 'probes/engine8/fast8'
+FAST8_PY = ('__init__.py', 'attention.py', 'route.py', 'peer.py')
+FAST8_LIBS = ('gate/entry.so', 'gate/gate_q.so', 'join/entry.so', 'join/joined.so',
+              'reduce/entry.so', 'reduce/hop.so')
+
+
+def fast8_sources():
+    files = [FAST8_DIR+'/'+f for f in (*FAST8_PY, 'build.sh', 'gate/binding.cpp',
+             'gate/gate.asc', 'join/p8.cpp', 'join/p8.asc', 'join/basic.h',
+             'join/projection.h', 'join/qa.h', 'join/quant.h', 'join/stages.h',
+             'join/vector.h', 'reduce/op.cpp')]
+    files += ['probes/engine8/direct_sum/'+f for f in ('basic.h', 'transfer.h', 'hop.asc')]
+    return {f:hashlib.sha256((ROOT/f).read_bytes()).hexdigest() for f in files}
+
+
 def bitmap_sources():
     files = ['moe/a3_nibbles.h'] + [BITMAP_DIR+'/'+f for f in (
         'build.sh','compile.sh','rfhost.cpp','top.asc','up.asc','act.asc','bitmap910.py')]
@@ -429,6 +444,10 @@ def build_prefetch(a, plan, dest):
     if bitmap and (not sparse6 or bitmap not in ('check','on') or record.get('bitmap')!=bitmap
                    or record.get('bitmap_sources')!=bitmap_sources()):
         raise ValueError('Bitmap requires sparse6 and matching sources')
+    fast8 = getattr(a,'ep_fast8',None)
+    if fast8 != record.get('fast8') or (fast8 and (
+            bitmap!='on' or fast8 not in ('check','on') or record.get('fast8_sources')!=fast8_sources())):
+        raise ValueError('fast8 requires active bitmap and matching sources')
     folder = dest/'ep-prefetch'
     folder.mkdir()
     inside = '/opt/dsv41/'+PREFETCH_DIR
@@ -439,6 +458,8 @@ def build_prefetch(a, plan, dest):
         paths.extend(SPARSE6_FILES)
     if bitmap:
         paths.extend(record['bitmap_sources'])
+    if fast8:
+        paths.extend(record['fast8_sources'])
     for file in (paths + (list(SHARED_D84_FILES) if shared else [])):
         src = ROOT/file
         if not src.is_file() or src.is_symlink() or not src.resolve().is_relative_to(ROOT) or ':' in str(src):
@@ -453,6 +474,8 @@ def build_prefetch(a, plan, dest):
         cmd.append('sparse6')
     if bitmap:
         cmd.append('bitmap')
+    if fast8:
+        cmd.append('fast8')
     with (folder/'build.log').open('w') as log:
         try:
             subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=300 if bitmap else 180)
@@ -482,6 +505,13 @@ def build_prefetch(a, plan, dest):
             if not item.is_file() or item.is_symlink() or not item.stat().st_size:
                 raise RuntimeError('Missing bitmap library '+name)
             record['bitmap_libraries'][name] = hashlib.sha256(item.read_bytes()).hexdigest()
+    if fast8:
+        record['fast8_libraries'] = {}
+        for name in FAST8_LIBS:
+            item = folder/'fast8'/name
+            if not item.is_file() or item.is_symlink() or not item.stat().st_size:
+                raise RuntimeError('Missing fast8 library '+name)
+            record['fast8_libraries'][name] = hashlib.sha256(item.read_bytes()).hexdigest()
     (dest/'plan.json').write_text(json.dumps(plan,indent=2)+'\n')
     return lib
 
@@ -523,6 +553,16 @@ def run_one(a,flags,path,profile):
             cmd[pos:pos] = ['-e','DSV41_EP_BITMAP='+a.ep_bitmap, '-v',
                             str(ROOT/BITMAP_DIR/'bitmap910.py')+':/opt/dsv41/runner/bitmap910.py:ro',
                             '-v',str(a.ep_library.parent/'bitmap')+':/opt/dsv41/runner/bitmap:ro']
+        if getattr(a,'ep_fast8',None):
+            if b3 or not a.ep_sparse6 or a.ep_bitmap!='on' or a.ep_fast8 not in ('check','on'):
+                raise ValueError('Unexpected fast8 profile')
+            target='/opt/dsv41/runner/fast8/'
+            overlay=['-e','DSV41_FAST8='+a.ep_fast8]
+            for filename in FAST8_PY:
+                overlay.extend(['-v',str(ROOT/FAST8_DIR/filename)+':'+target+filename+':ro'])
+            for filename in FAST8_LIBS:
+                overlay.extend(['-v',str(a.ep_library.parent/'fast8'/filename)+':'+target+filename+':ro'])
+            cmd[pos:pos]=overlay
         if getattr(a,'ep_shared_d84',False):
             cmd[pos:pos] = ['-e','DSV41_EP_SHARED_D84=1','-v',
                             str(ROOT/'runner/share8.py')+':/opt/dsv41/runner/share8.py:ro']
@@ -607,6 +647,8 @@ def main():
                    help='A2 stagger20 dummy only, request AIV expansion and keep deterministic HCCL')
     p.add_argument('--ep-shared-d84',action='store_true',
                    help='Pair 18-block EP8 W1 with a limited shared up and a resident two-block down')
+    p.add_argument('--ep-fast8', choices=('check','on'),
+                   help='A3 dummy only, gate routing, eight-rank sum and residual to attention fusion')
     p.add_argument('--ep-bitmap',choices=('check','on'),
                    help='A3 dummy stagger + D84 + sparse6 only: audit or time T6 route masks and W1')
     p.add_argument('--ep-sparse6',action='store_true',
@@ -686,6 +728,8 @@ def main():
                             or a.operators or a.rank_trace or a.diagnose or a.record_routes
                             or a.prepare_trace or a.prepare_cpu or not 1<=a.timeout<=600):
         p.error('--compile-probe requires dummy overlap-ep 128,2048 x 256 x 2, graph, cache, no traces, timeout <=600, --prepare-t6 compare only with observe/static')
+    if a.ep_fast8 and (a.ep_bitmap!='on' or a.operators or a.rank_trace or a.prepare_trace):
+        p.error('--ep-fast8 requires --ep-bitmap on and unprofiled runs')
     if a.ep_bitmap and (not a.ep_sparse6 or a.record_routes):
         p.error('--ep-bitmap requires --ep-sparse6 without route recording')
     if a.ep_sparse6 and not (a.ep_shared_d84 and a.ep_prefetch=='stagger'):
@@ -879,6 +923,8 @@ def main():
             plan['ep_prefetch']['sparse6_sources']=sparse6_sources()
         if a.ep_bitmap:
             plan['ep_prefetch'].update(bitmap=a.ep_bitmap,bitmap_sources=bitmap_sources())
+        if a.ep_fast8:
+            plan['ep_prefetch'].update(fast8=a.ep_fast8,fast8_sources=fast8_sources())
     if a.prepare_t6 or a.compile_probe:
         if a.compile_probe:plan['compile_probe']=a.compile_probe
         if a.prepare_t6:plan['prepare_t6']=a.prepare_t6

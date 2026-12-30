@@ -330,6 +330,8 @@ class TimingExtension:
                 print('LX worker applied',mod,flush=True)
         if os.getenv('DSV41_EP_BITMAP'):
             importlib.import_module('bitmap910').install()
+            if os.getenv('DSV41_FAST8'):
+                importlib.import_module('fast8').install()
 
     def lx_prepare_t6(self, mode):
         import prepare910

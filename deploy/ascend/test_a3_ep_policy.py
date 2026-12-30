@@ -165,6 +165,49 @@ class A3PolicyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'matching sources'):
                     host.build_prefetch(a,plan,Path(tmp))
 
+    def test_fast8_plan_and_evidence(self):
+        from report import check_fast8
+        args = ['--ep-prefetch','stagger','--ep-shared-d84','--ep-sparse6']
+        for bad in ([], ['--ep-bitmap','check'], ['--ep-bitmap','on','--operators']):
+            with self.assertRaises(SystemExit):
+                self.plan(*args,*bad,'--ep-fast8','on')
+        p = self.plan(*args,'--ep-bitmap','on','--ep-fast8','check')['ep_prefetch']
+        self.assertEqual(p['fast8_sources'],host.fast8_sources())
+        self.assertEqual(p['fast8'],'check')
+        row = dict(details=[dict(rank=i,hooks=dict(
+            gate8=dict(captures=dict(launch=120,take=120),audit={}),
+            join8=dict(layers=30,auxiliary=3,audit={}),
+            peer8=dict(t6=243,t5=7,errors=0,diff=0,calls=0))) for i in range(8)])
+        check_fast8(row,'on')
+        with self.assertRaises(ValueError):
+            check_fast8(row,'check')
+        row['details'][-1]['hooks']['join8']['auxiliary']=0
+        with self.assertRaisesRegex(ValueError,'Incomplete'):
+            check_fast8(row,'on')
+
+    def test_fast8_per_rank_audit(self):
+        from report import check_fast8
+        def proof(calls, names):
+            return dict(calls=calls, **dict.fromkeys(names.split(), 0))
+        row = dict(details=[dict(rank=i, hooks=dict(
+            gate8=dict(captures=dict(launch=120, take=120),
+                       audit=proof(80, 'tokens nr y post comb pre logits scores raw q s')),
+            join8=dict(layers=30, auxiliary=3,
+                       audit=proof(60, 'residual y post comb pre q kv attention auxiliary')),
+            peer8=dict(t6=243, t5=7, errors=0, diff=0, calls=169))) for i in range(8)])
+        check_fast8(row, 'check')
+        hooks = row['details'][-1]['hooks']
+        for block, field, bad in [(hooks['peer8'], 'calls', 168),
+                                  (hooks['peer8'], 'errors', 1),
+                                  (hooks['gate8']['audit'], 'calls', 81),
+                                  (hooks['join8']['audit'], 'calls', 30),
+                                  (hooks['join8']['audit'], 'auxiliary', 1)]:
+            original = block[field]
+            block[field] = bad
+            with self.assertRaises(ValueError):
+                check_fast8(row, 'check')
+            block[field] = original
+
     def test_bitmap_coverage(self):
         from report import check_bitmap
         def proof(rank):

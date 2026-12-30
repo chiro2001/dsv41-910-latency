@@ -94,6 +94,37 @@ def check_bitmap(row, mode):
                     and all(values[k] == 0 for k in keys - {'calls'}), 'Invalid T6 bitmap audit')
 
 
+def check_fast8(row, mode):
+    require(mode in ('check','on'), 'Invalid fast8 mode')
+    for rank in ranks(row['details']):
+        hooks = rank['hooks']
+        gate = hooks.get('gate8', {})
+        join = hooks.get('join8', {})
+        peer = hooks.get('peer8', {})
+        require(gate.get('captures') == dict(launch=120,take=120)
+                and join.get('layers') == 30 and join.get('auxiliary') == 3,
+                'Incomplete fast8 fusion')
+        require((peer.get('t6'),peer.get('t5')) == (243,7)
+                and peer.get('errors') == peer.get('diff') == 0, 'Invalid peer sum')
+        audited = mode == 'check'
+        require(peer.get('calls',-1)>0 if audited else peer.get('calls')==0, 'Missing peer audit')
+        for op, keys in [(gate, 'tokens nr y post comb pre logits scores raw q s'),
+                         (join, 'residual y post comb pre q kv attention auxiliary')]:
+            proof = op.get('audit')
+            if audited:
+                require(isinstance(proof, dict) and proof.get('calls',0)>0
+                        and all(proof.get(k)==0 for k in keys.split()), 'Invalid fast8 audit')
+            else:
+                require(proof == {}, 'Unexpected reference work in timed fast8 run')
+        if audited:
+            # Each T6 replay visits 40 gates, 30 attention groups and 81 sums.
+            # T5 can run a different number of times and contributes 7 sums.
+            steps, remainder = divmod(gate['audit']['calls'], 40)
+            draft_sums = peer['calls'] - 81 * steps
+            require(not remainder and join['audit']['calls'] == 30 * steps
+                    and draft_sums >= 0 and draft_sums % 7 == 0, 'Incomplete fast8 replay')
+
+
 def check_stream(item, rank, profile, *, run=False, draft='graph'):
     stats = item.get('stream_ep', {})
     if profile not in STREAM_PROFILES:
@@ -700,6 +731,14 @@ def report(root, requested=None, *, audit=False):
             out['ep_bitmap'] = bitmap
         elif any('bitmap910' in r.get('hooks', {}) for r in warm['details']):
             raise ValueError('Undeclared bitmap worker')
+        fast8 = (plan.get('ep_prefetch') or {}).get('fast8')
+        if fast8:
+            require(bitmap=='on', 'fast8 needs active bitmap')
+            for row in [warm, *records]:
+                check_fast8(row, fast8)
+            out['ep_fast8'] = fast8
+        elif any('peer8' in r.get('hooks', {}) for r in warm['details']):
+            raise ValueError('Undeclared fast8 worker')
         if profile in CORE_PROFILES:
             def grids(record):
                 return [r['hooks'].get('expert_grid', {}) for r in ranks(record['details'])]
