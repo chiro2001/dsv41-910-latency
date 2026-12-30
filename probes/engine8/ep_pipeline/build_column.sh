@@ -12,6 +12,14 @@ compile() {
         -I"$ASCEND_HOME_PATH/include" "$out/column$peers.asc" "$@" -o "$out/$name.so" \
         -L"$ASCEND_HOME_PATH/lib64" -lascendcl -lruntime
 }
+if [[ ${2:-} == ladder ]]; then
+    python3 -B "$here/ladder.py" "$out"
+    pids=()
+    for i in 1 2 4 8; do compile "$i" "ladder$i" & pids+=("$!"); done
+    rc=0
+    for pid in "${pids[@]}"; do wait "$pid" || rc=1; done
+    exit "$rc"
+fi
 if [[ ${2:-} == split ]]; then
     python3 -B -c 'import sys;sys.path.insert(0,sys.argv[1]);import column_split;print(column_split.source(),end="")' "$here" >"$out/column8.asc"
     compile 8 split8

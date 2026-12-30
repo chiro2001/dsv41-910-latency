@@ -2,10 +2,11 @@
 import ctypes as c
 
 
-def open_table(r,s):
+def open_table(r,s,world=8):
     import torch
     import torch.distributed as d
-    W=8
+    W=world
+    assert W in (4,8)
     assert __debug__ and d.get_world_size()==W and r==d.get_rank()==torch.npu.current_device()
     size=c.c_size_t(2*1024*1024)
     rt=c.CDLL('libascendcl.so')
@@ -20,7 +21,7 @@ def open_table(r,s):
         pid=c.c_int32()
         acl('aclrtDeviceGetBareTgid',c.byref(pid))
         pids=[int(x[0]) for x in gather(torch.tensor([pid.value],dtype=torch.int32))]
-        assert len(set(pids))==8 and min(pids)>0
+        assert len(set(pids))==W and min(pids)>0
         exports=[];incoming=[];handles=[];outgoing=[];imports=[]
         for i in range(W):
             buf=c.c_void_p()
@@ -62,5 +63,6 @@ def open_table(r,s):
             for p in exports:acl('aclrtIpcMemClose',p)
             for p in incoming:acl('aclrtFree',p)
             d.barrier()
-        return [p.value for p in outgoing+incoming],finish
+        pad=[0]*(8-W)
+        return [p.value for p in outgoing]+pad+[p.value for p in incoming]+pad,finish
     return remote_setup()

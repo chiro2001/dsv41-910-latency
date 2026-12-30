@@ -67,7 +67,14 @@ def main(a):
     data=np.load(a.routes,allow_pickle=False)
     if not isinstance(data,np.ndarray) or data.ndim!=4 or len(data)<2:
         raise ValueError('Expected route samples from at least two steps')
-    plans=[schedule(ids,r,size) for ids in data[:a.steps]]
+    if a.ladder:
+        from ladder import workload
+        plans=[workload(ids,r,size,kind=='uniform') for ids in data[:a.steps] for kind in ('uniform','bucket')]
+    else:
+        if size==4:
+            raise ValueError('Only the ladder supports four devices')
+        plans=[schedule(ids,r,size) for ids in data[:a.steps]]
+    modes=3 if a.ladder else 7
     if (4+len(plans)*(4+2*a.pairs))*40>np.iinfo(np.int32).max:
         raise ValueError('Replay count would overflow the generation counter')
     if r==0:
@@ -92,12 +99,12 @@ def main(a):
         table=[0]*16
         table[r^1], table[8+(r^1)] = w.remote.value, w.local.value
         release=w.release
-    elif size==8:
+    elif size in (4,8):
         from column_ipc import open_table
-        table,release=open_table(r,stream)
+        table,release=open_table(r,stream,size)
     else:
         table=[0]*16
-    tables=[torch.tensor([x+i*212992 if x else 0 for x in table],dtype=torch.int64,device='npu') for i in range(7)]
+    tables=[torch.tensor([x+i*212992 if x else 0 for x in table],dtype=torch.int64,device='npu') for i in range(modes)]
     def barrier():
         stream.synchronize()
         if size>1: dist.barrier()
@@ -105,7 +112,9 @@ def main(a):
     rng=random.Random(7205)
     def rand(*shape):
         return torch.randint(-127,128,shape,dtype=torch.int8,device='npu')
-    if a.split:
+    if a.ladder:
+        fn=library(a.lib/f'ladder{size}.so')
+    elif a.split:
         from column_split import CONFIGS
         if size!=8:
             raise ValueError('Split publication sweep requires eight peers')
@@ -129,7 +138,7 @@ def main(a):
     out=torch.empty((7,40,6,5120),dtype=torch.bfloat16,device='npu')
     logs=torch.zeros((7,40,60,16),dtype=torch.int64,device='npu')
     states=torch.zeros((7,1024*1024),dtype=torch.uint8,device='npu')
-    calls=np.zeros(7,dtype=np.int64)
+    calls=np.zeros(modes,dtype=np.int64)
     def launch(mode,op):
         for j in range(40):
             ts=(mid[j],indices[j,0],weights[j],ds,raw[mode,j],bias,sm[j],indices[j,1],p[j],
@@ -138,20 +147,20 @@ def main(a):
     def check():
         state=states[:,266240:266240+96*128].cpu().numpy().view(np.int32).reshape(7,96,32)
         producers=states[5:7,300032:300032+20*128].cpu().numpy().view(np.int32).reshape(2,20,32)
-        if not a.split and (np.any(producers[:,:,0]!=calls[5:7,None]*40) or producers[:,:,1:].any()):
+        if not (a.split or a.ladder) and (np.any(producers[:,:,0]!=calls[5:7,None]*40) or producers[:,:,1:].any()):
             raise ValueError('Inconsistent Cube release generation')
         for m,count in enumerate(calls):
-            used=CONFIGS[m][0] if a.split else (40 if m>=2 and m!=6 else 24)
+            used=24 if a.ladder else CONFIGS[m][0] if a.split else (40 if m>=2 and m!=6 else 24)
             if (not np.all(state[m,:used,0]==count*40) or state[m,used:].any() or state[m,:used,1:].any()):
                 raise ValueError(('Generation or peer error',m,int(count),state[m,:,0].tolist()))
     barrier()
-    for m in range(7):
+    for m in range(modes):
         launch(m,fn)
         calls[m]+=1
         barrier()
     check()
     graphs=[]
-    for m in range(7):
+    for m in range(modes):
         g=torch.npu.NPUGraph()
         with torch.npu.graph(g,stream=stream): launch(m,fn)
         graphs.append(g)
@@ -166,31 +175,40 @@ def main(a):
         mid.random_(-127,128)
         raw.fill_(0); out.fill_(float('nan'))
         barrier()
-        for m in range(7):
+        for m in range(modes):
             graphs[m].replay()
             calls[m]+=1
         barrier()
         check()
         ref=out[0].view(torch.int16)
         assert torch.isfinite(out[0]).all().item()
-        for m in range(1,7):
-            for name,aa,bb in [('local',raw[m],raw[0]),('final',out[m],out[0])]:
+        golden=out[0]
+        if a.ladder and size>1:
+            bits=ref.cpu().contiguous().view(torch.uint8)
+            parts=[torch.empty_like(bits) for _ in range(size)]
+            dist.all_gather(parts,bits)
+            parts=[v.view(torch.bfloat16) for v in parts]
+            while len(parts)>1:
+                parts=[(u.float()+v.float()).bfloat16() for u,v in zip(parts[0::2],parts[1::2])]
+            golden=parts[0].to(out.device)
+        for m in range(1,modes):
+            for name,aa,bb in [('local',raw[m],raw[0]),('final',out[m],golden)]:
                 diff=(aa.view(torch.int16)!=bb.view(torch.int16)).sum().item()
                 if diff:
                     raise RuntimeError((name,step,m,diff))
         checked+=ref.numel()
         if step<3: continue
-        if not a.split:
-            for m in range(1,7):
+        if not (a.split or a.ladder):
+            for m in range(1,modes):
                 launch(m,trace); calls[m]+=1
             barrier()
             check()
-            for m in range(1,7):
+            for m in range(1,modes):
                 assert torch.equal(out[m].view(torch.int16).cpu(),ref.cpu())
             samples.append(logs.cpu().numpy())
-        times=[[] for _ in range(7)]
+        times=[[] for _ in range(modes)]
         for rep in range(a.pairs+1):
-            order=list(range(7))
+            order=list(range(modes))
             rng.shuffle(order)
             for m in order+order[::-1]:
                 barrier()
@@ -209,17 +227,24 @@ def main(a):
     if size>1:
         release()
         dist.destroy_process_group()
-    if not a.split:
+    if not (a.split or a.ladder):
         with (a.out/f'log{r}.npy').open('xb') as f:
             np.save(f,np.stack(samples),allow_pickle=False)
     with (a.out/f'rank{r}.json').open('x') as f:
-        json.dump(dict(group=size,pairs=a.pairs,checked=checked,times=timings,calls=calls.tolist()),f,allow_nan=False)
+        row=dict(group=size,pairs=a.pairs,checked=checked,times=timings,calls=calls.tolist())
+        if a.ladder:
+            import hashlib
+            row['ladder']='local-batch4-batch7'
+            row['routes']=hashlib.sha256(data[:a.steps].astype('<i8').tobytes()).hexdigest()
+        json.dump(row,f,allow_nan=False)
 
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()
-    p.add_argument('--split',action='store_true')
-    p.add_argument('--world',type=int,choices=(1,2,8),required=True)
+    opt=p.add_mutually_exclusive_group()
+    opt.add_argument('--split',action='store_true')
+    opt.add_argument('--ladder',action='store_true')
+    p.add_argument('--world',type=int,choices=(1,2,4,8),required=True)
     p.add_argument('--lib',type=Path,required=True)
     p.add_argument('--routes',type=Path,required=True)
     p.add_argument('--steps',type=int,default=10)
