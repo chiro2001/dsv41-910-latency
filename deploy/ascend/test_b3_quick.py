@@ -31,6 +31,20 @@ class Quick(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
+    def test_worker_launch_requires_unprofiled_dummy(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest.mock import patch
+        import io, os, sys, host
+        args=['host.py','plan','--soc','a2','--profiles',host.TAIL_EP,'--weights','dummy',
+              '--prepare-t6','single','--worker-launch','--prepare-cpu']
+        with patch.dict(os.environ,{},clear=True), patch.object(host,'revision',return_value='a'*40):
+            with patch.object(sys,'argv',args),redirect_stdout(io.StringIO()) as stream:
+                host.main()
+            self.assertEqual(len(json.loads(stream.getvalue())['worker_launch']),64)
+            for opt in (['--weights','real'],['--prepare-t6','compare'],['--rank-trace'],['--operators']):
+                with patch.object(sys,'argv',args+opt),redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+                    host.main()
+
     def test_launch_summary(self):
         from quick910 import launch_summary
         for r in range(2):

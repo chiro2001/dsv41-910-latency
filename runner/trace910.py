@@ -333,6 +333,17 @@ class TimingExtension:
         import prepare910
         return prepare910.switch(self, mode)
 
+    def lx_launch_probe(self):
+        """Run only after the measured requests inside each existing engine worker."""
+        import torch
+        from quick910 import launch_samples
+        rank=int(self.rank)
+        stream=torch.npu.Stream()
+        torch.npu.synchronize()
+        with torch.inference_mode(), torch.npu.stream(stream):
+            samples=launch_samples(torch,stream,rank)
+        return dict(rank=rank,world=8,samples=samples)
+
     def lx_route_begin(self):
         import routes910
         return routes910.begin(self)

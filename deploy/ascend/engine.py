@@ -341,6 +341,13 @@ def run(a):
     if getattr(a, 'prepare_t6', None):
         from prepare_pair import run as run_prepare_pair
         run_prepare_pair(llm, SamplingParams, tokenizer, a, ROOT, generate, prompt, canary)
+    if getattr(a,'worker_launch',False):
+        from quick910 import launch_summary
+        rows=llm.collective_rpc('lx_launch_probe')
+        require(sorted(row['rank'] for row in rows)==list(range(8)), 'Missing launch workers')
+        for row in rows:
+            save(ROOT/f"launch-{row['rank']}.json",row)
+        save(ROOT/'launch.json',launch_summary(ROOT,8))
     if a.diagnose:
         print('Starting untimed greedy repeats and separate device event diagnostics', flush=True)
         diagnose(llm, SamplingParams, tokenizer, a)
@@ -394,6 +401,7 @@ def main():
     p.add_argument('--engram-nodes')
     p.add_argument('--prepare-events',action='store_true',help='post-run candidate T6/T5 device events')
     p.add_argument('--prepare-cpu',action='store_true',help='post-run thread CPU, page faults and scheduling during T6')
+    p.add_argument('--worker-launch',action='store_true')
     p.add_argument('--prepare-trace', action='store_true',
                    help='profile the audited candidate as well as the off control, after timing')
     p.add_argument('--prepare-t6', choices=('slots','front','graph','fused','joined','single','lookup','compare'))
@@ -406,6 +414,9 @@ def main():
     p.add_argument('--record-routes',action='store_true')
     p.add_argument('--operators', action='store_true')
     a = p.parse_args()
+    if a.worker_launch and (a.weights!='dummy' or not a.prepare_cpu or a.profile!='fast-qb-wo-tail-ep'
+                            or a.prepare_t6!='single' or a.operators or a.rank_trace or a.diagnose):
+        p.error('Worker launch test requires dummy single tail-ep with CPU diagnostics only')
     if a.a3_ep_allgather and not (
             a.soc=='a3' and a.weights=='dummy' and a.profile=='fast-qb-wo-tail-ep'
             and not a.paired_dummy and a.kernel_cores=='24' and a.prepare_t6=='compare'

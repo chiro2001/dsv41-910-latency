@@ -483,6 +483,13 @@ def run_one(a,flags,path,profile):
         if a.prepare_t6:cmd+=['--prepare-t6',a.prepare_t6]
         if getattr(a,'a3_ep_allgather',False):cmd.append('--a3-ep-allgather')
         if getattr(a,'prepare_cpu',False):cmd+=['--prepare-cpu']
+        if getattr(a,'worker_launch',False):
+            src=ROOT/'deploy/ascend/quick910.py'
+            if src.is_symlink() or not src.is_file() or not src.resolve().is_relative_to(ROOT):
+                raise ValueError('Invalid launch probe source')
+            pos=cmd.index(a.image_id)
+            cmd[pos:pos]=['-v',str(src)+':/opt/dsv41/deploy/ascend/quick910.py:ro']
+            cmd.append('--worker-launch')
         if getattr(a,'prepare_events',False):cmd+=['--prepare-events']
         if getattr(a,'prepare_trace',False):cmd+=['--prepare-trace']
     if a.weights=='dummy':cmd+=['--weights','dummy']
@@ -594,6 +601,8 @@ def main():
     p.add_argument('--diagnose',action='store_true',help='after timing, repeat greedy requests and measure graph stages')
     p.add_argument('--prepare-events',action='store_true',help='post-run candidate T6/T5 device events')
     p.add_argument('--prepare-cpu',action='store_true',help='post-run thread CPU, page faults and scheduling during T6')
+    p.add_argument('--worker-launch',action='store_true',
+                   help='after dummy single tail-ep, time 24 local tasks in each loaded worker')
     p.add_argument('--prepare-trace', action='store_true',
                    help='profile the audited candidate as well as the off control, after timing')
     p.add_argument('--compile-probe',choices=('observe','static','control','one'),
@@ -635,6 +644,10 @@ def main():
         p.error('--prepare-trace requires --prepare-t6 and either --operators or --rank-trace')
     if a.prepare_cpu and not a.prepare_t6:
         p.error('--prepare-cpu requires --prepare-t6')
+    if a.worker_launch and (a.action not in ('plan','run') or a.weights!='dummy' or not a.prepare_cpu
+                            or a.prepare_t6!='single' or a.profiles!=TAIL_EP or a.operators or a.rank_trace
+                            or a.diagnose or a.record_routes or a.compile_probe):
+        p.error('--worker-launch requires a standalone dummy single tail-ep with CPU diagnostics only')
     if a.prepare_t6 and (a.action not in ('plan','run','all') or a.paired_dummy or a.suite
                          or a.profiles not in (*EP_OVERLAP,*TP_OVERLAP) or a.draft!='graph'
                          or a.repeat<2 or a.context!=8192):
@@ -787,6 +800,8 @@ def main():
         if a.compile_probe:plan['compile_probe']=a.compile_probe
         if a.prepare_t6:plan['prepare_t6']=a.prepare_t6
         plan['prepare_cpu']=a.prepare_cpu
+        if a.worker_launch:
+            plan['worker_launch']=hashlib.sha256((ROOT/'deploy/ascend/quick910.py').read_bytes()).hexdigest()
         if a.prepare_events:plan['prepare_events']=True
         plan['prepare_trace']=a.prepare_trace
         plan['prepare_overlay']={p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in PREPARE_FILES}

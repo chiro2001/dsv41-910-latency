@@ -1,4 +1,36 @@
-# 当前任务 · A2 06X 无模型的八路提交对照，内网 A3 已结束
+# 当前任务 · A2 06Y 同一进程复核提交开销，内网 A3 已结束
+
+06X 已收。新进程没有复现 06V 中单个 rank 的长时间空窗。回放入队快，但同步耗时长。需在同一个模型进程内核查。**只需一次 dummy 引擎启动**，不编译新算子、不启 profiler、不重建、不改系统设置。内网 A3 继续待命。
+
+**A2 主代理** 确认 06V 八路仍获授权且空闲，按原顺序、节点、镜像、元数据、缓存和容器运行时执行；有冲突或不满足即报告。仅增加计时后 CPU 诊断及每个 worker 里的原 06X 小测。后者在所有请求之后运行，同一批进程，无跨卡操作。控制台结果和计时文件先落盘，探针失败也不要重复引擎。
+
+```bash
+set -euo pipefail
+umask 077
+: "${IMG:?06V 组装镜像}" "${MODEL_DIR:?06V 元数据}" "${NODES:?原放置}" "${DEVICES:?原八路}" "${ROUND:?新轮号}"
+DOCKER_BIN=${DOCKER_BIN:-docker}
+ID=$("$DOCKER_BIN" image inspect --format '{{.Id}}' "$IMG")
+OUT="$PWD/runs/06y-r$ROUND"
+test ! -e "$OUT"
+flags=(--soc a2 --version 0.35 --offline --docker "$DOCKER_BIN" --runtime "${RUNTIME:-auto}"
+       --devices "$DEVICES" --image "$ID" --model "$MODEL_DIR" --weights dummy --profiles fast-qb-wo-tail-ep
+       --engram-nodes "$NODES" --kernel-cores 20 --hccl-mode deterministic --sum-method native
+       --draft graph --context 8192 --memory 0.90 --lengths 128 --tokens 128 --repeat 2
+       --temperature 1 --seed 77 --triton-cache --prepare-t6 single --prepare-cpu --worker-launch --timeout 960)
+./bench8.sh plan "${flags[@]}" >/dev/null
+./bench8.sh run "${flags[@]}" --output "$OUT"
+```
+
+回传 `dsv41-910-a2-R<新轮号>-06y.txt`。按以下顺序报告，只有既有数据不足时再标明缺失，不自行重跑。
+
+1. `BOOT_S` 八项、`prepare.json` 两组步时和 P95、greedy、同种子的输出与接受统计是否相符。说明当前是正常还是慢会话。
+2. 从 `prepare-cpu.jsonl` 的四个独立诊断请求中，逐请求分别给出 inputs / tables / metadata / engram 四段在同一个 rank 内的 wall_us 总和，再列 8 路总和。指出最慢一条的四段 wall_us、cpu_us、缺页和上下文切换。勿将各段跨 rank 最大值相加。
+3. `launch.json` 报八路 eager24 和 graph24 的 wall / enqueue / drain / thread_cpu 各自 P50、P95（µs），与 06X 对照是否有同一慢路。排空含设备执行及同步，不能直接归因于某种传输。
+4. 若超时或异常，只报最后阶段、首错类型与已产出的部分数据。内网 A3 不参与。勿回传主机、设备与节点编号、绝对路径和原始日志。之后待命。
+
+---
+
+## 已完成 · A2 06X 无模型的八路提交对照（不重复）
 
 06W 已收。两个边界 80 和 87 分别在 T6→T5 和 T5→下一次 T6 的嵌入归约前。慢态 trace 在一个逻辑 rank 上出现约 100 ms 的不可见时间，其余七路在通信中等待。单看 trace 不能排除采集扰动，也不能证明是 PCIe 或 NUMA。
 
