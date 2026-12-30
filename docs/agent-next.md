@@ -1,4 +1,18 @@
-# 当前任务 · A2 06ZG 只读核对两次引擎的输出
+# 当前任务 · A2 06ZH 离线定位首处分歧
+
+06ZG 已收。canary 的完整输出字段是 `output_sha256`，逐步摘要是 `prefix_sha256`，仅 prepare 使用 `sha256`。请用当前 main 下的小工具读取既有的 06ZF 两个目录。不启动容器、模型或 NPU，不重跑 06Z，不改 HCCL。内网 A3 继续暂停。
+
+将 REF 和 AIV 分别设为 06ZF 默认组与 AIV 组含 canary.json 的目录，在仓库根运行一次并回传脱敏 JSON。若缺字段或工作负载不一致，仅回传短错误原因、canary 字段名和各文件记录数。回传后待命，勿重跑历史任务。
+
+```bash
+python3 -B deploy/ascend/pair_outputs.py "${REF:?06ZF reference}" "${AIV:?06ZF AIV}"
+```
+
+first_different_token 从 1 计数，指贪心 canary，不能代替温度 1 的逐步比对。prepare 未存输入摘要，仅能按模式、长度、采样配置配对。
+
+---
+
+## 已结束 · A2 06ZG 只读核对两次引擎的输出
 
 06ZF 已收。两组主机状态不同，prepare 的摘要 0/5 相同，先排除比对方法和工作负载差异。**仅分析已有 06Z 和 06ZF 的两组文件，不启动容器、模型和 NPU，不切换 HCCL。** 内网 A3 不参与。已执行就待命。
 
