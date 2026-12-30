@@ -41,6 +41,27 @@ class TestStepAudit(unittest.TestCase):
         h["down194"]["calls"] = 0
         self.assertRaises(ValueError, check_extra, h, "check", opts, 2)
 
+    def test_markov(self):
+        self.assertRaises(ValueError, path_config, "hc+markov")
+        self.assertRaises(ValueError, path_config, "hc+reduce+out+markov")
+        opts = path_config("hc+reduce+out+next+markov")[1]
+        h = dict(prefix_join=dict(always=30, short_only=4), ix95=dict(pages=10),
+                 out214=120, pub175=dict(captured=120, count=200, variant=2),
+                 peer8=dict(calls=285), next223=dict(captured=94, count=162, calls=162, diff=0),
+                 mark229=dict(captured=[1, 5], method=1, diff=0, inputs=0, calls=30))
+        check_extra(h, "check", opts, 5, (5, 162))
+        self.assertRaises(ValueError, check_extra, h, "check", opts-{"markov"}, 5, (5, 162))
+        for obj, key in ((h["mark229"], "inputs"), (h["mark229"], "diff"),
+                         (h["mark229"], "calls"), (h["peer8"], "calls")):
+            obj[key] += 1
+            self.assertRaises(ValueError, check_extra, h, "check", opts, 5, (5, 162))
+            obj[key] -= 1
+        for name in ("next223", "peer8"):
+            h[name]["calls"] = 0
+        self.assertRaises(ValueError, check_extra, h, "on", opts, 5, (5, 162))
+        h["mark229"]["calls"] = 0
+        check_extra(h, "on", opts, 5, (5, 162))
+
     def test_next_layer(self):
         opts = {"out", "reduce", "next"}
         self.assertEqual(path_config("hc+out+reduce+next"), ("hc", opts))
