@@ -1,6 +1,35 @@
-# 当前任务 · A2 06U 无设备启动检查，A3 已结束
+# 当前任务 · A2 06V 限时八路 FFN 诊断，A3 已结束
 
 **A3 收尾回执已收到。** 不再拉起子代理、设备作业或离线分析，不重复收尾。保留原数据和管理员跟进事项。
+
+**A2 主代理** 已收 06U。两轮导入和文件读取没有复现慢态。当前仅在原测试八路仍获授权且空闲时执行一次 06V，其余情况报阻断。复用 06R native 的组装镜像、配置、拓扑及 Engram 放置。切到 `single` 与 `off` 两组，取消第三组，主请求缩短为 128 输出，保留独立 96 输出的两次采集。已加入启动阶段时间，按只读挂载生效。无需重编、重建、真实权重或系统调整。若有任务冲突或剩余磁盘不足以采集 16 份 rank 数据就暂缓。
+
+```bash
+set -euo pipefail
+umask 077
+: "${IMG:?06R native 原组装镜像}" "${MODEL_DIR:?1214 元数据}" "${NODES:?原放置}" "${DEVICES:?原八路}" "${ROUND:?新轮号}"
+DOCKER_BIN=${DOCKER_BIN:-docker}
+ID=$("$DOCKER_BIN" image inspect --format '{{.Id}}' "$IMG")
+OUT="$PWD/runs/06v-r$ROUND"
+test ! -e "$OUT"
+profile=fast-qb-wo-tail-ep
+flags=(--soc a2 --version 0.35 --offline --docker "$DOCKER_BIN" --runtime "${RUNTIME:-auto}"
+       --devices "$DEVICES" --image "$ID" --model "$MODEL_DIR" --weights dummy --profiles "$profile"
+       --engram-nodes "$NODES" --kernel-cores 20 --hccl-mode deterministic --sum-method native
+       --draft graph --context 8192 --memory 0.90 --lengths 128 --tokens 128 --repeat 2
+       --temperature 1 --seed 77 --triton-cache --prepare-t6 single --rank-trace --prepare-trace --timeout 960)
+./bench8.sh plan "${flags[@]}" >/dev/null
+./bench8.sh run "${flags[@]}" --output "$OUT"
+python3 -B deploy/ascend/ep_skew.py "$OUT/$profile/prepare-trace/operators/128"
+```
+
+- 只在本次启动完成后采集，禁止延长超时或自动重试。若启动明显偏慢，可先发一条中间状态。不准中断无关进程。若离线 CSV 权限不足，保留原始文件，用同一镜像、无设备、禁网络、只读挂载本次采集目录和 `deploy/ascend`，以 Python 执行同一分析脚本，勿修改权限。
+- 回传 `dsv41-910-a2-R<新轮号>-06v.txt`。给出 `BOOT_S` 八段累计秒数、两组正式步时与 P95、配对和所有 rank 覆盖状态，以及 single 的 `ep_skew.py` 输出、`ranks.json` 中 target_ffn 区间与分散度。该分散度与归约等待有重叠，不能相加。短请求仅作诊断，禁止跨数据集宣称收益。
+- 任一环节失败只回最后完成的里程碑及首错类别，并对照 06R 执行 `boot_timeline.py`。没有 `Warmup complete` 只能确认 canary 未完成，需根据 `BOOT_S canary_begin` 判断是否进入首个请求。保留全部数据，回传不含原始路径、设备号与日志，之后待命。
+
+---
+
+## 已完成 · 06U 无设备启动检查（不重复）
 
 **A2 主代理** 已收到 06T。首条日志到加载开始多出 1026 秒，实际图捕获时差很小。先排查 CPU 执行、调度与文件读取。只用原 06R 组装镜像运行下方两次短命令，不挂设备、不挂权重、不做初始化、不改运行时或机器设置。确认本次环境可运行无设备的普通容器。若不满足就停止并回报，不使用额外权限。
 
