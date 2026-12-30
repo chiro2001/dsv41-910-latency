@@ -53,6 +53,16 @@ class TestStepAudit(unittest.TestCase):
         z["swa_captures"]["1"] = 2
         self.assertRaises(ValueError, check_hc, h, "on")
 
+    def test_logits6(self):
+        d = detail()
+        proof = dict(enabled=True, calls=1, errors=0, audit={})
+        d["hooks"]["neon117_ga38"] = proof
+        self.assertEqual(check_draft(d, "on", False, True), 1)
+        self.assertRaises(ValueError, check_draft, d, "on", False, False)
+        for key, value in (("calls", 2), ("errors", 1), ("audit", {"calls": 1, "diff": 0})):
+            d["hooks"]["neon117_ga38"] = {**proof, key: value}
+            self.assertRaises(ValueError, check_draft, d, "on", False, True)
+
     def test_partial_w2(self):
         h = detail()["hooks"]
         h["pair109"]["dual119"] = 36

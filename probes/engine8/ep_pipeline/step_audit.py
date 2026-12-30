@@ -6,11 +6,11 @@ from pathlib import Path
 from pair_audit import audit, read_rows, require
 
 
-def check_draft(detail, mode, canary):
+def check_draft(detail, mode, canary, logits6=False):
     """首轮预检可有额外调用，正式请求必须逐步覆盖。"""
     hooks = detail["hooks"]
     z = hooks["neon117"]
-    require("neon117_ga38" not in hooks and z["mode"] == mode, "图外全收集或模式不符")
+    require(("neon117_ga38" in hooks) == logits6 and z["mode"] == mode, "图外全收集或模式不符")
     require(z["d6_preflight"] == 24 and z["in6_enabled"], "缺少预检或草稿准备")
     require(z["d6_active"] == ["mask", "repeat", "take", "anchor", "gather", "count"],
             "草稿操作集不符")
@@ -22,6 +22,11 @@ def check_draft(detail, mode, canary):
     require(n == z["steady_rows"] > 0 and (m >= n if canary else m == n), "稳态调用不符")
     require(m == a["proposal"] == a["eligible"] and z["d6_live"] == dict(take6=m, gather=m, count=m),
             "准备覆盖不全")
+    if logits6:
+        proof = hooks["neon117_ga38"]
+        ref = {} if mode == "on" else dict(diff=0, calls=m)
+        require(proof == dict(enabled=True, calls=m, errors=0, audit=ref),
+                "图外全收集未逐步覆盖或结果不符")
     if mode == "on":
         require(z["audit"] == {} and a.get("checked", 0) == int(canary), "计时混入参考计算")
     else:
@@ -59,9 +64,9 @@ def check_peer(h, mode, dual, twin12=False):
 
 
 def verify(root, reference, mode, variant):
-    require(variant in ("w2", "draft", "hc", "twin12"), "未知路径")
+    require(variant in ("w2", "draft", "hc", "twin12", "logits6"), "未知路径")
     dual = variant == "w2"
-    hc = variant in ("hc", "twin12")
+    hc = variant in ("hc", "twin12", "logits6")
     result = audit(root, reference, mode, True, 2 if dual else 4, not dual)
     rows = [json.loads((root / "canary.json").read_text())]
     rows += read_rows(root / "requests.jsonl") + read_rows(root / "prepare-events.jsonl")
@@ -75,11 +80,13 @@ def verify(root, reference, mode, variant):
             if hc:
                 check_hc(d["hooks"], mode)
             if not dual:
-                counts.append(check_draft(d, mode, i == 0))
+                counts.append(check_draft(d, mode, i == 0, variant == "logits6"))
         require(len(set(counts)) <= 1, "草稿准备次数跨路不一致")
         prepared += sum(counts)
     if not dual:
         result["draft_prepared"] = prepared
+        if variant == "logits6":
+            result["logits6_calls"] = prepared
     return result
 
 
@@ -88,6 +95,6 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("reference", type=Path)
     parser.add_argument("mode", choices=("on", "check"))
-    parser.add_argument("variant", choices=("w2", "draft", "hc", "twin12"))
+    parser.add_argument("variant", choices=("w2", "draft", "hc", "twin12", "logits6"))
     args = parser.parse_args()
     print(json.dumps(verify(**vars(args))))
