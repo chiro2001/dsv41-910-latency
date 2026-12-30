@@ -62,13 +62,18 @@ def run(args, window, rng, stream, node, params, issue, outputs):
         issue(0, nodes[0], params(labels[0], banks[0][0]), True)
     stream.synchronize()
     graphs, shared = [], []
-    for fn, bufs in zip(timers, banks, strict=True):
+    grid_test = args.headroom is not None
+    configs = [(0, 0), (1, 1)]
+    if grid_test:
+        configs += [(0, 1)]
+    for ix, buffer in configs:
+        fn, bufs = timers[ix], banks[buffer]
         graph = torch.npu.NPUGraph()
         z = []
         dist.barrier()
         with torch.npu.graph(graph, stream=stream):
             for j, op in enumerate(nodes):
-                z.append(issue(0, op, params(labels[j], bufs[j], j), True))
+                z.append(issue(int(grid_test and buffer), op, params(labels[j], bufs[j], j), True))
                 fn(stream.npu_stream, bufs[j][4].data_ptr(), bufs[j][2].data_ptr(), labels[j, 48:].data_ptr(),
                    window.local, window.remote, ticks[j].data_ptr(), j)
         graphs.append(graph)
@@ -76,12 +81,15 @@ def run(args, window, rng, stream, node, params, issue, outputs):
     stream.synchronize()
     check_epoch(window, 0)
     generation = 0
-    report = dict(seed=args.seed, times=[[] for _ in range(4)], waits=[], checked=0, moved=0)
+    report = dict(seed=args.seed, grid_test=grid_test, times=[[] for _ in range(4)], waits=[], checked=0, moved=0)
     for step in range(tables.shape[1]):
         # Original assignment on the same pair vs reassigned with return.
-        for i, mode in ((0, 1), (1, 2), (0, 2)):
+        checks = [(0, 1), (1, 2), (0, 2)]
+        if grid_test:
+            checks += [(2, 2), (0, 0), (2, 0)]
+        for i, mode in checks:
             labels.copy_(tables[mode, step])
-            for buf in banks[i]:
+            for buf in banks[int(i != 0)]:
                 buf[4].fill_(i-3)
                 buf[2].fill_(i-3)
             stream.synchronize()
@@ -90,21 +98,23 @@ def run(args, window, rng, stream, node, params, issue, outputs):
             stream.synchronize()
             generation += 1
             check_epoch(window, generation)
-            if mode == 1:
+            if mode == 1 or (mode == 0 and i == 0):
                 continue
-            valid = (plan[rank, 1, step, :, :36] < 48).sum(-1)
+            valid = (plan[rank, min(mode, 1), step, :, :36] < 48).sum(-1)
             for j, count in enumerate(valid):
                 for field, size in ((2, count), (4, 2*count)):
                     a, b = (bufs[j][field][:size].cpu().view(torch.uint8) for bufs in banks)
                     assert torch.equal(a, b), (rank, step, j, field, count)
-                assert torch.equal(shared[0][j].cpu(), shared[1][j].cpu())
-        report["checked"] += int(valid.sum())
+                assert torch.equal(shared[0][j].cpu(), shared[max(i, 1)][j].cpu())
+            if mode == 2:
+                returned = valid
+        report["checked"] += int(returned.sum())
         samples = ticks.cpu().numpy()
         assert samples[..., 0].min() > 0 and np.all(np.diff(samples[..., :7]) >= 0) and not samples[..., 7:].any()
         for j, rows in enumerate(samples[..., :7]):
             count = int(plan[rank, 2, step, j, 48])
             report["moved"] += max(count, 0)
-            report["waits"].append([count, int(valid[j]), (rows-rows[:, 0].min()).tolist()])
+            report["waits"].append([count, int(returned[j]), (rows-rows[:, 0].min()).tolist()])
         events = [[] for _ in range(4)]
         stream.synchronize()
         dist.barrier()
@@ -112,10 +122,10 @@ def run(args, window, rng, stream, node, params, issue, outputs):
             order = list(range(4))
             rng.shuffle(order)
             for m in order+order[::-1]:
-                labels.copy_(tables[m, step])
+                labels.copy_(tables[(0, 0, 2, 2)[m] if grid_test else m, step])
                 a, b = (torch.npu.Event(enable_timing=True) for _ in range(2))
                 a.record()
-                graphs[0].replay()
+                graphs[2 if grid_test and m % 2 else 0].replay()
                 b.record()
                 generation += 1
                 if it:
@@ -152,6 +162,7 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     for key in ('lib', 'exchange', 'share', 'd84', 'plan', 'out'):
         p.add_argument('--'+key, type=Path, required=True)
+    p.add_argument('--headroom', type=Path, help='pair 18C and 24C with and without reassignments')
     p.add_argument('--seed', type=int, default=710)
     p.add_argument('--pairs', type=int, default=3, choices=range(1, 15))
     args = p.parse_args()

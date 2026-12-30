@@ -1,5 +1,7 @@
 # 910C EP8 专家流水与八路诊断
 
+[W1 网格选择及双路配对](GRID.md)
+
 [八路归约与下层首读](BOUNDARY.md) · [快慢路成对图，下载后离线打开](../../../docs/ep8-boundary.html)
 
 [八路负载与分阶段尾差](../../../docs/ep8-tail.html) · [整层数据依赖与等待预测](DESIGN.md) · [72 核时间线，下载后离线打开](../../../docs/ep-lanes.html) · [路由、共享和 SIO 诊断](MEASURE.md)

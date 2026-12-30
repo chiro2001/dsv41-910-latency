@@ -92,6 +92,9 @@ def main(args, window=None):
         return [stream.npu_stream, *(t.data_ptr() for t in tensors)]
 
     if window:
+        if args.headroom:
+            separate = load(args.headroom, False)
+            fused = separate
         from paired import run
         return run(args, window, rng, stream, node, params, issue, outputs)
 
@@ -103,8 +106,42 @@ def main(args, window=None):
         from replay_layout import replay
         return replay(args, rng, stream, node, shared, params, issue, separate, ref, test)
 
+    if args.headroom:
+        candidate = load(args.headroom, False)
+        control = issue
+
+        def staged(mode, item, buffers, dynamic):
+            side.wait_stream(stream)
+            with torch.npu.stream(side):
+                result = shared(item, dynamic)
+            candidate(*buffers, first, mode)
+            stream.wait_stream(side)
+            return result
+
+        # Poison W1 for each comparison. Otherwise a missed expert can
+        # silently reuse a preceding mode's valid values in the same graph.
+        t = node()
+        for n in range(37):
+            labels = routing(rng, n, first)
+            raw.zero_()
+            for buf in ref:
+                buf.zero_()
+            reference = control(0, t, params(labels, ref), False)
+            expected = raw.clone()
+            for mode in range(10):
+                raw.zero_()
+                for buf in test:
+                    buf.zero_()
+                got = staged(mode, t, params(labels, test), False)
+                for i, (a, b) in enumerate(zip([expected, reference, *ref], [raw, got, *test], strict=True)):
+                    assert torch.equal(a.view(torch.uint8), b.view(torch.uint8)), (n, mode, i)
+        print("Verified 370 W1, routed, shared comparisons", flush=True)
+        issue = staged
+
     modes = [(rotate, dynamic, m) for rotate in (False, True)
              for dynamic in (False, True) for m in (0, 2, 4)]
+    if args.headroom:
+        modes = [(True, False, m) for m in range(10)]
     result = dict(seed=args.seed, rank=args.rank, modes=modes, layers=args.layers, timings={})
     nodes = [node() for _ in range(args.layers)]
     for _ in range(3):
@@ -175,6 +212,7 @@ if __name__ == "__main__":
     cli.add_argument("--pairs", type=int, choices=range(1, 101), default=14)
     cli.add_argument("--counts", type=int, nargs="+", choices=range(37), default=[8, 4, 6, 10, 2])
     experiments = cli.add_mutually_exclusive_group()
+    experiments.add_argument("--headroom", type=Path, help="W1 grid-switch library")
     experiments.add_argument("--layout", type=Path)
     experiments.add_argument("--mix", type=Path, help="directory with mix.so and mix_ticks.so")
     cli.add_argument("--result", type=Path, required=True)
