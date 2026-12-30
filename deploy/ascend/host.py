@@ -398,8 +398,10 @@ PIPELINE_OPS = {'ixop':'ixq', 'ixc2':'ixc2', 'ixcache':'ixcache', 'ixpool':'ixpo
 
 def fast8_libs(schedule):
     extra = tuple(f'{folder}/{name}.so' for folder,kernel in PIPELINE_OPS.items()
-                  for name in ('entry',kernel)) if schedule=='pipeline' else ()
-    return FAST8_LIBS + extra + (('index/entry.so','index/ixsort.so') if schedule in ('index','both','grouped','pipeline') else ())
+                  for name in ('entry',kernel)) if schedule in ('pipeline','gather') else ()
+    if schedule=='gather':
+        extra += ('gather/entry.so','gather/wire.so')
+    return FAST8_LIBS + extra + (('index/entry.so','index/ixsort.so') if schedule in ('index','both','grouped','pipeline','gather') else ())
 
 
 def fast8_sources(schedule='base'):
@@ -407,14 +409,16 @@ def fast8_sources(schedule='base'):
              'gate/gate.asc', 'join/p8.cpp', 'join/p8.asc', 'join/basic.h',
              'join/projection.h', 'join/qa.h', 'join/quant.h', 'join/stages.h',
              'join/vector.h', 'reduce/op.cpp')]
-    if schedule in ('index', 'both','grouped','pipeline'):
+    if schedule in ('index', 'both','grouped','pipeline','gather'):
         files.extend(FAST8_DIR+'/'+f for f in ('fastix.py','index/ixli.asc','index/binding.cpp'))
-    if schedule in ('merge', 'both','grouped','pipeline'):
+    if schedule in ('merge', 'both','grouped','pipeline','gather'):
         files.extend(FAST8_DIR+'/'+f for f in ('reduce/merged.cpp','reduce/merge.asc'))
-    if schedule=='pipeline':
+    if schedule in ('pipeline','gather'):
         files.extend(FAST8_DIR+'/'+f for f in PIPELINE_PY)
         files.extend(f'{FAST8_DIR}/{folder}/{file}' for folder,kernel in PIPELINE_OPS.items()
                      for file in ('binding.cpp',kernel+'.asc'))
+    if schedule=='gather':
+        files.extend(FAST8_DIR+'/'+f for f in ('wire.py','gather/binding.cpp','gather/wire.asc'))
     files += ['probes/engine8/direct_sum/'+f for f in ('basic.h', 'transfer.h', 'hop.asc')]
     return {f:hashlib.sha256((ROOT/f).read_bytes()).hexdigest() for f in files}
 
@@ -464,7 +468,7 @@ def build_prefetch(a, plan, dest):
         raise ValueError('Bitmap requires sparse6 and matching sources')
     fast8 = getattr(a,'ep_fast8',None)
     schedule = getattr(a,'ep_fast8_schedule','base')
-    if (schedule not in ('base','merge','index','both','grouped','pipeline') or schedule!=record.get('fast8_schedule','base')
+    if (schedule not in ('base','merge','index','both','grouped','pipeline','gather') or schedule!=record.get('fast8_schedule','base')
             or (schedule!='base' and not fast8)):
         raise ValueError('Unexpected fast8 schedule')
     if fast8 != record.get('fast8') or (fast8 and (
@@ -582,9 +586,11 @@ def run_one(a,flags,path,profile):
             overlay=['-e','DSV41_FAST8='+a.ep_fast8]
             schedule = getattr(a,'ep_fast8_schedule','base')
             overlay.extend(['-e','DSV41_FAST8_SCHEDULE='+schedule])
-            extra = ('fastix.py',) if schedule in ('index','both','grouped','pipeline') else ()
-            if schedule=='pipeline':
+            extra = ('fastix.py',) if schedule in ('index','both','grouped','pipeline','gather') else ()
+            if schedule in ('pipeline','gather'):
                 extra += PIPELINE_PY
+            if schedule=='gather':
+                extra += ('wire.py',)
             for filename in (*FAST8_PY, *extra):
                 overlay.extend(['-v',str(ROOT/FAST8_DIR/filename)+':'+target+filename+':ro'])
             for filename in fast8_libs(schedule):
@@ -674,8 +680,8 @@ def main():
                    help='A2 stagger20 dummy only, request AIV expansion and keep deterministic HCCL')
     p.add_argument('--ep-shared-d84',action='store_true',
                    help='Pair 18-block EP8 W1 with a limited shared up and a resident two-block down')
-    p.add_argument('--ep-fast8-schedule',choices=('base','merge','index','both','grouped','pipeline'),default='base',
-                   help='A3 fast8 only. Fuse W2 combine and peer sum, replace T6 indexing, combine grouped peer writes, or pipeline index projection and cache updates')
+    p.add_argument('--ep-fast8-schedule',choices=('base','merge','index','both','grouped','pipeline','gather'),default='base',
+                   help='A3 fast8 only. Fuse W2 combine and peer sum, replace T6 indexing, combine grouped peer writes, pipeline index projection and cache updates, or gather directly into TP layouts')
     p.add_argument('--ep-fast8', choices=('check','on'),
                    help='A3 dummy only, gate routing, eight-rank sum and residual to attention fusion')
     p.add_argument('--ep-bitmap',choices=('check','on'),
@@ -759,7 +765,7 @@ def main():
         p.error('--compile-probe requires dummy overlap-ep 128,2048 x 256 x 2, graph, cache, no traces, timeout <=600, --prepare-t6 compare only with observe/static')
     if a.ep_fast8_schedule!='base' and not a.ep_fast8:
         p.error('--ep-fast8-schedule requires --ep-fast8')
-    if a.ep_fast8_schedule in ('index','both','grouped','pipeline') and a.context!=8192:
+    if a.ep_fast8_schedule in ('index','both','grouped','pipeline','gather') and a.context!=8192:
         p.error('fast8 T6 indexing needs context 8192')
     if a.ep_fast8 and (a.ep_bitmap!='on' or a.rank_trace or a.prepare_trace
                        or (a.operators and a.ep_fast8!='on')):

@@ -93,12 +93,12 @@ def install():
             assert not any(any(v) for v in checks),checks
     print('HOP_PREFLIGHT_OK',r,mode,flush=True)
     counter=Counter()
-    merge = os.getenv('DSV41_FAST8_SCHEDULE') in ('merge','both','grouped','pipeline')
+    merge = os.getenv('DSV41_FAST8_SCHEDULE') in ('merge','both','grouped','pipeline','gather')
     groups = [1, 1]
     if merge:
         lib = c.CDLL(str(Path(__file__).resolve().parent/'reduce/hop.so'))
         groups = [lib.fast8_publication_group(i) for i in (0, 1)]
-        assert groups == ([7, 4] if os.environ['DSV41_FAST8_SCHEDULE'] in ('grouped','pipeline') else [1, 1])
+        assert groups == ([7, 4] if os.environ['DSV41_FAST8_SCHEDULE'] in ('grouped','pipeline','gather') else [1, 1])
     epstates=torch.zeros_like(states) if merge else None
     pending=[]
     old_combine=torch.ops.lxr_ep8.combine
@@ -129,9 +129,15 @@ def install():
         if mode=='check':
             delta[0].add_((tensor.view(torch.int16)!=ref.view(torch.int16)).long().sum())
             delta[1].add_(1)
+    direct = os.environ.get('DSV41_FAST8_SCHEDULE')=='gather'
+    if direct:
+        from . import wire
+        inspect_wire, close_wire = wire.install(tp,table,r,states,errors,mode=='check')
     oldfetch=trace910.fetch
     def collect(*args,**kw):
         ret=oldfetch(*args,**kw)
+        if direct:
+            ret['hooks']['wire8']=inspect_wire()
         vals=delta.cpu().tolist()
         assert not pending and counter["merged"]==(120 if merge else 0)
         err=errors()+(errors(epstates) if merge else 0)
@@ -146,6 +152,7 @@ def install():
         torch.npu.synchronize()
         finish()
         if merge:torch.ops.lxr_ep8.combine=old_combine
+        if direct:close_wire()
         d.all_reduce=original
         return old_destroy(*args,**kwargs)
     tp.destroy=close

@@ -30,6 +30,12 @@ pids+=("$!")
 compile join "$here/join/p8.asc" joined p8 -I"$here/join" &
 pids+=("$!")
 schedule=${2:-base}
+if [[ "$schedule" == gather ]]; then
+    mkdir -p "$out/gather"
+    compile gather "$here/gather/wire.asc" wire binding -DLX_FAST8_GRAPH -I"$here/../direct_sum" &
+    pids+=("$!")
+    schedule=pipeline
+fi
 publish=()
 if [[ "$schedule" == grouped || "$schedule" == pipeline ]]; then publish=(-DLX_FAST8_GROUPED); fi
 if [[ "$schedule" == merge || "$schedule" == both || "$schedule" == grouped || "$schedule" == pipeline ]]; then

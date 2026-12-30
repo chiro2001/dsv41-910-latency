@@ -180,13 +180,16 @@ class A3PolicyTests(unittest.TestCase):
                                   '--operators')['operators'])
         with self.assertRaises(SystemExit):
             self.plan(*args, '--ep-fast8-schedule','both')
-        for name in ('base','merge','index','both','grouped','pipeline'):
+        for name in ('base','merge','index','both','grouped','pipeline','gather'):
             p = self.plan(*args,'--ep-bitmap','on','--ep-fast8','on',
                           '--ep-fast8-schedule',name)['ep_prefetch']
             self.assertEqual(p['fast8_schedule'],name)
+            self.assertEqual({x for x in host.fast8_libs(name) if x.startswith('gather/')},
+                             {'gather/entry.so','gather/wire.so'} if name=='gather' else set())
+            self.assertEqual(any(x.endswith('/wire.py') for x in p['fast8_sources']),name=='gather')
             self.assertEqual(p['fast8_sources'],host.fast8_sources(name))
-            self.assertEqual('index/entry.so' in host.fast8_libs(name),name in ('index','both','grouped','pipeline'))
-            self.assertEqual(any(f.endswith('/merged.cpp') for f in p['fast8_sources']),name in ('merge','both','grouped','pipeline'))
+            self.assertEqual('index/entry.so' in host.fast8_libs(name),name in ('index','both','grouped','pipeline','gather'))
+            self.assertEqual(any(f.endswith('/merged.cpp') for f in p['fast8_sources']),name in ('merge','both','grouped','pipeline','gather'))
         row = dict(details=[dict(rank=i,hooks=dict(
             gate8=dict(captures=dict(launch=120,take=120),audit={}),
             join8=dict(layers=30,auxiliary=3,audit={}),
@@ -197,6 +200,22 @@ class A3PolicyTests(unittest.TestCase):
         row['details'][-1]['hooks']['join8']['auxiliary']=0
         with self.assertRaisesRegex(ValueError,'Incomplete'):
             check_fast8(row,'on')
+
+    def test_timed_gather_has_no_reference_work(self):
+        from report import check_fast8
+        row = dict(prompt=128,details=[])
+        for i in range(8):
+            row['details'].append(dict(rank=i,hooks=dict(
+                gate8=dict(captures=dict(launch=120,take=120),audit={}),
+                join8=dict(layers=30,auxiliary=3,audit={}),
+                peer8=dict(t6=243,t5=7,errors=0,diff=0,calls=0,groups=[7,4],merged=120),
+                ix1=dict(captures={'1':2,'2':8,'3':3},audit={}),
+                pipeline=dict(captures={str(k):3 if k<=20 else 2 for k in (2,8,14,20,24,28,32,36)},audit={}),
+                wire8=dict(captures=dict(engram=6,projection=1,logits=1),diff=0,errors=0,calls=0))))
+        check_fast8(row,'on','gather')
+        row['details'][5]['hooks']['wire8']['calls']=1
+        with self.assertRaisesRegex(ValueError,'gather'):
+            check_fast8(row,'on','gather')
 
     def test_fast8_per_rank_audit(self):
         from report import check_fast8
@@ -248,6 +267,23 @@ class A3PolicyTests(unittest.TestCase):
             part['hooks']['pipeline'] = dict(
                 captures={str(k):3 if k<=20 else 2 for k in (2,8,14,20,24,28,32,36)},audit=counters)
         check_fast8(row,'check','pipeline')
+        with self.assertRaisesRegex(ValueError, 'gather'):
+            check_fast8(row,'check','gather')
+        for part in row['details']:
+            part['hooks']['wire8'] = dict(captures=dict(engram=6,projection=1,logits=1),
+                                         diff=0,errors=0,calls=6)
+        check_fast8(row,'check','gather')
+        with self.assertRaisesRegex(ValueError, 'gather'):
+            check_fast8(row,'check','pipeline')
+        for key, bad in [('calls',5),('errors',1),('diff',1),('captures',{})]:
+            wire = row['details'][-1]['hooks']['wire8']
+            original = wire[key]
+            wire[key] = bad
+            with self.assertRaisesRegex(ValueError,'gather'):
+                check_fast8(row,'check','gather')
+            wire[key] = original
+        for part in row['details']:
+            del part['hooks']['wire8']
         counters.update(head_calls=7,weight_calls=7)
         with self.assertRaisesRegex(ValueError,'replay count'):
             check_fast8(row,'check','pipeline')

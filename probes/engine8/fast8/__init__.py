@@ -15,10 +15,10 @@ def install():
     route.install()
     peer.install()
     attention.install()
-    if os.getenv('DSV41_FAST8_SCHEDULE') in ('index', 'both','grouped','pipeline'):
+    if os.getenv('DSV41_FAST8_SCHEDULE') in ('index', 'both','grouped','pipeline','gather'):
         from . import fastix
         fastix.install()
 
-    if os.environ.get('DSV41_FAST8_SCHEDULE')=='pipeline':
+    if os.environ.get('DSV41_FAST8_SCHEDULE') in ('pipeline','gather'):
         from . import pipeline
         pipeline.install()

@@ -95,7 +95,7 @@ def check_bitmap(row, mode):
 
 
 def check_fast8(row, mode, schedule='base'):
-    require(schedule in ('base','index','merge','both','grouped','pipeline'), 'Unknown fast8 schedule')
+    require(schedule in ('base','index','merge','both','grouped','pipeline','gather'), 'Unknown fast8 schedule')
     require(mode in ('check','on'), 'Invalid fast8 mode')
     for rank in ranks(row['details']):
         hooks = rank['hooks']
@@ -108,11 +108,19 @@ def check_fast8(row, mode, schedule='base'):
         require((peer.get('t6'),peer.get('t5')) == (243,7)
                 and peer.get('errors') == peer.get('diff') == 0, 'Invalid peer sum')
         audited = mode == 'check'
-        require(peer.get('groups',[1,1]) == ([7,4] if schedule in ('grouped','pipeline') else [1,1]),
+        if schedule=='gather':
+            wire = hooks.get('wire8', {})
+            require(wire.get('captures')==dict(engram=6,projection=1,logits=1)
+                    and wire.get('errors')==wire.get('diff')==0
+                    and (wire.get('calls',-1)>0 if audited else wire.get('calls')==0),
+                    'Invalid gather coverage or data')
+        else:
+            require('wire8' not in hooks, 'Undeclared gather')
+        require(peer.get('groups',[1,1]) == ([7,4] if schedule in ('grouped','pipeline','gather') else [1,1]),
                 'Incorrect publication groups')
-        require(peer.get('merged',0) == (120 if schedule in ('both','merge','grouped','pipeline') else 0),
+        require(peer.get('merged',0) == (120 if schedule in ('both','merge','grouped','pipeline','gather') else 0),
                 'Incomplete W2 peer fusion')
-        if schedule in ('index','both','grouped','pipeline'):
+        if schedule in ('index','both','grouped','pipeline','gather'):
             index = hooks.get('ix1', {})
             require(index.get('captures') == {'1':2,'2':8,'3':3}, 'Invalid index capture count')
             stats = index.get('audit')
@@ -126,7 +134,7 @@ def check_fast8(row, mode, schedule='base'):
                 require(stats == {}, 'Unexpected index reference in timed run')
         else:
             require('ix1' not in hooks, 'Undeclared index worker')
-        if schedule=='pipeline':
+        if schedule in ('pipeline','gather'):
             pipe = hooks.get('pipeline', {})
             layers = {str(i):3 if i<=20 else 2 for i in (2,8,14,20,24,28,32,36)}
             require(pipe.get('captures')==layers, 'Missing index pipeline captures')
@@ -160,12 +168,14 @@ def check_fast8(row, mode, schedule='base'):
             # Each T6 replay visits 40 gates, 30 attention groups and 81 sums.
             # T5 can run a different number of times and contributes 7 sums.
             steps, remainder = divmod(gate['audit']['calls'], 40)
-            if schedule=='pipeline':
+            if schedule in ('pipeline','gather'):
                 require(stats['published']==4*steps and stats['head_calls']==index['audit']['calls'],
                         'Index pipeline replay count mismatch')
             draft_sums = peer['calls'] - 81 * steps
             require(not remainder and join['audit']['calls'] == 30 * steps
                     and draft_sums >= 0 and draft_sums % 7 == 0, 'Incomplete fast8 replay')
+            if schedule=='gather':
+                require(wire['calls']==2*(steps+draft_sums//7), 'Missing gather replays')
 
 
 def check_stream(item, rank, profile, *, run=False, draft='graph'):
