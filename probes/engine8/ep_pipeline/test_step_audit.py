@@ -1,6 +1,6 @@
 import unittest
 
-from step_audit import check_draft, check_extra, check_hc, check_peer, path_config
+from step_audit import check_draft, check_extra, check_hc, check_peer, path_config, draft_entry_proof
 
 
 def detail():
@@ -137,6 +137,51 @@ class TestStepAudit(unittest.TestCase):
             self.assertRaises(ValueError, check_extra, h, "on", flags, 5)
         h["short274"]["1-1-3-1"] = h["short274"].pop("1-1-3-0")
         self.assertRaises(ValueError, check_extra, h, "on", {"short"}, 5)
+
+    def test_draft_entry(self):
+        path_config("hc+reduce+wogate+next+markov+kv3+lookup+super5")
+        self.assertRaises(ValueError, path_config, "hc+reduce+wogate+next+markov+super5")
+        self.assertRaises(ValueError, check_extra, {"neon272": draft_entry_proof(0)}, "on", set(), 7)
+        h = dict(neon272=draft_entry_proof(0),
+                 mark229=dict(captured=[1, 5], method=1, diff=0, inputs=0, calls=0))
+        check_extra(h, "on", {"super5", "markov"}, 5)
+        for bad in [dict(audit={"q": 0}), dict(captures={"0": 1}), dict(wo_source={"repack": 3})]:
+            changed = dict(h, neon272=dict(h["neon272"], **bad))
+            self.assertRaises(ValueError, check_extra, changed, "on", {"super5", "markov"}, 5)
+        a = draft_entry_proof(7)["audit"]
+        self.assertEqual([a["l0_calls"], a["l12_calls"], a["woa_calls"]], [7, 14, 21])
+        self.assertFalse(any(v for k, v in a.items() if not k.endswith("_calls")))
+
+    def test_gate_precast(self):
+        path_config("hc+reduce+wogate+next+markov+kv3+lookup+precast")
+        self.assertRaises(ValueError, path_config, "hc+reduce+out+next+markov+precast")
+        h = dict(gate301=dict(variant=1, captured=120, w20=True))
+        check_extra(h, "check", {"precast"}, 5)
+        self.assertRaises(ValueError, check_extra, h, "on", set(), 5)
+        h["gate301"]["variant"] = 0
+        self.assertRaises(ValueError, check_extra, h, "check", {"precast"}, 5)
+
+    def test_tile_and_qli(self):
+        path_config("hc+reduce+wogate+next+markov+kv3+lookup+tile+qli")
+        self.assertRaises(ValueError, path_config, "hc+reduce+out+next+markov+down+tile")
+        ix = dict(schedule=64, c1=18, c2=12, source=2, consume=8, compact=3)
+        tile = dict(packed=40, captures=120, audit=[0, 200], streams=2, usage={"6": 40, "128": 80})
+        hooks = dict(ix291=ix, tile289=tile)
+        flags = {"tile", "qli"}
+        check_extra(hooks, "check", flags, 5)
+        self.assertRaises(ValueError, check_extra, hooks, "on", flags, 5)
+        self.assertRaises(ValueError, check_extra, hooks, "check", {"qli"}, 5)
+        self.assertRaises(ValueError, check_extra, hooks, "check", {"tile"}, 5)
+        for key, bad in (("streams", 0), ("streams", 5), ("packed", 39), ("captures", 119),
+                         ("audit", [1, 200]), ("usage", {}), ("usage", {"6": 0}),
+                         ("usage", {"6": 41}), ("usage", {"0": 40})):
+            changed = dict(hooks, tile289=dict(tile, **{key: bad}))
+            self.assertRaises(ValueError, check_extra, changed, "check", flags, 5)
+        tile["audit"] = [0, 0]
+        check_extra(hooks, "on", flags, 5)
+        for key in ix:
+            changed = dict(hooks, ix291=dict(ix, **{key: ix[key] + 1}))
+            self.assertRaises(ValueError, check_extra, changed, "on", flags, 5)
 
     def test_lookup(self):
         path_config("hc+reduce+out+next+markov+kv3+lookup")

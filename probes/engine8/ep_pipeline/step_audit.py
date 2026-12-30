@@ -70,17 +70,20 @@ def path_config(variant):
     flags = set(extra)
     require(base in ("w2", "draft", "hc", "twin12", "logits6"), "未知路径")
     require(not extra or base == "hc", "新增算子只在三层入口融合对照上验证")
-    require(len(flags) == len(extra) and flags <= {"reduce", "out", "down", "wkv1", "wkv2", "next", "markov", "sparse", "kv3", "select", "short", "tail16", "lm", "verify", "wogate", "lookup"},
+    require(len(flags) == len(extra) and flags <= {"reduce", "out", "down", "wkv1", "wkv2", "next", "markov", "sparse", "kv3", "select", "short", "tail16", "lm", "verify", "wogate", "lookup", "tile", "qli", "super5", "precast"},
             "未知或重复的附加算子")
     require("out" not in flags or "reduce" in flags, "直接写回需要融合规约")
     require(not {"wkv1", "wkv2"} <= flags, "不能同时使用两种列恢复路径")
     require(len(flags.intersection({"select", "short", "tail16"})) <= 1, "投影选择策略互斥")
+    require("precast" not in flags or "wogate" in flags, "预转换需要门控融合")
+    require("super5" not in flags or "kv3" in flags, "草稿三层融合需核验 KV 入口")
+    require(not {"tile", "down"} <= flags, "W2 预排与原布局调度互斥")
     require(not {"out", "wogate"} <= flags, "直接写回与门控融合互斥")
     require("wogate" not in flags or "reduce" in flags, "门控融合需要发布规约")
     require("next" not in flags or flags.intersection({"out", "wogate"}), "跨层规约在直写路径上验证")
     require(not flags.intersection({"markov", "sparse"}) or "next" in flags,
             "草稿分列和稀疏投影仅在跨层入口上验证")
-    require(not flags.intersection({"kv3", "select", "short", "tail16", "lm", "verify", "wogate", "lookup"}) or "markov" in flags,
+    require(not flags.intersection({"kv3", "select", "short", "tail16", "lm", "verify", "wogate", "lookup", "tile", "qli", "super5", "precast"}) or "markov" in flags,
             "该附加算子仅在草稿分列路径上验证")
     return base, flags
 
@@ -158,6 +161,19 @@ def check_sampling(hooks, mode, flags, rows):
     return dict(mode=mode, cfg=cfg, head=head, vg=vg, extra_weight_bytes=packed)
 
 
+def draft_entry_proof(drafts):
+    """要求三层各完整捕获一次，首层额外展开输入。检查路径每轮比较全部输出。"""
+    hits = {"0": 1, "1": 1, "2": 1}
+    proof = {}
+    if drafts:
+        proof = dict.fromkeys("r_init pre_init residual y post comb pre q kv attention wo_a".split(), 0)
+        proof.update(l0_calls=drafts, l12_calls=2*drafts, woa_calls=3*drafts)
+    return dict(
+        cfg=dict(l0=True, l12=True, repeat_fused=True, woa=True, early_ahead=4, late_ahead=4, wo_mode=73),
+        captures=hits, wo_captures=hits.copy(), repeat_captures={"l0_fused": 1},
+        wo_source={"reuse": 3}, extra_weight_bytes=3*24*20480*4 + 19*5120*96, audit=proof)
+
+
 def check_extra(hooks, mode, flags, steps, bridge=None, rows=()):
     """按路由总命中数还原的累计步数，核对每条路径的覆盖次数。"""
     require(steps > 0 and mode in ("on", "check"), "步数或模式不符")
@@ -207,6 +223,24 @@ def check_extra(hooks, mode, flags, steps, bridge=None, rows=()):
         expected["neon248"] = check_sampling(hooks, mode, flags, rows)
     if "lookup" in flags:
         expected["look270"] = dict(generation=[steps]*2, calls=[steps]*2, audit=[0, calls]*2)
+    if "precast" in flags:
+        expected["gate301"] = dict(variant=1, captured=120, w20=True)
+    if "super5" in flags:
+        require("mark229" in expected, "草稿三层融合需要累计草稿轮数")
+        expected["neon272"] = draft_entry_proof(expected["mark229"]["calls"] // 5)
+    if "tile" in flags:
+        tile = hooks.get("tile289")
+        require(isinstance(tile, dict), "缺少 W2 预排记录")
+        usage, streams = tile.get("usage"), tile.get("streams")
+        require(type(streams) is int and 1 <= streams <= 4, "未捕图的 W2 工作区数量不符")
+        require(isinstance(usage, dict) and usage and all(
+            type(k) is str and k.isascii() and k.isdecimal() and not k.startswith("0")
+            and type(v) is int and v >= 40 and v % 40 == 0 for k, v in usage.items()),
+            "未捕图的 W2 还原次数不符")
+        expected["tile289"] = dict(packed=40, captures=120, audit=[0, calls*40],
+                                   streams=streams, usage=usage)
+    if "qli" in flags:
+        expected["ix291"] = dict(schedule=64, c1=18, c2=12, source=2, consume=8, compact=3)
     if "tail16" in flags:
         expected["tail285"] = {
             "2-1-2-0": 15, "1-1-2-0": 24, "1-1-3-0": 6,
@@ -227,7 +261,7 @@ def check_extra(hooks, mode, flags, steps, bridge=None, rows=()):
             kv3=dict(enabled=True, mode=12, captured=1, bound_via="speculator_attr", preflight=3),
             embed5=dict(enabled=False, captured=0, shared_embed=False, preflight=0, shard_info={}),
             map6=dict(enabled=False), extra_weight_bytes=0, audit=proof)
-    keys = ("look270", "select254", "short274", "tail285", "neon241", "neon248", "wogate255",
+    keys = ("neon272", "gate301", "tile289", "ix291", "look270", "select254", "short274", "tail285", "neon241", "neon248", "wogate255",
             "pub175", "out214", "down194", "wkv216", "next223", "mark229", "spwo139")
     require(not {"q225", "neon252"}.intersection(hooks), "不能将核内时标作为正式成绩")
     actual = {k: hooks[k] for k in keys if k in hooks}
@@ -272,6 +306,6 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("reference", type=Path)
     parser.add_argument("mode", choices=("on", "check"))
-    parser.add_argument("variant", help="基础路径 w2、draft、hc、twin12 或 logits6。hc 可追加 +reduce、+out、+down、+wkv1、+wkv2、+next、+markov、+sparse、+kv3、+select、+short、+tail16、+lm、+verify、+lookup 或 +wogate")
+    parser.add_argument("variant", help="基础路径 w2、draft、hc、twin12 或 logits6。hc 可追加 +reduce、+out、+down、+wkv1、+wkv2、+next、+markov、+sparse、+kv3、+select、+short、+tail16、+lm、+verify、+lookup、+tile、+qli、+super5、+precast 或 +wogate")
     args = parser.parse_args()
     print(json.dumps(verify(**vars(args))))
