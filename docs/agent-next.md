@@ -1,5 +1,7 @@
 # 当前任务 · A2 06V 限时八路 FFN 诊断，A3 已结束
 
+**同一项任务只执行一次。** 本次仅改进离线解析。在跑或已完成 06V 的不重启、不重新测量。新解析器会在 `prepare-trace/operators/128/ep_skew.json` 自动生成统计，可直接读取。旧版按下方方式离线读取。
+
 **A3 收尾回执已收到。** 不再拉起子代理、设备作业或离线分析，不重复收尾。保留原数据和管理员跟进事项。
 
 **A2 主代理** 已收 06U。两轮导入和文件读取没有复现慢态。当前仅在原测试八路仍获授权且空闲时执行一次 06V，其余情况报阻断。复用 06R native 的组装镜像、配置、拓扑及 Engram 放置。切到 `single` 与 `off` 两组，取消第三组，主请求缩短为 128 输出，保留独立 96 输出的两次采集。已加入启动阶段时间，按只读挂载生效。无需重编、重建、真实权重或系统调整。若有任务冲突或剩余磁盘不足以采集 16 份 rank 数据就暂缓。
@@ -20,7 +22,13 @@ flags=(--soc a2 --version 0.35 --offline --docker "$DOCKER_BIN" --runtime "${RUN
        --temperature 1 --seed 77 --triton-cache --prepare-t6 single --rank-trace --prepare-trace --timeout 960)
 ./bench8.sh plan "${flags[@]}" >/dev/null
 ./bench8.sh run "${flags[@]}" --output "$OUT"
-python3 -B deploy/ascend/ep_skew.py "$OUT/$profile/prepare-trace/operators/128"
+trace="$OUT/$profile/prepare-trace/operators/128"
+if test -s "$trace/ep_skew.json"; then
+  cat "$trace/ep_skew.json"
+else
+  "$DOCKER_BIN" run --rm --network=none --entrypoint python3 \
+    -v "$trace:/trace:ro" -v "$PWD/deploy/ascend:/analysis:ro" "$ID" -B /analysis/ep_skew.py /trace
+fi
 ```
 
 - 只在本次启动完成后采集，禁止延长超时或自动重试。若启动明显偏慢，可先发一条中间状态。不准中断无关进程。若离线 CSV 权限不足，保留原始文件，用同一镜像、无设备、禁网络、只读挂载本次采集目录和 `deploy/ascend`，以 Python 执行同一分析脚本，勿修改权限。
