@@ -1,0 +1,75 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EP8 · W2 分块与八路通信</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1180px;padding:28px 3%;font:15px/1.55 system-ui,sans-serif;color:#143244;background:#f4f6f6;font-variant-numeric:tabular-nums}
+h1,h2,p{margin:0 0 8px}h1{font-size:clamp(23px,3vw,34px)}h2{font-size:18px}button,select{padding:4px 12px;background:white;border:1px solid #7794a0;border-radius:14px;font:inherit;color:inherit;cursor:pointer}button[aria-pressed=true]{color:white;background:#143244}
+header,nav,.key,.line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{justify-content:space-between}section{background:white;border-radius:15px;margin:14px auto;padding:18px;border:1px solid #dae5e5}
+small,footer,.note{font-size:13px;color:#526a77}table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:right;border-bottom:1px solid #dde5e5;padding:6px 4px}td:first-child,th:first-child{text-align:left}
+.active{background:#edf6f6}.key span{font-size:12px;display:inline-flex;gap:4px;align-items:center}.key i{height:11px;width:11px;border-radius:2px}
+.kpi{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:10px 0}.kpi div{padding:8px 14px;background:#f0f6f6;border-radius:8px}.kpi strong{display:block;font-size:22px}
+.row{display:grid;grid-template-columns:38px 1fr;align-items:center;font:11px/14px monospace;border-bottom:1px solid white}.track{position:relative;height:14px;background:#f0f3f4}.bar{position:absolute;top:0;height:100%}.bar:hover{outline:1px solid black;z-index:2}.edge{position:absolute;border-left:1px dashed #1c2a37;top:0;bottom:-1px;pointer-events:none}.marker{border-color:#ba3935;border-left-style:solid}
+#lanes{margin-top:5px}#tip{background:#143244;color:white;position:sticky;top:0;z-index:5;border-radius:5px;margin:6px 0;padding:5px 10px;font-size:13px}.scroll{overflow:auto}#axis{margin-left:38px;display:flex;justify-content:space-between;font-size:12px;color:#496974}#info{margin:8px 0}.line{margin:8px 0}
+@media(max-width:620px){body{padding:12px 2%;font-size:14px}section{padding:12px}.kpi{gap:4px}.kpi div{padding:6px;font-size:12px}.kpi strong{font-size:17px}table{min-width:620px}}
+</style>
+<header><small>ASCEND 910C　 /　 EP8　 /　 W4A8　 /　 DUMMY　 /　 T6</small><nav>
+<button data-n="0">L128</button><button data-n="1">L2048</button></nav></header>
+<h1>W2 分块后，八路通信能提前多少？</h1>
+<p>对比各块到达发布阶段的先后，查看末块相对 Cube 的落后时间。切换输入长度可查看不同的路由样本。</p>
+<section><h2>40 层局部回放　·　无插桩</h2>
+<div class="scroll"><table id="perf"></table></div><p class="note" id="context"></p></section>
+<section><header><h2>融合核内部　·　单路相对时标</h2><select id="mode" aria-label="调度"></select></header>
+<div class="kpi" id="stats"></div>
+<p class="note" id="basis"></p>
+<div class="line"><label>逻辑 rank <select id="rank"></select></label><label>层 <select id="layer"></select></label>
+<button id="prev">上一层</button><button id="next">下一层</button><button id="zoom" aria-pressed="false">放大发送段</button></div>
+<div class="key" id="key"></div><div id="info"></div>
+<div id="tip">指向任意色块即可查看相对起止时刻与跨度。</div>
+<div id="axis"></div><div id="lanes"></div>
+<p class="note">虚线表示最后一个 Cube 的末标记。红线表示首个 Vector 发完本块全部发布指令的标记。配对模式每两条 Vector 对应一条 Cube，各处理 3 行 × 256 列。24V 模式每条有效 Vector 处理 1 行 × 1280 列，省略未参与合并的 16 条。</p></section>
+<footer>时标来自独立插桩运行，各 rank 单独归零。每层每路显示按核内总跨度排序的中位样本，切换层或策略可能切换路由步。接收区间含对端等待和搬运，可能受插桩及逐次发令影响。打点代表设备代码执行位置，无法表明对端收到数据的精确时间。共享输出预先就绪，未测试共享计算并发。以上数字均不代表 vLLM 整步。</footer>
+<script>
+const data=/*DATA*/;
+const $=id=>document.getElementById(id), labels=['分立对照','全核通知 · 24V','配对通知 · 40V','提前通知 · 40V','前四行先行 · 40V','独立代号 · 40V','五列代号 · 24V'];
+const colors=['#24495e','#468395','#8865b8','#4e7288','#e4bb75','#439c9a','#087367','#b14c25','#c8d4e4','#674b89','#b29359'];
+const names=['W2 投影','Cube 收尾','同步及通知','准备','等待本地就绪','读 W2','合并','发布','接收与等待','规约写回','首批等待与合并'];
+let n=1,m=1,zoom=false;
+const options=a=>a.map((s,i)=>'<option value="'+i+'">'+s+'</option>').join('');
+$('rank').innerHTML=options(Array.from({length:8},(_,i)=>i));
+$('layer').innerHTML=options(Array.from({length:40},(_,i)=>i));
+function change(k){
+ n=k;const d=data[n];m=Math.min(m,d.events.length-1);
+ document.querySelectorAll('[data-n]').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.n===n));
+ $('mode').innerHTML=options(labels.slice(1,d.ms.length));$('mode').value=m;draw()
+}
+function draw(){
+ const d=data[n],e=d.events[m],r=+$('rank').value,l=+$('layer').value,c=e.cube[r][l],v=e.vec[r][l];
+ const pct=x=>(100*x/e.samples).toFixed(1)+'%';
+ $('perf').innerHTML='<tr><th>调度</th><th>每层启动</th><th>均值 ms</th><th>每层多用 µs</th><th>胜出步数</th><th>首块提前发完</th></tr>'+d.ms.map((x,i)=>'<tr class="'+(i===m+1?'active':'')+'"><td>'+(i?'<button data-m="'+(i-1)+'">'+labels[i]+'</button>':labels[i])+'</td><td>'+(i?1:2)+'</td><td>'+x.toFixed(4)+'</td><td>'+(i?((x-d.ms[0])*25).toFixed(2):'—')+'</td><td>'+(i?d.wins[i-1]+' / '+d.steps:'—')+'</td><td>'+(i?pct(d.events[i-1].before):'—')+'</td></tr>').join('');
+ document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{m=+b.dataset.m;$('mode').value=m;draw()});
+ $('context').textContent=d.steps+' 个路由步，每次取八路最慢的设备事件耗时，按步取中位数后平均。逐位核对 '+d.checked.toLocaleString('en-US')+' 个 BF16 参考位置，包含三组压力输入。最右列来自独立插桩。';
+ $('stats').innerHTML='<div>首块提前进入发布<strong>'+pct(e.entered)+'</strong></div><div>首块提前发完指令<strong>'+pct(e.before)+'</strong></div><div>末块发完落后中位数<strong>'+e.tail+' tick</strong></div>';
+ $('basis').textContent='统计全部 '+e.samples+' 个路由步、层与 rank 组合。以同路最晚 Cube 末标记为界。进入发布取本地合并末标记，含随后准备，发完取本块七路发布调用结束。';
+ const end=Math.max(...c.map(a=>a[3])),first=Math.min(...v.map(a=>a.at(-3))),last=Math.max(...v.map(a=>a.at(-3)));
+ const all=Math.max(end,...v.map(a=>a.at(-1))),start=zoom?Math.max(0,Math.min(first,end)-400):0,stop=zoom?Math.min(all,Math.max(last,end)+100):all;
+ $('info').textContent='样本步 '+(e.step[r][l]+1)+'　 ·　Cube 收尾 '+end+'　 ·　首块发完 '+first+'　 ·　末块发完 '+last+' tick';
+ $('key').innerHTML=names.map((s,i)=>i===10&&m!==3?'':'<span><i style="background:'+colors[i]+'"></i>'+s+'</span>').join('');
+ $('axis').innerHTML=Array.from({length:6},(_,i)=>'<span>'+Math.round(start+i*(stop-start)/5)+(i===5?' tick':'')+'</span>').join('');
+ const pos=x=>100*(x-start)/(stop-start);
+ function lane(tag,a,ids){
+ let bars='';
+ ids.forEach((j,i)=>{let x=Math.max(a[i],start),y=Math.min(a[i+1],stop);
+ if(y>x){const t=tag+'　'+names[j]+'　'+a[i]+' → '+a[i+1]+'　共 '+(a[i+1]-a[i])+' tick';
+ bars+='<span class="bar" title="'+t+'" style="left:'+pos(x)+'%;width:'+(pos(y)-pos(x))+'%;background:'+colors[j]+'"></span>'}});
+ return '<div class="row">'+tag+'<div class="track">'+bars+'<i class="edge" style="left:'+pos(end)+'%"></i><i class="edge marker" style="left:'+pos(first)+'%"></i></div></div>'
+ }
+ $('lanes').innerHTML=c.map((a,i)=>lane('C'+i,a,[0,1,2])).join('')+'<div style="height:8px"></div>'+v.map((a,i)=>lane('V'+i,a,m===3?[3,10,4,5,6,7,8,9]:[3,4,5,6,7,8,9])).join('');
+ $('tip').textContent='指向任意色块即可查看相对起止时刻与跨度。';
+}
+$('lanes').onmouseover=ev=>{if(ev.target.title)$('tip').textContent=ev.target.title};
+$('mode').onchange=()=>{m=+$('mode').value;draw()};
+$('rank').onchange=$('layer').onchange=draw;
+$('zoom').onclick=()=>{zoom=!zoom;$('zoom').setAttribute('aria-pressed',zoom);draw()};
+for(const s of ['prev','next'])$(s).onclick=()=>{$('layer').value=(+$('layer').value+(s==='prev'?39:1))%40;draw()};
+document.querySelectorAll('[data-n]').forEach(b=>b.onclick=()=>change(+b.dataset.n));change(1);
+</script></html>
