@@ -1,66 +1,84 @@
-# 当前任务 · A2 慢态 DMA 退化快测与软件绕行验证（06N）
+# 当前任务 · A2 慢态快测（06O）与 A3 16-DIE 八路零权重快测（07A）
 
-**06M（R68）八卡确定性完整交叉对照已归档，取得决定性里程碑：**
-- **八卡精确门限首次全绿通过**：在 `HCCL_DETERMINISTIC=true` 下，八卡 `fused` 与 `single` 在 L128 / L2048 全部通过 **`greedy_match=True`**（`checked=[63×8]`）、**4 种子 `same_output` 全 `True`**、**`same_counters=True`**，退出码 0。
-- **本轮同时复现慢态会话**：`off 63.20 / 60.28 ms` → `fused 38.60 / 36.79 ms` / **`single 37.87 / 33.09 ms`**（`single` 均值与 P95 均显著优于 `fused`：`62.18 vs 70.48`、`55.88 vs 57.90`）；逐 rank `lookup` 呈现非均匀多卡慢态（`r2=7180, r0=4822, r1=3165 µs` vs 其余 `1899–2304 µs`，缺页 0、被动切换 0）。
+**A3 八路测试已正式解除暂停，本轮双机（A2 与 16-DIE A3）均可独立推进零权重快测，不加载真实权重、不重建镜像、不清缓存、不修改系统设置。**
+- **A2 侧（06O，~45 秒）**：针对 `06N-1 (R69)` 揭示的慢态卡全栈退化（`local_a` 亦慢 3–6×、`uva` 慢 15×、`dma2m` 慢 300×），运行修复后的 `b3_dma_bypass.py`（新增 `vec_local2m` 纯 AIV 拷贝对照）+ 跑前/跑后只读 `npu-smi` 频率/功耗/温度核查。
+- **A3 侧（07A，16-DIE 机型取 8 个空闲 DIE，~2–3 分钟）**：复用已有 `v0.35.0rc1-a3-openeuler` 基础镜像，直接完成 8 路 A3 核心算子 + 88 次归约（`core`）、宿主查表/拷贝（`host`）与确定性归约开销（`comm-det`）三项零权重快测，建立 A3 八路硬件通信与宿主通路基线。
 
-**至此，A2 八卡唯一剩余的根障碍就是会话级 `pinned→device DMA` ~300× 持续退化（慢态）。** 本轮下发两项总计 **< 60 秒、零权重、不重建镜像** 的精准快测：
-1. **06N-1（纯 CPU 离线，5 秒，不占 NPU）**：复核已有 `runs/06i-r64` 的 `dma18k_*` 与 `local_*`，确认小包 H2D（18 KiB）是否与 `dma2m` 同卡同步退化。
-2. **06N-2（零权重 8 卡快测，约 45 秒，复用 0.35 openEuler 基础镜像）**：运行新增的 `deploy/ascend/b3_dma_bypass.py`，在复现 `HostUvaBuffer` 压力的同一 8 卡进程内，直接对比 7 条路径——`pin_before`（先于 UVA 分配）、`pin_after`（后于 UVA 分配）、`pin_18k`（18 KiB 小包）、`acl_host_dma`（`aclrtMallocHost`）、`reg_dma`（`aclrtHostRegisterV2 + aclrtMemcpyAsync`）、**`uva_kernel`（Triton 核直接读 UVA 指针，完全绕开 `aclrtMemcpyAsync` DMA 引擎）**与 `local2m`，直接找出能 **100% 免疫 30–40 ms 持续慢态** 的软件绕行方案。
+使用独立干净的最新 `main` 副本。已完成项（A2 06F–06M、06N-1）不重跑。
 
-使用独立干净的最新 `main` 副本。禁止加载权重、清缓存、改系统设置或重建镜像。已完成项（06F–06M）不重跑。A3 八路仍暂停。
+---
 
-## A2 · 06N-1 既有 06I `dma18k` 小包与 `local` 离线复核（纯 CPU，5 秒）
+## A2 · 06O 8 卡 SDMA vs AIV 绕行快测 + 芯片频率/功耗只读核查（零权重，~45 秒）
 
-**P0** 直接只读检查既有 `runs/06i-r64` 目录下的原始逐 rank JSON（如 `probe-*.json` 或 `quick.json`），核对在 `dma2m` 持续 `30–41 ms` 的 r2 / r3 上，`dma18k_*`（18 KiB 锁页拷贝）和 `local_*` 的 P50 / max 是否同步退化。
-
-```bash
-python3 -B - "${OUT06I:?已完成的 06i-r64 根目录}" <<'PY'
-import json, statistics, sys
-from pathlib import Path
-
-root = Path(sys.argv[1])
-for arm in ("cross-ab", "cross-ba"):
-    print(f"=== {arm} ===")
-    files = sorted((root / arm).glob("probe-*.json"))
-    if not files:
-        print("  (no probe-*.json found; check keys in quick.json)")
-        continue
-    for p in files:
-        d = json.loads(p.read_text())
-        r = d.get("rank")
-        times = d.get("times") or {}
-        row = []
-        for prefix in ("dma2m_a_a", "dma18k_a_a", "dma18k_b_a", "uva_a_a", "local_a"):
-            if prefix in times:
-                v = times[prefix]
-                row.append(f"{prefix}:p50={statistics.median(v):.1f}/max={max(v):.1f}")
-        print(f"  r{r}: " + " | ".join(row))
-PY
-```
-
-## A2 · 06N-2 8 卡 DMA 慢态软件绕行对照（零权重，~45 秒）
-
-**P0** 复用现有 0.35 openEuler 基础镜像、沿用原 8 路逻辑设备顺序，只跑一次：
+**P0** 按顺序执行一次（只读采集脱敏数值，不修改任何系统设置）：
+- 核心判据一目了然：
+  - 若慢态卡上 `local2m`（SDMA）慢 3–6× 而 **`vec_local2m`（AIV HBM）与 `uva_kernel`（AIV UVA）保持快态** → 坐实为 **SDMA 通道退化**，且 `uva_kernel` 可软件绕行；
+  - 若连 **`vec_local2m` 也慢 3–6×** 且 `npu-smi` 显示 AICore/HBM 降频或功耗受限 → 坐实为 **芯片级降频/限功**；
+  - 若 `vec_local2m` 快而 `pin_*` 与 `uva_kernel` 均慢 → 坐实为 **PCIe 链路降速/主机侧通路退化**。
 
 ```bash
 set -euo pipefail
 umask 077
 : "${DEVICES:?原 8 路逻辑设备顺序}" "${ROUND:?新整数轮号}"
-OUT="$PWD/runs/06n-r$ROUND"
+OUT="$PWD/runs/06o-r$ROUND"
 test ! -e "$OUT"
-env -u MODEL_DIR python3 -B deploy/ascend/b3_dma_bypass.py --devices "$DEVICES" --output "$OUT" --timeout 300
+# 1) 跑前只读记录各卡频率/功耗/温度（本地留存，汇报时仅脱敏报逻辑 rank 对应 MHz/W/C）
+mkdir -p "$OUT"
+npu-smi info > "$OUT/smi-before.txt" 2>&1 || true
+for dev in ${DEVICES//,/ }; do
+  echo "=== dev $dev ===" >> "$OUT/freq-before.txt"
+  npu-smi info -t common -i "$dev" >> "$OUT/freq-before.txt" 2>&1 || true
+done
+# 2) 运行 8 卡零权重 8 路径绕行快测（新目录 $OUT/bypass）
+env -u MODEL_DIR python3 -B deploy/ascend/b3_dma_bypass.py --devices "$DEVICES" --output "$OUT/bypass" --timeout 300
+# 3) 跑后只读复核频率/功耗/温度
+npu-smi info > "$OUT/smi-after.txt" 2>&1 || true
 ```
 
-- **汇报要点**（脱敏，不泄露路径与物理节点编号）：
-  1. `06N-1`：r2 / r3 与其余 rank 在 `dma18k_a_a` / `dma18k_b_a` / `local_a` 上的 P50 / max（单位 µs），明确回答 18 KiB 小包是否与 2 MiB 大包同步退化。
-  2. `06N-2`：`summary.json` 中 7 项（`pin_before`、`pin_after`、`pin_18k`、`acl_host_dma`、`reg_dma`、`uva_kernel`、`local2m`）以及 `uva_pair_p50_us` 的 8 路 P50 / P95 / max 与 `spikes_ge_1ms`。
-  3. 明确回答：在触发 `>=1 ms` 持续慢态的 rank 上，**`pin_before`、`acl_host_dma`、`reg_dma`、`uva_kernel` 中哪一项完全免疫慢态（恢复亚毫秒级）**？如某项接口异常，保留完整目录与首条异常汇报，不重试。完成后待命。
+- **A2 汇报要点**（命名 `dsv41-910-a2-R<轮号>-06o.txt`，脱敏，仅报逻辑 rank 0..7 与数值，不报物理卡号/Bus-Id/路径）：
+  1. `bypass/summary.json` 中全部 8 项（`pin_before`、`pin_after`、`pin_18k`、`acl_host_dma`、`reg_dma`、`uva_kernel`、`local2m`、`vec_local2m`）以及 `uva_pair_p50_us` 的 8 路 P50 / P95 / max 与 `spikes_ge_1ms`。
+  2. 对比慢态 rank（若有）的 `local2m`（SDMA）vs `vec_local2m`（AIV HBM），以及 `pin_before/pin_after/acl_host_dma/reg_dma` vs `uva_kernel`（AIV UVA），直接回答上面三条判据落入哪一类。
+  3. 脱敏汇报跑前/跑后各逻辑 rank 的 AICore/HBM 频率（MHz）、功耗（W）、温度（C）是否存在个别卡异常或降频。完成后待命，不重试。
+
+---
+
+## A3（16-DIE）· 07A 八路零权重基线快测（core + host + 确定性归约，~2–3 分钟）
+
+**P0** 在 16-DIE A3 环境上，先只读检查 `npu-smi info` 确认所选 8 个逻辑 DIE（优先同一拓扑域/连续 8 DIE）全部空闲、无其他容器或推理进程占用，复用已有 `v0.35.0rc1-a3-openeuler` 基础镜像，不构建新镜像、不加载权重。如本机需要自定义 Docker 包装命令，通过 `DOCKER_BIN` 传给 `--docker`（默认 `docker`）。
+
+```bash
+set -euo pipefail
+umask 077
+: "${A3_DEVICES:?8 个空闲 A3 逻辑 DIE 编号，逗号分隔}" "${ROUND:?新整数轮号}"
+DOCKER_BIN=${DOCKER_BIN:-docker}
+OUT="$PWD/runs/07a-a3-r$ROUND"
+test ! -e "$OUT"
+mkdir -p "$OUT"
+npu-smi info > "$OUT/smi-before.txt" 2>&1 || true
+
+common=(--soc a3 --version 0.35 --offline --docker "$DOCKER_BIN" --comm-world 8 --devices "$A3_DEVICES" --timeout 420)
+# 1) 核心算子 + 88 次 HCCL 归约基线
+env -u MODEL_DIR ./bench8.sh quick-check "${common[@]}" --output "$OUT/core"
+python3 -B deploy/ascend/feedback.py --quick "$OUT/core" --round "$ROUND" --dest "$OUT/core-report"
+# 2) 宿主查表与拷贝基线（检验 A3 是否存在慢卡退化）
+env -u MODEL_DIR ./bench8.sh quick-check "${common[@]}" --host-path --output "$OUT/host"
+python3 -B deploy/ascend/feedback.py --quick "$OUT/host" --round "$ROUND" --dest "$OUT/host-report"
+# 3) 8 路确定性归约开销对照（inherit vs HCCL_DETERMINISTIC=true）
+env -u MODEL_DIR ./bench8.sh comm-check "${common[@]}" --hccl-mode deterministic --output "$OUT/comm-det"
+python3 -B deploy/ascend/feedback.py --comm "$OUT/comm-det/comm.json" --soc a3 --round "$ROUND" --dest "$OUT/comm-report"
+```
+
+- **A3 汇报要点**（命名 `dsv41-910-a3-R<轮号>-07a.txt`，脱敏，不泄露主机名、物理卡号、路径或进程名）：
+  1. `07A-1 (core)`：8 路 `copy128m`、`h2d2m`、`wo_b`、`w1_6`、`w2_6`、`reduce88` 的中位数、最慢 rank 及 P50 / P95（单位 µs）。
+  2. `07A-2 (host)`：8 路 `hbm_pair`、`uva_pair`、`uva_hot_pair`、`graph2m`、`local2m`、`wall_stage` 的中位数、最慢 rank 及 P50 / P95，明确回答 A3 8 路是否存在类似 A2 的跨卡 2–300× 慢卡退化。
+  3. `07A-3 (comm-det)`：`inherit` 与 `deterministic`（`HCCL_DETERMINISTIC=true`）在 8 路 A3 下的 88 次归约耗时对比与确定性增量（ms）。
+  4. 若 16-DIE 设备存在占用或三项中任意一项失败，立即停止并保留首条异常与已完成部分数字汇报，不重试。完成后待命，准备后续 A3 八路 dummy 整模对照。
 
 ---
 
 ## 历史已完成项（不重跑）
 
+### A2 · 06N-1 既有 06I `dma18k`/`uva`/`local` 离线复核（已完成，R69，证实慢态卡 `local_a` 亦慢 3–6×）
 ### A2 · 06M 八卡 `HCCL_DETERMINISTIC=true` 完整交叉对照（已完成，R68，精度全绿，慢态复现）
 ### A2 · 06L 四卡 `HCCL_DETERMINISTIC=true` 完整交叉对照（已完成，R67，全绿通过）
 ### A2 · 06K 既有 06I `dma2m` 突发样本位次离线复核（已完成，R65）

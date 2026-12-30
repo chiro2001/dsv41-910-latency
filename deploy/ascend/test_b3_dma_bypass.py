@@ -38,6 +38,16 @@ class TestDmaBypass(unittest.TestCase):
             self.assertTrue((root / 'deploy/ascend/quick910.py').is_file())
             self.assertIn('quick-check', cmd[-1])
 
+    def test_buffer_i32_view(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest('torch unavailable')
+        buf = torch.empty((mod.COPIES, mod.SIZE), dtype=torch.uint8)
+        v = buf.view(torch.int32).view(mod.COPIES, mod.SIZE // 4)
+        self.assertEqual(tuple(v.shape), (mod.COPIES, mod.SIZE // 4))
+        self.assertEqual(v.numel() * v.element_size(), buf.numel() * buf.element_size())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -26,7 +26,7 @@ SIZE = 2 * 2**20
 COPIES = 8
 SAMPLES = 16
 WARM = 3
-CASES = ('pin_before', 'pin_after', 'pin_18k', 'acl_host_dma', 'reg_dma', 'uva_kernel', 'local2m')
+CASES = ('pin_before', 'pin_after', 'pin_18k', 'acl_host_dma', 'reg_dma', 'uva_kernel', 'local2m', 'vec_local2m')
 SMALL_SIZE = 18432
 ACL_MEMCPY_H2D = 1
 
@@ -57,7 +57,7 @@ def summarize(rows):
     return out
 
 
-def make_uva_copy_kernel():
+def make_copy_kernels():
     from vllm.triton_utils import tl, triton
 
     @triton.jit
@@ -72,7 +72,18 @@ def make_uva_copy_kernel():
             val = tl.load(base + off, mask=mask)
             tl.store(dst_ptr + off, val, mask=mask)
 
-    return _uva_copy_2m_kernel
+    @triton.jit
+    def _vec_local_copy_2m_kernel(src_ptr, dst_ptr, n_i32, BLOCK: tl.constexpr):
+        pid = tl.program_id(0)
+        n_progs = tl.num_programs(0)
+        total_tiles = tl.cdiv(n_i32, BLOCK)
+        for tile in range(pid, total_tiles, n_progs):
+            off = tile * BLOCK + tl.arange(0, BLOCK)
+            mask = off < n_i32
+            val = tl.load(src_ptr + off, mask=mask)
+            tl.store(dst_ptr + off, val, mask=mask)
+
+    return _uva_copy_2m_kernel, _vec_local_copy_2m_kernel
 
 
 def measure(torch, stream, rank, barrier):
@@ -82,7 +93,7 @@ def measure(torch, stream, rank, barrier):
     from vllm_ascend.ops.triton.triton_utils import init_device_properties_triton
 
     init_device_properties_triton()
-    uva_copy_kernel = make_uva_copy_kernel()
+    uva_copy_kernel, vec_local_kernel = make_copy_kernels()
     lib = _host_library()
     memcpy_lib = ctypes.CDLL('libascendcl.so')
     memcpy_lib.aclrtMemcpyAsync.argtypes = [
@@ -151,8 +162,9 @@ def measure(torch, stream, rank, barrier):
         for i, row in enumerate(local_ref):
             row.fill_((rank + 65 + i) & 0xFF)
         local_src = local_ref.to(device)
+        local_src_i32 = local_src.view(torch.int32).view(COPIES, SIZE // 4)
         dst = torch.empty_like(local_src)
-        dst_i32 = dst.view(COPIES, SIZE // 4)
+        dst_i32 = dst.view(torch.int32).view(COPIES, SIZE // 4)
         host_chk = torch.empty(shape, dtype=torch.uint8)
 
         def capture_graph(run_fn, ref, width=SIZE):
@@ -192,6 +204,13 @@ def measure(torch, stream, rank, barrier):
                     uva_copy_kernel[(40,)](reg_uva_ptrs[i], dst_i32[i], n_i32, BLOCK=4096)
             return run
 
+        def make_vec_local_copy():
+            n_i32 = SIZE // 4
+            def run():
+                for i in range(COPIES):
+                    vec_local_kernel[(40,)](local_src_i32[i], dst_i32[i], n_i32, BLOCK=4096)
+            return run
+
         ops = {
             'pin_before': capture_graph(make_torch_copy(pin_before), pin_before),
             'pin_after': capture_graph(make_torch_copy(pin_after), pin_after),
@@ -200,6 +219,7 @@ def measure(torch, stream, rank, barrier):
             'reg_dma': capture_graph(make_acl_copy(reg_cpu.data_ptr()), reg_ref),
             'uva_kernel': capture_graph(make_uva_copy(), reg_ref),
             'local2m': capture_graph(make_torch_copy(local_src), local_ref),
+            'vec_local2m': capture_graph(make_vec_local_copy(), local_ref),
         }
 
         events = [(torch.npu.Event(enable_timing=True), torch.npu.Event(enable_timing=True))
