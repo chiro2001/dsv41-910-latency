@@ -92,6 +92,63 @@ class TestStepAudit(unittest.TestCase):
         h["select254"].update({"1-1-3-1": 5, "1-0-2-1": 17})
         self.assertRaises(ValueError, check_extra, h, "on", {"select"}, 5)
 
+    def test_sampling(self):
+        rows = [dict(t=6, k=5, new=0, draft_graph=5)]
+        packed = 253*320*64*16*2
+        head = dict(enabled=True, t6_mode=0, t5_mode=1, t6_flags=0, t5_flags=0, cores=24,
+                    packed_bytes=packed, checks=dict(target=8, draft=8), draft_calls=1,
+                    target_calls=1, t6=1, audit=dict(target=[0, 1], draft=[0, 1]))
+        vg = dict(enabled=True, t6=1, early=1, late=1, checked=1, audit=dict(diff=0, calls=1))
+        h = dict(neon248=dict(mode="check", cfg=dict(head=True, vg=True),
+                              head=head, vg=vg, extra_weight_bytes=packed))
+        flags = {"lm", "verify"}
+        check_extra(h, "check", flags, 5, rows=rows)
+        for t, k in ((head, "t5_mode"), (vg, "late"), (vg["audit"], "diff"),
+                     (head["audit"]["draft"], 0), (head["audit"]["target"], 1)):
+            old = t[k]
+            t[k] = int(not old)
+            self.assertRaises(ValueError, check_extra, h, "check", flags, 5, rows=rows)
+            t[k] = old
+        h["neon248"]["mode"] = "on"
+        self.assertRaises(ValueError, check_extra, h, "on", flags, 5, rows=rows)
+        head["audit"] = vg["audit"] = {}
+        vg["checked"] = 0
+        check_extra(h, "on", flags, 5, rows=rows)
+
+    def test_short(self):
+        path_config("hc+reduce+out+next+markov+kv3+lookup+short")
+        self.assertRaises(ValueError, path_config, "hc+markov+select+short")
+        h = {"short274": {"2-1-2-0": 15, "1-1-2-0": 24, "1-1-3-0": 6,
+                          "2-0-2-0": 30, "1-0-2-1": 16, "1-0-3-0": 3}}
+        check_extra(h, "on", {"short"}, 5)
+        for flags in (set(), {"select"}):
+            self.assertRaises(ValueError, check_extra, h, "on", flags, 5)
+        h["short274"]["1-1-3-1"] = h["short274"].pop("1-1-3-0")
+        self.assertRaises(ValueError, check_extra, h, "on", {"short"}, 5)
+
+    def test_lookup(self):
+        path_config("hc+reduce+out+next+markov+kv3+lookup")
+        self.assertRaises(ValueError, path_config, "hc+lookup")
+        z = dict(generation=[5, 5], calls=[5, 5], audit=[0, 5, 0, 5])
+        h = dict(look270=z)
+        check_extra(h, "check", {"lookup"}, 5)
+        for k, v in z.items():
+            for i in range(len(v)):
+                v[i] += 1
+                self.assertRaises(ValueError, check_extra, h, "check", {"lookup"}, 5)
+                v[i] -= 1
+        self.assertRaises(ValueError, check_extra, h, "on", {"lookup"}, 5)
+        z["audit"] = [0]*4
+        check_extra(h, "on", {"lookup"}, 5)
+
+    def test_gate_projection(self):
+        path_config("hc+reduce+wogate+next+markov")
+        self.assertRaises(ValueError, path_config, "hc+reduce+out+wogate+next+markov")
+        h = dict(wogate255=dict(captured=120, grid=20, packed=40))
+        check_extra(h, "on", {"wogate"}, 5)
+        h["wogate255"]["packed"] = 39
+        self.assertRaises(ValueError, check_extra, h, "on", {"wogate"}, 5)
+
     def test_draft_shards_and_sparse(self):
         for name in ("hc+markov", "hc+sparse", "hc+reduce+out+markov"):
             self.assertRaises(ValueError, path_config, name)

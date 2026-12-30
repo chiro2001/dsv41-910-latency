@@ -70,15 +70,18 @@ def path_config(variant):
     flags = set(extra)
     require(base in ("w2", "draft", "hc", "twin12", "logits6"), "未知路径")
     require(not extra or base == "hc", "新增算子只在三层入口融合对照上验证")
-    require(len(flags) == len(extra) and flags <= {"reduce", "out", "down", "wkv1", "wkv2", "next", "markov", "sparse", "kv3", "select"},
+    require(len(flags) == len(extra) and flags <= {"reduce", "out", "down", "wkv1", "wkv2", "next", "markov", "sparse", "kv3", "select", "short", "lm", "verify", "wogate", "lookup"},
             "未知或重复的附加算子")
     require("out" not in flags or "reduce" in flags, "直接写回需要融合规约")
     require(not {"wkv1", "wkv2"} <= flags, "不能同时使用两种列恢复路径")
-    require("next" not in flags or "out" in flags, "跨层规约在直写路径上验证")
+    require(not {"select", "short"} <= flags, "两种投影选择策略互斥")
+    require(not {"out", "wogate"} <= flags, "直接写回与门控融合互斥")
+    require("wogate" not in flags or "reduce" in flags, "门控融合需要发布规约")
+    require("next" not in flags or flags.intersection({"out", "wogate"}), "跨层规约在直写路径上验证")
     require(not flags.intersection({"markov", "sparse"}) or "next" in flags,
             "草稿分列和稀疏投影仅在跨层入口上验证")
-    require(not flags.intersection({"kv3", "select"}) or "markov" in flags,
-            "三层 KV 和形状选择仅在草稿分列路径上验证")
+    require(not flags.intersection({"kv3", "select", "short", "lm", "verify", "wogate", "lookup"}) or "markov" in flags,
+            "该附加算子仅在草稿分列路径上验证")
     return base, flags
 
 
@@ -126,6 +129,35 @@ def bridge_counts(root, records):
     return result
 
 
+def check_sampling(hooks, mode, flags, rows):
+    """按请求核对两次词表投影与拒绝采样前的统计拆分。"""
+    live = [r for r in rows if (r["t"], r["k"], r["new"]) == (6, 5, 0)]
+    n = len(live)
+    require(n > 0, "缺少目标图记录")
+    cfg = dict(head="lm" in flags, vg="verify" in flags)
+    packed = 253*320*64*16*2 if cfg["head"] else 0
+    head = dict(enabled=False, packed_bytes=0)
+    if cfg["head"]:
+        actual = hooks.get("neon248", {}).get("head", {})
+        count = actual.get("target_calls", 0)
+        require(count >= n, "目标投影未覆盖稳态步")
+        proof = {}
+        if mode == "check":
+            proof = actual.get("audit", {})
+            require(set(proof) == {"target", "draft"}, "投影缺少核对记录")
+            for key, lower in (("target", n), ("draft", sum(r.get("draft_graph") == 5 for r in live))):
+                diff, calls = proof[key]
+                require(diff == 0 and calls >= lower > 0, "词表投影偏差或缺少调用")
+        head = dict(enabled=True, t6_mode=0, t5_mode=1, t6_flags=0, t5_flags=0, cores=24,
+                    packed_bytes=packed, checks=dict(target=8, draft=8), draft_calls=1,
+                    target_calls=count, t6=n, audit=proof)
+    vg = dict(enabled=False)
+    if cfg["vg"]:
+        proof = dict(diff=0, calls=n) if mode == "check" else {}
+        vg = dict(enabled=True, t6=n, early=n, late=n, checked=n if proof else 0, audit=proof)
+    return dict(mode=mode, cfg=cfg, head=head, vg=vg, extra_weight_bytes=packed)
+
+
 def check_extra(hooks, mode, flags, steps, bridge=None, rows=()):
     """按路由总命中数还原的累计步数，核对每条路径的覆盖次数。"""
     require(steps > 0 and mode in ("on", "check"), "步数或模式不符")
@@ -167,9 +199,19 @@ def check_extra(hooks, mode, flags, steps, bridge=None, rows=()):
             weight_source={"reuse": 5}, extra_weight_bytes=0,
             captures=dict(prefix=0, sparse=10, woa=10),
             by_layer={f"s{i}": 2 for i in (20, 24, 28, 32, 36)}, audit=proof)
-    if "select" in flags:
-        expected["select254"] = {"2-1-2-0": 15, "1-1-2-0": 24, "1-1-3-1": 6,
-                                 "2-0-2-0": 30, "1-0-2-1": 16, "1-0-3-0": 3}
+    if "wogate" in flags:
+        packed = hooks.get("wogate255", {}).get("packed")
+        require(packed in (40, 43), "输出投影权重覆盖不足")
+        expected["wogate255"] = dict(captured=120, grid=20, packed=packed)
+    if {"lm", "verify"}.intersection(flags):
+        expected["neon248"] = check_sampling(hooks, mode, flags, rows)
+    if "lookup" in flags:
+        expected["look270"] = dict(generation=[steps]*2, calls=[steps]*2, audit=[0, calls]*2)
+    if flags.intersection({"select", "short"}):
+        short = "short" in flags
+        expected["short274" if short else "select254"] = {
+            "2-1-2-0": 15, "1-1-2-0": 24, "1-1-3-0" if short else "1-1-3-1": 6,
+            "2-0-2-0": 30, "1-0-2-1": 16, "1-0-3-0": 3}
     if "kv3" in flags:
         # 草稿图含非稳态首步。KV 计数在每次请求重置，分列投影计数则会累积。
         n = sum(r.get("draft_graph") == 5 for r in rows)
@@ -181,7 +223,7 @@ def check_extra(hooks, mode, flags, steps, bridge=None, rows=()):
             kv3=dict(enabled=True, mode=12, captured=1, bound_via="speculator_attr", preflight=3),
             embed5=dict(enabled=False, captured=0, shared_embed=False, preflight=0, shard_info={}),
             map6=dict(enabled=False), extra_weight_bytes=0, audit=proof)
-    keys = ("select254", "neon241", "neon248", "wogate255",
+    keys = ("look270", "select254", "short274", "neon241", "neon248", "wogate255",
             "pub175", "out214", "down194", "wkv216", "next223", "mark229", "spwo139")
     require(not {"q225", "neon252"}.intersection(hooks), "不能将核内时标作为正式成绩")
     actual = {k: hooks[k] for k in keys if k in hooks}
@@ -226,6 +268,6 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("reference", type=Path)
     parser.add_argument("mode", choices=("on", "check"))
-    parser.add_argument("variant", help="基础路径 w2、draft、hc、twin12 或 logits6。hc 可追加 +reduce、+out、+down、+wkv1、+wkv2、+next、+markov、+sparse、+kv3 或 +select")
+    parser.add_argument("variant", help="基础路径 w2、draft、hc、twin12 或 logits6。hc 可追加 +reduce、+out、+down、+wkv1、+wkv2、+next、+markov、+sparse、+kv3、+select、+short、+lm、+verify、+lookup 或 +wogate")
     args = parser.parse_args()
     print(json.dumps(verify(**vars(args))))
