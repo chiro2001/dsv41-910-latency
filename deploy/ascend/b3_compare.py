@@ -30,8 +30,9 @@ EXTRA = ('probes/engine8/run.py', 'probes/engine8/shard910.py',
 
 def workload(a):
     return ['--profile', PROFILE, '--kernel-cores', '20', '--tokens', '256',
-            '--repeat', '4', '--hccl-mode', 'inherit', '--prepare-t6', 'compare',
-            '--prepare-cpu', '--prepare-events', '--engram-nodes', a.nodes]
+            '--repeat', '4', '--hccl-mode', getattr(a, 'hccl_mode', 'inherit'),
+            '--prepare-t6', 'compare', '--prepare-cpu', '--prepare-events',
+            '--engram-nodes', a.nodes]
 
 
 def shard_command(a, image_id, ids, metadata, dest, name):
@@ -220,7 +221,8 @@ def run(a):
         return
     image_id = run_plan['image_id']
     size = STAGES[a.stage]
-    if size>1:
+    standalone = bool(getattr(a, 'standalone', False))
+    if size>1 and not standalone:
         compare(a.output,before=a.stage,expected=run_plan)
     folder = a.output/a.stage
     bench = folder/'bench'
@@ -247,6 +249,11 @@ def run(a):
             subprocess.run(eight_command(a,image_id,bench),env=env,check=True)
     data = stage_summary(folder,run_plan,size)
     save(folder/'summary.json',data)
+    if standalone:
+        print(json.dumps(dict(stage=a.stage,standalone=True,
+                              hccl_mode=getattr(a,'hccl_mode','inherit'),
+                              lengths=data['lengths'],audit=data['audit']),indent=2,allow_nan=False))
+        return
     result = compare(a.output)
     save(folder/'comparison.json',result)
     print(json.dumps(dict(stage=a.stage,lengths=data['lengths'],audit=data['audit'],
@@ -262,6 +269,9 @@ def main():
     p.add_argument('--devices',default=os.getenv('DEVICES'))
     p.add_argument('--engram-nodes',dest='nodes',default=os.getenv('NODES'))
     p.add_argument('--runtime',choices=('auto','manual','ascend'),default='auto')
+    p.add_argument('--hccl-mode',choices=('inherit','default','aiv','deterministic'),default='inherit')
+    p.add_argument('--standalone',action='store_true',
+                   help='Run a single stage (e.g. four or eight) without requiring prior stages in --output')
     p.add_argument('--timeout',type=int,default=1800)
     p.add_argument('--docker',default='docker')
     a = p.parse_args()

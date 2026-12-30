@@ -1,63 +1,41 @@
-# 当前任务 · A2 确定性验证与突发位次复核
+# 当前任务 · A2 四卡确定性 `off / fused / single` 精确门限对照（06L）
 
-**06G（R63）与 06I（R64）已收到并核验完成，两项结论均清晰落地：**
-- **06G（R63）**：四卡 `off` 在同一进程、`temp=0`、同输入下本身即存在非确定性（L128 `ordinary_a vs ordinary_b` 第 14 token 分歧、`cpu_a vs cpu_b` 第 7 token 分歧；L2048 第 4 / 第 1 token 分歧），已证实 06E 的四卡分歧并非候选补丁引入，而是 4 路及以上非结合浮点归约叠加 dummy 近并列 logits 导致。
-- **06I（R64）**：`cross-ab` 与 `cross-ba` 27/27 全部通过。小表 `uva`/`reg` 在近端与对调绑定下全卡均为 `19–23 µs`；而 `dma2m` 在双臂均出现 `30–40 ms` 单次尖峰且随会话在 rank 间迁移，排除静态 NUMA 放置为主因。
+**06K（R65）与 06J（R66）已全部核验归档，两项关键机制已彻底闭环：**
+- **06K（R65）**：决定性排除首触瞬态——`cross-ab`/`cross-ba` 中受影响 rank（r2/r3）的 `dma2m` 在全部 6 个 case 上均为 **32/32 持续慢态（23.8–41.3 ms）**，而同一 rank 同窗口内的 `uva`/`reg` 微读始终保持 `19–23 µs`。证实慢态是特定于 pinned→device DMA 路径的会话级持续退化（~300×）。
+- **06J（R66）**：**决定性突破**——开启 `HCCL_DETERMINISTIC=true` 后，四卡 `off` 同进程 10 条固定贪心请求在 **L128 与 L2048 均 100% 恢复 `all_equal=True`**（`first_different_token=null`），证实同进程分歧 100% 源自 HCCL 非确定性归约顺序。
 
-**本轮只执行两项最小任务：先做 06K（纯 CPU 离线复核既有 06I 数据，不占卡，约 10 秒），再做 06J（四卡 `off` 开启 `--hccl-deterministic` 重复性测试，1 次容器启动）。** 使用独立干净的最新 `main` 副本，复用原有四卡镜像与复现 `501bc8b1...` 的 dummy 元数据目录。不加载真实权重、不清缓存、不修改系统设置、不重建镜像。已完成项目（06F/06G/06H/06I）不重跑。A3 八路仍暂停。
+**本轮唯一任务：06L —— 在四卡上开启 `--hccl-mode deterministic --standalone` 运行一次完整 `b3_compare.py four`（`off / fused / single` 同进程交叉对照与双长度贪心审计）。** 使用独立干净的最新 `main` 副本、原有四卡组装镜像与复现 `501bc8b1...` 的 dummy 元数据目录，沿用原四卡设备顺序。禁止加载真实权重、清缓存、改系统设置或重建镜像。已完成项（06F–06K）不重跑。A3 八路仍暂停。
 
-## A2 · 06K 既有 06I `dma2m` 突发样本位次离线复核（纯 CPU，不占 NPU）
+## A2 · 06L 四卡 `HCCL_DETERMINISTIC=true` 完整交叉对照（`off / fused / single`）
 
-**P0** 直接对已完成的 `runs/06i-r64/{cross-ab,cross-ba}/quick.json` 做纯只读 Python 复算，定位 `30–40 ms` 突发是仅落在首次迭代（`idx=0`，首触/建表瞬态），还是在稳态中段（`idx>0`）也会随机触发。无需启动容器或占用 NPU。
-
-```bash
-python3 -B - "${OUT06I:?已完成的 06i-r64 根目录}" <<'PY'
-import json, sys
-from pathlib import Path
-
-root = Path(sys.argv[1])
-for arm in ("cross-ab", "cross-ba"):
-    data = json.loads((root / arm / "quick.json").read_text())
-    ranks = data.get("ranks") or data.get("results") or []
-    print(f"=== {arm} (ranks={len(ranks)}) ===")
-    for r in ranks:
-        rid = r.get("rank")
-        cases = r.get("cases") or r.get("metrics") or {}
-        for k in sorted(cases):
-            if not k.startswith("dma2m_"):
-                continue
-            v = cases[k]
-            samples = v.get("samples_us") or v.get("samples") or v.get("us") or []
-            if not samples:
-                continue
-            spikes = [(i, round(x, 1)) for i, x in enumerate(samples) if x >= 1000.0]
-            if spikes:
-                print(f"  r{rid} {k}: n={len(samples)} spikes(>=1ms)={spikes}")
-PY
-```
-
-- **汇报要点**：只报脱敏的 `(arm, 逻辑 rank, case, 样本总数, >=1 ms 尖峰的迭代下标与毫秒值)`；明确回答所有 `>=1 ms` 尖峰是否仅出现在 `idx == 0` 或前几次迭代，还是在稳态中段（`idx >= 4`）也会随机出现。若 `quick.json` 字段名与脚本不同，先只读打印顶层及单 case 键名后适配再报，不改原文件、不重跑 06I。
-
-## A2 · 06J 四卡 `off` 开启 `HCCL_DETERMINISTIC=true` 贪心重复性测试
-
-**P0** 检验开启 `HCCL_DETERMINISTIC=true` 后，四卡 `off`（同一进程、10 条固定贪心请求）是否恢复 L128 与 L2048 的 `all_equal=True`。若恢复确定性，即可明确后续四卡/八卡精确门限方案；若仍分歧，则排除 HCCL 归约顺序为唯一来源。
+**P0** 验证在消除 HCCL 归约非确定性后，四卡 `fused` 与 `single` 相对 `off` 是否在 L128 和 L2048 全部通过 `greedy_match=True` 与逐种子 `same_output=True` / `same_counters=True`，并实测确定性归约模式下的真实步长开销（对照 R53 四卡 `fused 14.57 / 15.73 ms`）。
 
 ```bash
 set -euo pipefail
 umask 077
-: "${BASE06:?含原 four/ 的 06 轮次根目录}" "${ROUND:?新整数轮号}" "${MODEL_DIR:?复现 501bc8b1... 的 dummy 元数据目录}"
-export MODEL_DIR
-NEW="$PWD/runs/06j-r$ROUND"
-python3 -B deploy/ascend/b3_replay.py "$BASE06" "$NEW" --hccl-deterministic --plan
-# 核对返回的 4 张设备且确认空闲后执行
-python3 -B deploy/ascend/b3_replay.py "$BASE06" "$NEW" --hccl-deterministic
+: "${IMG_H:?原四卡组装镜像 ID}" "${MODEL_DIR:?复现 501bc8b1... 的 dummy 元数据目录}"
+: "${DEVICES:?原 8 路逻辑设备顺序（四卡取前 4 项）}" "${NODES:?原 8 路 Engram 节点列表}"
+: "${ROUND:?新整数轮号}"
+export IMG_H MODEL_DIR DEVICES NODES
+OUT="$PWD/runs/06l-r$ROUND"
+test ! -e "$OUT"
+python3 -B deploy/ascend/b3_compare.py plan --output "$OUT" --hccl-mode deterministic
+# 核对前 4 张设备空闲后执行：
+python3 -B deploy/ascend/b3_compare.py four --output "$OUT" --hccl-mode deterministic --standalone
 ```
 
 - **汇报要点**：
-  - 确认 `hccl_deterministic=true`；分别报告 L128 与 L2048 的 `all_equal`、`ordinary_a_vs_ordinary_b`、`cpu_a_vs_cpu_b`、`reference_vs_ordinary_a`、`reference_vs_cpu_a` 以及 `previous_canary_vs_reference` 是否一致与首个分歧 token 位次。
-  - 若 L128 / L2048 耗时较 06G 明显拉长，顺带给出脱敏总耗时对比。完成后待命，不自动推进 06C/06D，不重试。
+  - 报告 L128 与 L2048 下 `single` 与 `fused` 的 `greedy_match` 与 `checked_steps`；
+  - 报告 L128 与 L2048 下 `off / fused / single` 的 `mean / p50 / p95 / norm / accept`，以及 `fused` 和 `single` 相对 `off` 的逐种子 `paired_ms_saved`、`same_output`、`same_counters`；
+  - 报告设备诊断窗口 `before_target / between / after_draft` 与主机 CPU `lookup` 概况（脱敏，不泄露路径与物理节点编号）；
+  - 若 `06L` 四卡双长度 `greedy_match` 与 `same_output` 全部通过，请直接汇报并待命，等待下一轮下发八卡 `06M`。如遇失败，保留目录和首条异常并汇报，不重试。
 
 ---
+
+## 历史已完成项（不重跑）
+
+### A2 · 06K 既有 06I `dma2m` 突发样本位次离线复核（已完成，R65）
+### A2 · 06J 四卡 `off` 开启 `HCCL_DETERMINISTIC=true` 贪心重复性测试（已完成，R66）
 
 ## A2 · 06G 四卡 off 贪心复现（已完成，R63）
 
