@@ -1,0 +1,48 @@
+import unittest
+
+from step_audit import check_draft, check_peer
+
+
+def detail():
+    hooks = dict(peer8=dict(groups=[7, 7], merged=120, diff=0, errors=0, calls=0),
+                 pair109={}, neon117=dict(
+        mode="on", d6_preflight=24, in6_enabled=True,
+        d6_active=["mask", "repeat", "take", "anchor", "gather", "count"],
+        d6_capture=dict(mask6=3, repeat6=3, mask5=1, repeat5=1, take5=1, anchor=1),
+        steady_rows=1, in6_calls=dict(prepared=1, proposal=1, eligible=1),
+        d6_live=dict(take6=1, gather=1, count=1), audit={}))
+    return dict(rows=[dict(t=6, k=5, new=0)], hooks=hooks)
+
+
+class TestStepAudit(unittest.TestCase):
+    def test_reference_only_in_canary(self):
+        d = detail()
+        self.assertEqual(check_draft(d, "on", False), 1)
+        d["hooks"]["neon117"]["in6_calls"]["checked"] = 1
+        self.assertEqual(check_draft(d, "on", True), 1)
+        self.assertRaises(ValueError, check_draft, d, "on", False)
+
+    def test_live_coverage(self):
+        d = detail()
+        d["hooks"]["neon117"]["d6_live"]["take6"] = 0
+        self.assertRaises(ValueError, check_draft, d, "on", False)
+
+    def test_check_requires_matching_calls(self):
+        d = detail()
+        z = d["hooks"]["neon117"]
+        z["mode"] = "check"
+        z["in6_calls"]["checked"] = 1
+        z["audit"] = dict(d6_calls=3, d6_diff=0, in6_calls=1, in6_diff=0)
+        self.assertEqual(check_draft(d, "check", False), 1)
+        z["audit"]["d6_calls"] -= 1
+        self.assertRaises(ValueError, check_draft, d, "check", False)
+
+    def test_dual_and_peer(self):
+        h = detail()["hooks"]
+        check_peer(h, "on", False)
+        del h["neon117"]
+        self.assertRaises(ValueError, check_peer, h, "on", True)
+        h["pair109"]["dual119"] = 120
+        check_peer(h, "on", True)
+        h["peer8"]["diff"] = 1
+        self.assertRaises(ValueError, check_peer, h, "on", True)

@@ -1,10 +1,12 @@
 # DeepSeek V4.1 Flash on Ascend 910B / 910C
 
-**八卡测试入口**　A2 测试以[当前队列](docs/agent-next.md)为准。A3 [两组八路交叉验证](docs/paired-a3.md)暂停。`quick-check` 不加载模型，查表可能首次编译。八卡筛选用 `--weights dummy`，真实权重验收可用 `--eval-prompts` 复用同一引擎。另见[单卡微基准](docs/micro-910.md)和[完整指南](docs/agent-bench8.md)。
+**八卡测试入口**　A2 / A3 测试以[当前队列](docs/agent-next.md)为准。[两组八路交叉验证](docs/paired-a3.md)仍暂停。`quick-check` 不加载模型，查表可能首次编译。八卡筛选用 `--weights dummy`，真实权重验收可用 `--eval-prompts` 复用同一引擎。另见[单卡微基准](docs/micro-910.md)和[完整指南](docs/agent-bench8.md)。
 
 **W4A8 低时延推理实验** · [MITNC-1.1](LICENSE) · [算子清单与 SuperKernel](docs/kernels-910.md) · [八卡验证计划](docs/tp8-plan.md) · [计时方法](docs/measurement.md)
 
 本项目研究如何降低昇腾 A2 和 A3 上 DeepSeek V4.1 Flash 的单请求解码时延。目标配置为八路 TP8、BS=1、DSpark K=5，路由专家分别验证 EP8 与纯 TP8。仓库包含 Ascend C 算子、vLLM-Ascend worker 插件、路由回放和可离线复核的测量数据。
+
+**[四路协作 W1 与草稿准备](probes/engine8/ep_pipeline/PAIR.md)**　同机八路、自然路由、真实拒绝采样，1214 W4A8 dummy 完整引擎 L128 / L2048 实测 9.59860 / 10.20312 ms。真权重精度和场景测量独立验收。
 
 **[A3 同机 1 / 2 / 4 / 8 DIE 归因](probes/engine8/ep_scale/README.md)**　固定每路分片和八路候选算子，L128 dummy 引擎短测为 9.14 / 11.50 / 11.72 / 12.99 ms。增量主要出现在主干图。附专家负载、规约节奏、主机和拓扑对照。
 
