@@ -119,8 +119,9 @@ def eval_inputs(path, context):
                       temperature=0,max_tokens=512)
 
 
-def evaluate(llm, sampling, ids_list, *, filename='eval-output.jsonl', after=None):
+def evaluate(llm, sampling, ids_list, *, filename='eval-output.jsonl', after=None, record_finish=False):
     """Generate locally with the same LLM instance only after the timing stream closes."""
+    finish = dict(stop=0, length=0, at_max_tokens=0)
     with (ROOT/filename).open('x') as out:
         for i,ids in enumerate(ids_list):
             params=sampling(temperature=0.,max_tokens=512,ignore_eos=False,detokenize=False)
@@ -128,10 +129,17 @@ def evaluate(llm, sampling, ids_list, *, filename='eval-output.jsonl', after=Non
             require(list(result.prompt_token_ids)==ids, 'Evaluation token IDs changed')
             tokens=list(result.outputs[0].token_ids)
             require(0<len(tokens)<=512, 'Unexpected evaluation output length')
+            if record_finish:
+                reason = result.outputs[0].finish_reason
+                require(reason in ('stop', 'length'), 'Unexpected evaluation finish reason')
+                finish[reason] += 1
+                finish['at_max_tokens'] += int(len(tokens) == 512)
             if after is not None:
                 after(i)
             out.write(json.dumps(dict(index=i,token_ids=tokens))+'\n')
             out.flush()
+    if record_finish:
+        save(ROOT/'eval-finish.json', finish)
     print('Untimed evaluation outputs',len(ids_list),flush=True)
 
 
@@ -367,7 +375,7 @@ def run(a):
         from prepare_pair import evaluate_pair
         evaluate_pair(llm, SamplingParams, a.eval_rows, a.eval_prepare_t6, ROOT, evaluate)
     elif a.eval_prompts:
-        evaluate(llm,SamplingParams,a.eval_rows)
+        evaluate(llm, SamplingParams, a.eval_rows, record_finish=getattr(a, 'real_scenes', False))
     return dict(options=options, evaluation=getattr(a,'eval_spec',None), record_routes=a.record_routes, diagnose=a.diagnose, operators=a.operators, rank_trace=a.rank_trace, w2_k=a.w2_k, loaded_s=loaded, patches=os.getenv('LX_PATCH', ''),
                 qb_mode=int(os.environ.get('LX_QB_ROPE', -1)), wo8=os.getenv('LX_WO8') == '1',
                 stream_ep=os.getenv('LX_STREAM_EP') == '1', aux=os.getenv('LX_AUX') == '1',

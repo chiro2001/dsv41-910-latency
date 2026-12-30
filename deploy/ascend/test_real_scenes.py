@@ -6,6 +6,7 @@ from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import patch
 
+import engine
 import real_scenes as scenes
 from test_bench8 import trace
 
@@ -45,6 +46,22 @@ class TestScenes(unittest.TestCase):
         r["counters"][scenes.PROPOSED] = 49
         self.assertRaises(ValueError, scenes.summarize, [r], "native-ep")
 
+    def test_eval_finish(self):
+        outputs = iter([NS(token_ids=[1]*512, finish_reason="stop"),
+                        NS(token_ids=[1]*512, finish_reason="length"),
+                        NS(token_ids=[3], finish_reason="stop")])
+
+        def generate(requests, params, **kwargs):
+            self.assertEqual((params.max_tokens, params.ignore_eos), (512, False))
+            return [NS(prompt_token_ids=requests[0]["prompt_token_ids"], outputs=[next(outputs)])]
+
+        with TemporaryDirectory() as tmp, patch.object(engine, "ROOT", Path(tmp)):
+            engine.evaluate(NS(generate=generate), NS, [[11], [12], [13]], record_finish=True)
+            self.assertEqual(json.loads((Path(tmp)/"eval-finish.json").read_text()),
+                             dict(stop=2, length=1, at_max_tokens=2))
+            rows = (Path(tmp)/"eval-output.jsonl").read_text().splitlines()
+            self.assertEqual([set(json.loads(r)) for r in rows], [{"index", "token_ids"}]*3)
+
     def test_generate(self):
         args = NS(weights="real", profile="native-ep", draft="graph", lengths="128",
                   repeat=1, tokens=11, temperature=1., seed=77, context=8192)
@@ -62,7 +79,11 @@ class TestScenes(unittest.TestCase):
             text = (root / "real-scenes.json").read_text()
             self.assertNotIn(out.text, text)
             self.assertNotIn("token_ids", text)
-            self.assertEqual(json.loads(text)["natural"]["requests"], 4)
+            result = json.loads(text)
+            self.assertEqual(result["natural"]["requests"], 4)
+            self.assertEqual([r["index"] for r in result["tasks"]], list(range(4)))
+            self.assertEqual(sum(r["decode_step_ms"]["n"] for r in result["tasks"]),
+                             result["natural"]["decode_step_ms"]["n"])
 
 
 if __name__ == "__main__":

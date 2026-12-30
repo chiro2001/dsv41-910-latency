@@ -106,6 +106,8 @@ def run(llm, sampling, tokenizer, args, root, counters, save):
                          decode_s=metrics.last_token_ts-metrics.first_token_ts if n > 1 else 0.,
                          counters=delta, details=llm.collective_rpc("lx_fetch"),
                          capped=out.finish_reason == "length"))
+    result["tasks"] = [dict(index=i, capped=r["capped"], **summarize([r], args.profile))
+                       for i, r in enumerate(rows)]
     result["natural"] = summarize(rows, args.profile)
     result["natural"].update(chat_template=use_chat, hit_limit=sum(r["capped"] for r in rows))
     save(root / "real-scenes.json", result)
