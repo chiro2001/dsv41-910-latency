@@ -17,7 +17,7 @@ import report
 from weights import require
 
 SCHEMA='dsv41-910-feedback-v1'
-SETTINGS=('lengths','context','memory','repeat','tokens','temperature','seed','diagnose','operators','rank_trace','record_routes','paired_dummy')
+SETTINGS=('lengths','context','memory','repeat','tokens','temperature','seed','diagnose','operators','rank_trace','record_routes','paired_dummy','a3_ep_allgather')
 GRID=('physical','effective','grid','w1_blocks','w2_blocks','shared_up_blocks','shared_down_blocks',
       'w1_mode','w2_mode','target','draft')
 COMMS=('world','repeats','reduces','mean_ms','p50_ms','p95_ms','us_per_call','compute_ms','combined_ms',

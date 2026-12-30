@@ -1,12 +1,87 @@
-# 当前任务 · A3 暂停并复核运行环境，A2 继续 06R 通信对照
+# 当前任务 · A3 07C-b 与 A2 06R 离线复核
 
-**P0 主代理先转告 A3 子代理，立即暂停所有新建容器、构建和设备作业。** 07C 已收悉，勿重跑或切换其他档位。A3 仅做只读核查。核对本次作业期间是否有任何容器安全策略、运行时或系统配置变更。若有，优先按本机批准的变更流程由有权限的管理员恢复原有安全策略，核验实际生效状态和受影响范围。没有恢复权限则立即标明待管理员处理。不得自行再次修改系统、重启服务、停止其他任务或放宽隔离。未确认恢复和收到后续测试安排前保持暂停。
+主代理先转交 A3 07C-b，自己只读复核已经完成的 A2 06R。两方确认使用当前提交，分别以新轮号回报。不要重新执行前一版任务。汇报仅含脱敏指标与首错，不含原始文件、主机名、设备序号、路径或凭据。
 
-请尽快回一份新的 A3 状态回执，注明已暂停、恢复状态、是否核验生效、是否仍需管理员和其他工作负载是否受影响。勿包含具体配置、地址、设备编号和日志。主代理也请确认已转达。所有平台遇到运行时权限或线程兼容性问题时只留首错并上报。
+## A3 子代理 · 07C-b 一次八路 dummy 验证
 
-A2 的 06R 预检已完成，直接执行下面的通信对照。已启动则继续，已完成则只回报，不重复运行。使用新轮号、新目录及获准的空闲设备。无真实权重，不清缓存，不修改系统或重置设备。回报仅含脱敏汇总。
+本次仅放行已获准的专用测试环境中下面的一次实验。使用 07C 原有镜像、原四卡各双 DIE 布局和相同运行时。只使用隔离的专用测试资源。保持生产环境不动。不得修改系统、容器安全策略、守护进程、运行时参数、驱动或重启服务。不得重新构建、重新拉取镜像、启用特权容器或运行其他工作负载。先查占用、本机授权及测试配置是否允许，条件不满足则报阻断。测试结束后保持空闲，报告运行环境是否仍需管理员收尾。
 
-## A2 主代理 · 06R 通信对照
+**只改 MoE 路由策略**。原有共享专家融合依赖归约前的结果，当前流式专家要求 AllGather 分发。本轮新增 `--a3-ep-allgather`，通过只读挂载的 Python 代码，切换本进程的 MoE 通信策略，保留真实八路进程组、HCCL 确定性、原生求和、EP8、24 核及原先的所有数值与覆盖检查。这里的 AllGather 用于分发专家，与 A2 的隐藏状态求和替换无关。
+
+```bash
+set -euo pipefail
+umask 077
+: "${ROUND:?本机新轮号}" "${A3_DEVICES:?07C 原八路}" "${MODEL_DIR:?1214 元数据目录}"
+: "${IMG_07C:?07C 已有组装镜像}" "${DOCKER_BIN:?原专用测试 Docker 入口}"
+OUT="$PWD/runs/07cb-a3-r$ROUND"
+test ! -e "$OUT"
+mkdir -p "$OUT"
+ID=$("$DOCKER_BIN" image inspect "$IMG_07C" --format '{{.Id}}')
+test -n "$ID"
+PROFILE=fast-qb-wo-tail-ep
+flags=(--soc a3 --version 0.35 --offline --docker "$DOCKER_BIN" --runtime "${RUNTIME:-auto}"
+       --devices "$A3_DEVICES" --image "$ID" --profiles "$PROFILE" --kernel-cores 24
+       --weights dummy --model "$MODEL_DIR" --hccl-mode deterministic --sum-method native
+       --draft graph --tokens 256 --repeat 4 --lengths 128,2048 --seed 77 --temperature 1
+       --memory 0.90 --context 8192 --prepare-t6 compare --prepare-cpu --prepare-events
+       --diagnose --triton-cache --timeout 1800 --a3-ep-allgather)
+./bench8.sh plan "${flags[@]}" >"$OUT/plan.json"
+./bench8.sh run "${flags[@]}" --output "$OUT/base"
+python3 -B - "$OUT/base/$PROFILE" "$OUT/paired.json" <<'PY'
+from pathlib import Path
+import sys
+sys.path.insert(0,'deploy/ascend')
+from b3_compare import summary, save
+folder=Path(sys.argv[1])
+save(Path(sys.argv[2]),summary(folder,8,folder.name))
+PY
+```
+
+* 先确认 8 个 worker 的 `LX_A3_EP_POLICY` 与 `inspection.json` 中的 `moe_policy`；同时检查各 rank 主干 40 层、草稿 3 层实际覆盖、共享专家合并与并行覆盖。若失败立即停止，保留上述检查能取得的内容及最早异常；不准移除断言、伪造 world size、替换通信或自动回退重跑。
+* 回报两长度 off/fused/single 的 mean、P95、实际吞吐、接受长度、每种子输出和计数一致性、8 路检查覆盖以及独立 target / draft / between 分段。若只完成引擎未通过报告，标明具体失败阶段。回报 `dsv41-910-a3-R<轮号>-07cb.txt`。
+
+## A2 主代理 · 06R-sum 离线证据
+
+只读原结果，不用设备，不启动容器。先列出 Gather 组最早的 report 异常类别及具体校验字段。下列分析只读取现有的两套输出，不修改原件。若任一步缺文件或断言中止，先报已有信息和首个缺项，保留所有门限。
+
+```bash
+set -euo pipefail
+: "${REF06R:?已有的 06R-sum 根目录}"
+python3 -B - "$REF06R" <<'PY'
+from pathlib import Path
+import sys,json
+sys.path.insert(0,'deploy/ascend')
+from b3_compare import summary,read,MODES
+from b3_review import review_stage
+root=Path(sys.argv[1])
+prof='fast-qb-wo-tail-ep'
+stages={}
+for method in ('native','gather'):
+    folder=root/method/prof
+    done=read(folder/'done.json')
+    inspected=read(folder/'inspection.json')
+    print(method,done['hccl_mode'],done['sum_method'],done['hccl_env'],
+          [r.get('hidden_sum') for r in inspected])
+    data=summary(folder,8,prof)
+    print('review',review_stage(folder,data,None))
+    for m in MODES:
+        print(m,'lookup',data['cpu'][m]['phases'].get('lookup'))
+    stages[method]=[json.loads(x) for x in (folder/'prepare.jsonl').read_text().splitlines()]
+assert len(stages['native'])==len(stages['gather'])==28
+for i,(a,b) in enumerate(zip(stages['native'],stages['gather'])):
+    key=('mode','prompt','seed','tokens','temperature')
+    assert all(a[k]==b[k] for k in key)
+    print(a['mode'],a['prompt'],a['seed'],'same_hash',a['sha256']==b['sha256'],
+          'same_counts',None if i<4 else a['counters']==b['counters'],
+          'same_steps',None if i<4 else len(a['step_ms'])==len(b['step_ms']))
+PY
+```
+
+分开给出组内 off 重放、两个候选相对本组 off、跨组同模式同种子的差异。补充两长度 P50/P95 各自定义、mean、接受长度、诊断分段及可用的 CPU 查表时间。若 CPU 阶段未采集查表，不用别的耗时代替。只报摘要 `dsv41-910-a2-R<轮号>-06r-review.txt`，不要上传原始数据。
+
+---
+
+## 已完成 · 06R 通信对照（勿重跑）
 
 八路专家与归约联合测试中，Gather 在两次路由重放下都快于 FP32 AllReduce。核对 A2 自己的 02E 精度数据，区分纯 BF16 AIV、AIV + Gather 和 AIV + FP32。另一平台的纯 BF16 结果不能用于否定本机的 Gather。目标是检验联合测试的收益能否进入整步。06R 的采样验证融合不在本次对照中。
 

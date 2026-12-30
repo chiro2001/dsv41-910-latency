@@ -653,8 +653,16 @@ def report(root, requested=None, *, audit=False):
             require(w2_k is not None and done.get('w2_k') == w2_k, f'{profile} W2 differs from preflight')
         require(('placement910' in done.get('patches','').split(','))==('engram_nodes' in plan),
                 'Engram allocation patch differs from plan')
-        check_inspection(json.loads((p / 'inspection.json').read_text()), profile, plan['soc'], w2_k, env,
-                         sum_method,plan.get('engram_nodes'))
+        inspection=json.loads((p / 'inspection.json').read_text())
+        if plan.get('a3_ep_allgather'):
+            require(plan['soc']=='a3' and plan['weights']=='dummy' and profile==TAIL_EP
+                    and mode=='deterministic' and sum_method=='native'
+                    and all(item.get('moe_policy')=='ALLGATHER' for item in ranks(inspection)),
+                    'Missing or incompatible A3 AllGather policy')
+            out['a3_ep_allgather']=True
+        else:
+            require(all('moe_policy' not in item for item in inspection),'Undeclared MoE policy probe')
+        check_inspection(inspection, profile, plan['soc'], w2_k, env, sum_method,plan.get('engram_nodes'))
         warm = json.loads((p / 'canary.json').read_text())
         require(warm['temperature'] == 0 and warm['tokens'] == 64 and warm['seed'] == plan['seed'],
                 f'{profile} missing greedy warmup')

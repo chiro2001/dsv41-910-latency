@@ -55,6 +55,20 @@ def inspect_weights(model):
     return out
 
 
+def select_ep_allgather(fc, cfg, world):
+    """Use only the local-expert dispatch policy. Keep all eight real TP/EP peers."""
+    from dataclasses import replace
+    p = cfg.parallel_config
+    if not (world == p.tensor_parallel_size == 8 and p.enable_expert_parallel
+            and not p.enable_eplb and p.data_parallel_size == p.pipeline_parallel_size == 1
+            and cfg.load_config.load_format == 'dummy'):
+        raise RuntimeError('Expected eight actual dummy EP ranks')
+    previous = fc.get_current_hardware_profile()
+    selected = replace(previous, moe_comm_policy=fc.MoECommPolicy.ALLGATHER)
+    fc.get_current_hardware_profile = lambda: selected
+    return getattr(previous.moe_comm_policy, 'name', str(previous.moe_comm_policy))
+
+
 def install(worker, diagnostics=True):
     import torch
     import sys
@@ -74,6 +88,11 @@ def install(worker, diagnostics=True):
     if os.getenv('LX_ENGRAM_NODES'):
         meta['engram_placement']=sys.modules['placement910'].allocation_stats
     meta['hccl_env']={k:os.getenv(k) for k in ('HCCL_OP_EXPANSION_MODE','HCCL_DETERMINISTIC','HCCL_BUFFSIZE')}
+    if os.getenv('LX_A3_EP_ALLGATHER')=='1':
+        from vllm_ascend import ascend_forward_context as fc
+        if fc.get_current_hardware_profile().moe_comm_policy != fc.MoECommPolicy.ALLGATHER:
+            raise RuntimeError('A3 MoE policy changed during setup')
+        meta['moe_policy']='ALLGATHER'
     cache=getattr(s,'draft_logits',None)
     if cache is not None:
         value=getattr(cache,'values',None)
@@ -284,6 +303,15 @@ def summary(data, spec=True, trim=3):
 class TimingExtension:
     def init_worker_extension(self):
         import importlib,os
+        if os.getenv('LX_A3_EP_ALLGATHER')=='1':
+            from vllm.config import get_current_vllm_config
+            from vllm_ascend import ascend_forward_context as fc
+            import torch.distributed as dist
+            if (os.getenv('LX_STREAM_EP')!='1' or os.getenv('LX_EP_OVERLAP')!='1'
+                    or os.getenv('LX_SHARD8') or os.getenv('LX_HIDDEN_SUM')):
+                raise RuntimeError('Expected unmodified eight-rank EP communication')
+            old=select_ep_allgather(fc,get_current_vllm_config(),dist.get_world_size())
+            print('LX_A3_EP_POLICY',dist.get_rank(),old,'-> ALLGATHER',flush=True)
         if os.getenv('LX_TP8_W2_PAD')=='1':
             importlib.import_module('w2pad910').install()
             print('LX worker applied TP8 ModelSlim W2 padding 288 -> 320',flush=True)

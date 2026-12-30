@@ -1,0 +1,99 @@
+"""CPU checks for the opt-in A3 AllGather policy and launcher boundary."""
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import dataclass
+from enum import Enum
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import patch
+
+import host
+
+
+class Policy(Enum):
+    AUTO = 0
+    ALLGATHER = 1
+
+
+@dataclass(frozen=True)
+class Hardware:
+    moe_comm_policy: Policy
+    device: object
+
+
+def fixture():
+    profile = Hardware(Policy.AUTO, object())
+    fc = NS(get_current_hardware_profile=lambda: profile, MoECommPolicy=Policy)
+    cfg = NS(load_config=NS(load_format='dummy'),
+             parallel_config=NS(tensor_parallel_size=8,enable_expert_parallel=True,
+                                enable_eplb=False,data_parallel_size=1,pipeline_parallel_size=1))
+    return fc,cfg
+
+
+class A3PolicyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec=importlib.util.spec_from_file_location('worker_trace',host.ROOT/'runner/trace910.py')
+        cls.trace=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.trace)
+
+    def test_policy_only(self):
+        fc,cfg=fixture()
+        previous=fc.get_current_hardware_profile()
+        self.assertEqual(self.trace.select_ep_allgather(fc,cfg,8),'AUTO')
+        self.assertEqual(fc.get_current_hardware_profile(),Hardware(Policy.ALLGATHER,previous.device))
+        self.assertEqual(previous.moe_comm_policy,Policy.AUTO)
+        self.assertEqual(cfg.parallel_config.tensor_parallel_size,8)
+
+    def test_wrong_world_or_config(self):
+        for world,key,val in ((2,None,None),(8,'tensor_parallel_size',4),(8,'enable_eplb',True),
+                              (8,'enable_expert_parallel',False),(8,'pipeline_parallel_size',2),
+                              (8,'data_parallel_size',2),(8,'load_format','safetensors')):
+            fc,cfg=fixture()
+            if key:
+                setattr(cfg.load_config if key=='load_format' else cfg.parallel_config,key,val)
+            with self.assertRaises(RuntimeError):
+                self.trace.select_ep_allgather(fc,cfg,world)
+            self.assertEqual(fc.get_current_hardware_profile().moe_comm_policy,Policy.AUTO)
+
+    def plan(self, *changes):
+        args=['host.py','plan','--soc','a3','--weights','dummy','--profiles',host.TAIL_EP,
+              '--kernel-cores','24','--hccl-mode','deterministic','--prepare-t6','compare',
+              '--a3-ep-allgather',*changes]
+        with patch.dict(os.environ,{},clear=True),patch.object(sys,'argv',args), \
+                patch.object(host,'revision',return_value='a'*40), \
+                redirect_stdout(io.StringIO()) as result, redirect_stderr(io.StringIO()):
+            host.main()
+        return json.loads(result.getvalue())
+
+    def test_plan(self):
+        p=self.plan()
+        self.assertTrue(p['a3_ep_allgather'])
+        self.assertTrue({'runner/trace910.py','deploy/ascend/engine.py'}<=set(p['prepare_overlay']))
+        for changes in (('--soc','a2'),('--weights','real'),('--profiles',host.TAIL_DQ),
+                        ('--kernel-cores','20'),('--hccl-mode','aiv'),('--sum-method','gather'),
+                        ('--prepare-t6','single'),('--paired-dummy',),('--draft','eager')):
+            with self.subTest(changes=changes),self.assertRaises(SystemExit):
+                self.plan(*changes)
+
+    def test_only_engine_uses_probe(self):
+        a=NS(docker='docker',model=Path('/weights-test'),image_id='sha256:test',
+             soc='a3',lengths='128,2048',tokens=256,repeat=4,context=8192,memory=.90,
+             draft='graph',temperature=1.,seed=77,weights='dummy',eval_prompts=None,
+             hccl_mode='deterministic',sum_method='native',kernel_cores='24',trust_remote_code=False,
+             diagnose=True,operators=False,rank_trace=False,record_routes=False,timeout=120,
+             prepare_t6='compare',prepare_cpu=True,tp8_w2_k=2304,a3_ep_allgather=True)
+        with TemporaryDirectory() as tmp,patch.object(host.subprocess,'Popen') as proc:
+            proc.return_value.wait.return_value=0
+            (Path(tmp)/'done.json').write_text('{}')
+            for profile in ('check',host.TAIL_EP):
+                host.run_one(a,[],Path(tmp),profile)
+                cmd=proc.call_args.args[0]
+                self.assertEqual('--a3-ep-allgather' in cmd,profile!='check')
+                self.assertEqual(any(x.endswith('/runner/trace910.py:ro') for x in cmd),profile!='check')

@@ -402,6 +402,7 @@ def run_one(a,flags,path,profile):
             pos=cmd.index(a.image_id)
         cmd[pos:pos]=prepare_overlay()
         if a.prepare_t6:cmd+=['--prepare-t6',a.prepare_t6]
+        if getattr(a,'a3_ep_allgather',False):cmd.append('--a3-ep-allgather')
         if getattr(a,'prepare_cpu',False):cmd+=['--prepare-cpu']
         if getattr(a,'prepare_events',False):cmd+=['--prepare-events']
         if getattr(a,'prepare_trace',False):cmd+=['--prepare-trace']
@@ -453,6 +454,8 @@ def main():
                    help='JSONL of pretokenized evaluation prompts to run after real-weight timing')
     p.add_argument('--devices',default=os.getenv('DEVICES','0,1,2,3,4,5,6,7'))
     p.add_argument('--paired-dummy',action='store_true',help=argparse.SUPPRESS)
+    p.add_argument('--a3-ep-allgather',action='store_true',
+                   help='A3 dummy tail-ep only: use the AllGather MoE policy on eight real ranks')
     p.add_argument('--runtime',choices=['auto','ascend','manual'],default='auto')
     p.add_argument('--docker',default='docker')
     p.add_argument('--offline',action='store_true')
@@ -524,6 +527,12 @@ def main():
                             or a.operators or a.rank_trace or a.diagnose or a.record_routes
                             or a.prepare_trace or a.prepare_cpu or not 1<=a.timeout<=600):
         p.error('--compile-probe requires dummy overlap-ep 128,2048 x 256 x 2, graph, cache, no traces, timeout <=600, --prepare-t6 compare only with observe/static')
+    if a.a3_ep_allgather and not (
+            a.action in ('plan','run') and a.soc=='a3' and a.weights=='dummy'
+            and a.profiles==TAIL_EP and not a.suite and not a.paired_dummy
+            and a.kernel_cores=='24' and a.prepare_t6=='compare' and a.draft=='graph'
+            and a.sum_method=='native' and a.hccl_mode=='deterministic'):
+        p.error('--a3-ep-allgather requires A3 dummy tail-ep, 24 cores, deterministic native sum and T6 compare')
     if a.triton_cache is None:
         a.triton_cache = bool((a.prepare_t6 or a.compile_probe) and a.weights == 'dummy')
     if a.triton_cache and (a.action not in ('run','all','plan') or a.paired_dummy
@@ -678,6 +687,7 @@ def main():
               lengths=lens,tokens=a.tokens,repeat=a.repeat,context=a.context,seed=a.seed,
               temperature=a.temperature,draft=a.draft,memory=a.memory,trust_remote_code=a.trust_remote_code,diagnose=a.diagnose,operators=a.operators)
     plan['weights']=a.weights
+    if a.a3_ep_allgather:plan['a3_ep_allgather']=True
     if a.prepare_t6 or a.compile_probe:
         import hashlib
         if a.compile_probe:plan['compile_probe']=a.compile_probe

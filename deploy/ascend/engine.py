@@ -278,6 +278,8 @@ def run(a):
     if a.w2_k == 320:
         os.environ['LX_TP8_W2_PAD'] = '1'
     configure_profile(a)
+    if getattr(a,'a3_ep_allgather',False):
+        os.environ['LX_A3_EP_ALLGATHER']='1'
     if a.engram_nodes:
         os.environ['LX_ENGRAM_NODES']=a.engram_nodes
         os.environ['LX_PATCH']=(os.getenv('LX_PATCH','')+',placement910').lstrip(',')
@@ -295,6 +297,9 @@ def run(a):
     loaded = perf_counter() - start
     inspection = llm.collective_rpc('lx_install', args=(False,))
     save(ROOT / 'inspection.json', inspection)
+    if getattr(a,'a3_ep_allgather',False):
+        require(len(inspection)==8 and all(r.get('moe_policy')=='ALLGATHER' for r in inspection),
+                'Missing A3 AllGather policy on one or more workers')
     from comm910 import settings
     from placement910 import engram_plan
     check_inspection(inspection, a.profile, a.soc, a.w2_k, settings(os.environ), a.sum_method,
@@ -361,6 +366,7 @@ def main():
     p.add_argument('profile', choices=['check', *PROFILES])
     p.add_argument('--w2-k', type=int, choices=(288, 320, 2304))
     p.add_argument('--kernel-cores', choices=('auto','20','24'), default='auto')
+    p.add_argument('--a3-ep-allgather',action='store_true')
     p.add_argument('--sum-method',choices=('native','gather','fp32'),default='native')
     p.add_argument('--hccl-mode', choices=('inherit','default','aiv','deterministic'), default='inherit')
     p.add_argument('--soc', choices=['a2', 'a3'], required=True)
@@ -386,6 +392,11 @@ def main():
     p.add_argument('--record-routes',action='store_true')
     p.add_argument('--operators', action='store_true')
     a = p.parse_args()
+    if a.a3_ep_allgather and not (
+            a.soc=='a3' and a.weights=='dummy' and a.profile=='fast-qb-wo-tail-ep'
+            and not a.paired_dummy and a.kernel_cores=='24' and a.prepare_t6=='compare'
+            and a.draft=='graph' and a.sum_method=='native' and a.hccl_mode=='deterministic'):
+        p.error('Invalid A3 AllGather probe')
     if a.engram_nodes is not None:
         from placement910 import engram_plan
         engram_plan(a.engram_nodes)
