@@ -94,6 +94,7 @@ def check(torch, ops, k, n, width, schedule, repeats):
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('libs',type=Path,nargs='+',help='reference first, then candidate(s)')
+    parser.add_argument('--cores',type=int,choices=(20,24),default=24)
     parser.add_argument('--repeats',type=int,default=12,help='0 checks only')
     args=parser.parse_args()
     if len(args.libs)<2 or args.repeats<0:
@@ -105,5 +106,5 @@ if __name__=='__main__':
     torch.npu.set_device(0)
     torch.manual_seed(777)
     functions=[bind(p) for p in args.libs]
-    for shape in ((5120,4608,128,6),(2304,5120,512,4)):
+    for shape in ((5120,4608,128,0 if args.cores==20 else 6),(2304,5120,512,4)):
         check(torch,functions,*shape,args.repeats)

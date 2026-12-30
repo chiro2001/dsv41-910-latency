@@ -144,6 +144,18 @@ class A3PolicyTests(unittest.TestCase):
                     self.assertLess(cmd.index(mount),cmd.index(a.image_id))
                 self.assertEqual('--a3-ep-allgather' in cmd,profile!='check')
                 self.assertEqual(any(x.endswith('/runner/trace910.py:ro') for x in cmd),profile!='check')
+            a.soc,a.kernel_cores,a.a3_ep_allgather='a2','20',False
+            a.prepare_t6,a.worker_launch,a.ep_prefetch='single',True,'stagger20'
+            host.run_one(a,[],Path(tmp),host.TAIL_EP)
+            cmd=proc.call_args.args[0]
+            mounts=[v for v in cmd[:cmd.index(a.image_id)] if v.startswith(str(a.ep_library)+':')]
+            self.assertEqual(mounts,[str(a.ep_library)+':/opt/dsv41/probes/w4a8/libep20.so:ro'])
+            self.assertIn('DSV41_EP_SHARED_D84=1',cmd)
+            self.assertIn('--worker-launch',cmd)
+            self.assertNotIn('--a3-ep-allgather',cmd)
+            a.kernel_cores='24'
+            with self.assertRaisesRegex(ValueError,'Unexpected EP prefetch'):
+                host.run_one(a,[],Path(tmp),host.TAIL_EP)
 
     def test_d84_coverage(self):
         rows=[dict(rank=i,hooks=dict(share8=dict(d84_t6=40))) for i in range(8)]
@@ -151,3 +163,18 @@ class A3PolicyTests(unittest.TestCase):
         rows[2]['hooks']['share8'].clear()
         with self.assertRaises(RuntimeError):
             host.verify_d84(rows)
+
+    def test_b3_prefetch_requires_20_block_worker_check(self):
+        argv=['host.py','plan','--soc','a2','--weights','dummy','--profiles',host.TAIL_EP,
+              '--kernel-cores','20','--hccl-mode','deterministic','--prepare-t6','single',
+              '--ep-prefetch','stagger20','--ep-shared-d84','--worker-launch','--prepare-cpu']
+        with patch.dict(os.environ,{},clear=True),patch.object(host,'revision',return_value='d'*40):
+            with patch.object(sys,'argv',argv),redirect_stdout(io.StringIO()) as stream:
+                host.main()
+            result=json.loads(stream.getvalue())
+            self.assertEqual(result['ep_prefetch']['plan'],'stagger20')
+            self.assertNotIn('a3_ep_allgather',result)
+            for args in (['--kernel-cores','24'],['--soc','a3'],['--sum-method','fp32'],
+                         ['--hccl-mode','inherit'],['--ep-prefetch','stagger']):
+                with patch.object(sys,'argv',argv+args),redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+                    host.main()

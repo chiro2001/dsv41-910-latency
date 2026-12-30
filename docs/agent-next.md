@@ -1,4 +1,36 @@
-# 当前任务 · A2 06Y 同一进程复核提交开销，内网 A3 已结束
+# 当前任务 · A2 06Z 八路路由预取与共享投影，内网 A3 已结束
+
+06Y 已收。该会话 single 均值 17.18 ms，P95 24.81 ms。先在同一配置下测 20 核候选，记录主机状态。**A2 主代理只执行一次，完成即待命**。此前做过 06Z 则不因文档更新重跑。内网 A3 无任务。
+
+确认 06Y 八路仍获授权且空闲，拉取干净 main，沿用 06Y 的镜像、元数据、放置顺序、缓存和运行时。只在离线无设备容器内单独编译候选库，编译限时 180 秒。原镜像不变。只跑一次 dummy，保留计时后诊断，无 profiler、真实权重加载或系统调整。有冲突、超时、校验失败即停，报阶段与首错，不自行重跑。候选使用 T6 路由 W1 18 块、W2 20 块，共享上、下投影各 2 块。W2 和共享下投影可能竞争资源。
+
+```bash
+set -euo pipefail
+umask 077
+: "${IMG:?06V 组装镜像}" "${MODEL_DIR:?06V 元数据}" "${NODES:?原放置}" "${DEVICES:?原八路}" "${ROUND:?新轮号}"
+DOCKER_BIN=${DOCKER_BIN:-docker}
+ID=$("$DOCKER_BIN" image inspect --format '{{.Id}}' "$IMG")
+OUT="$PWD/runs/06z-r$ROUND"
+test ! -e "$OUT"
+flags=(--soc a2 --version 0.35 --offline --docker "$DOCKER_BIN" --runtime "${RUNTIME:-auto}"
+       --devices "$DEVICES" --image "$ID" --model "$MODEL_DIR" --weights dummy --profiles fast-qb-wo-tail-ep
+       --engram-nodes "$NODES" --kernel-cores 20 --hccl-mode deterministic --sum-method native
+       --draft graph --context 8192 --memory 0.90 --lengths 128 --tokens 128 --repeat 2
+       --temperature 1 --seed 77 --triton-cache --prepare-t6 single --prepare-cpu --worker-launch
+       --ep-prefetch stagger20 --ep-shared-d84 --timeout 960)
+./bench8.sh plan "${flags[@]}" >/dev/null
+./bench8.sh run "${flags[@]}" --output "$OUT"
+```
+
+回传 `dsv41-910-a2-R<新轮号>-06z.txt`，保留以下摘要，缺项请标记。
+
+1. 版本、与 06Y 的镜像及工作负载是否相同、编译耗时、`plan.json` 中 `ep_prefetch.plan` 和库散列前缀、八路 `BOOT_S`。确认每路主干和草稿 EP 覆盖 40 与 3，`canary.json` 中每路 `details[].hooks.share8.d84_t6` 均为 40。
+2. `prepare.json` 的 off 与 single 各报 mean、P95、norm4661、接受长度、两种子步时、greedy 的 63×8 检查。同一进程核对 off 和 single 输出与计数。再与已存 06Y 对齐 `canary.json`、`requests.jsonl`、`prepare.jsonl` 相同请求的输出摘要、接受计数和步数，报告相符条数。未对齐时仅报观测值。
+3. 诊断沿用 06Y。报告 `prepare-cpu.jsonl` 每请求同一 rank 内四段之和的最大值和最慢 rank 分段。报告 `launch.json` 八路 eager24、graph24 的 wall 与 drain P50/P95，简述有无慢态复发。分开报告诊断与正式计时。不要回传主机、设备与节点编号、绝对路径或原始日志。
+
+---
+
+## 已完成 · A2 06Y 同一进程复核提交开销（不重复）
 
 06X 已收。新进程没有复现 06V 中单个 rank 的长时间空窗。回放入队快，但同步耗时长。需在同一个模型进程内核查。**只需一次 dummy 引擎启动**，不编译新算子、不启 profiler、不重建、不改系统设置。内网 A3 继续待命。
 

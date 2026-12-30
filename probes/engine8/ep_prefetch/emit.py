@@ -9,12 +9,13 @@ from ep8gen import activate, change, dispatch, stream  # noqa: E402
 
 
 def source(plan="split"):
-    if plan not in ("split","full","stagger"):
+    if plan not in ("split","full","stagger","stagger20"):
         raise ValueError("Unknown EP prefetch plan")
-    s = stream(24)
+    grid = 20 if plan=="stagger20" else 24
+    s = stream(grid)
     # A job covers one column stripe and at most eight rows.
     # W1 has 18 stripes in split/stagger, 24 in full. W2 always has 20.
-    s = change(s, "cursor += 24;", "cursor += GetBlockNum();")
+    s = change(s, f"cursor += {grid};", "cursor += GetBlockNum();")
     s = change(s, "uint32_t task = 0, b_slot = 0, mm_slot = 0;", """uint32_t task = 0, b_slot = 0, mm_slot = 0;
     bool primed = false;""")
     s = change(s, "uint32_t col, uint32_t schedule) {", """uint32_t col, uint32_t schedule, uint32_t next_eid = 0xffffffffu) {""")
@@ -85,16 +86,19 @@ def source(plan="split"):
         # Match the launch and the number of stripes (4608 / 192 == 24).
         s = change(s,"if constexpr (W==256)", "if constexpr (W==256 || W==192)",2)
         s = change(s,"4608,256,1024,256><<<18", "4608,192,1024,256><<<24")
-    if plan in ("full","stagger"):
+    if plan in ("full","stagger","stagger20"):
         s = change(s,"if constexpr (N==4608)", "if constexpr (N==4608 || N==5120)")
         s = change(s,"y,rows,experts,4);", "y,rows,experts,0);",2)
+    if grid == 20:
+        # The 20-block ep_plan calls W1 with schedule 0, T5 stays on grid 20.
+        s = change(s,"width==128 && schedule==6", "width==128 && schedule==0")
     return s
 
 
 if __name__=='__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('output',type=Path)
-    p.add_argument('--plan', choices=('split','full','stagger'),default='split')
+    p.add_argument('--plan', choices=('split','full','stagger','stagger20'),default='split')
     args = p.parse_args()
     folder = args.output
     folder.mkdir(exist_ok=True,parents=True)

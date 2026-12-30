@@ -400,7 +400,7 @@ def shared_d84_sources():
 def build_prefetch(a, plan, dest):
     """Compile only the EP library in the inspected image, without devices."""
     record = plan['ep_prefetch']
-    if record['plan'] not in ('split','full','stagger') or record['sources'] != prefetch_sources():
+    if record['plan'] not in ('split','full','stagger','stagger20') or record['sources'] != prefetch_sources():
         raise ValueError('EP prefetch plan or source changed')
     shared = getattr(a, 'ep_shared_d84',False)
     if shared and (record['plan']=='full' or record.get('d84_sources')!=shared_d84_sources()):
@@ -460,10 +460,13 @@ def run_one(a,flags,path,profile):
          '--context',str(a.context),'--memory',str(a.memory),'--draft',a.draft,
          '--temperature',str(a.temperature),'--seed',str(a.seed)]
     if getattr(a,'ep_prefetch',None) and profile!='check':
-        if profile != TAIL_EP or not a.a3_ep_allgather:
+        b3=a.ep_prefetch=='stagger20'
+        if (profile!=TAIL_EP or b3==a.a3_ep_allgather or
+                (a.soc,a.kernel_cores)!= (('a2','20') if b3 else ('a3','24'))):
             raise ValueError('Unexpected EP prefetch profile')
         pos = cmd.index(a.image_id)
-        cmd[pos:pos] = ['-v', str(a.ep_library)+':/opt/dsv41/probes/w4a8/libep8.so:ro']
+        target='libep20.so' if b3 else 'libep8.so'
+        cmd[pos:pos] = ['-v', str(a.ep_library)+':/opt/dsv41/probes/w4a8/'+target+':ro']
         if getattr(a,'ep_shared_d84',False):
             cmd[pos:pos] = ['-e','DSV41_EP_SHARED_D84=1','-v',
                             str(ROOT/'runner/share8.py')+':/opt/dsv41/runner/share8.py:ro']
@@ -542,10 +545,10 @@ def main():
     p.add_argument('--paired-dummy',action='store_true',help=argparse.SUPPRESS)
     p.add_argument('--a3-ep-allgather',action='store_true',
                    help='A3 dummy tail-ep only: use the AllGather MoE policy on eight real ranks')
-    p.add_argument('--ep-prefetch',choices=('split','full','stagger'),
-                   help='Opt in to T6 EP8 cross-expert reads on the A3 dummy AllGather path')
+    p.add_argument('--ep-prefetch',choices=('split','full','stagger','stagger20'),
+                   help='T6 EP8 cross-expert reads on A3 dummy AllGather or A2 stagger20')
     p.add_argument('--ep-shared-d84',action='store_true',
-                   help='Pair split or stagger EP8 with a six-block shared up and two-block down')
+                   help='Pair 18-block EP8 W1 with a limited shared up and a resident two-block down')
     p.add_argument('--runtime',choices=['auto','ascend','manual'],default='auto')
     p.add_argument('--docker',default='docker')
     p.add_argument('--offline',action='store_true')
@@ -621,9 +624,15 @@ def main():
                             or a.operators or a.rank_trace or a.diagnose or a.record_routes
                             or a.prepare_trace or a.prepare_cpu or not 1<=a.timeout<=600):
         p.error('--compile-probe requires dummy overlap-ep 128,2048 x 256 x 2, graph, cache, no traces, timeout <=600, --prepare-t6 compare only with observe/static')
-    if a.ep_shared_d84 and a.ep_prefetch not in ('split','stagger'):
-        p.error('--ep-shared-d84 requires --ep-prefetch split or stagger')
-    if a.ep_prefetch and not a.a3_ep_allgather:
+    if a.ep_shared_d84 and a.ep_prefetch not in ('split','stagger','stagger20'):
+        p.error('--ep-shared-d84 requires --ep-prefetch split, stagger or stagger20')
+    if a.ep_prefetch=='stagger20':
+        if not (a.action in ('plan','run') and a.soc=='a2' and a.weights=='dummy'
+                and a.profiles==TAIL_EP and a.kernel_cores=='20' and a.prepare_t6=='single'
+                and a.hccl_mode=='deterministic' and a.sum_method=='native' and a.worker_launch
+                and not a.a3_ep_allgather and not a.paired_dummy and a.ep_shared_d84):
+            p.error('stagger20 requires A2 dummy tail-ep, grid 20, deterministic native, single, worker launch and D84')
+    elif a.ep_prefetch and not a.a3_ep_allgather:
         p.error('--ep-prefetch requires --a3-ep-allgather')
     if a.a3_ep_allgather and not (
             a.action in ('plan','run') and a.soc=='a3' and a.weights=='dummy'

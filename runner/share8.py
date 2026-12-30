@@ -48,10 +48,10 @@ def _forward(self,x,state,verify=False,routed=None,hold=None):
         # The gate produced these on the parent stream. They must stay live
         # there until the consumer stream has joined the parent.
         hold.extend((q,s))
-    raw=torch.ops.lxr_share8.up(q,up,u)
+    raw=torch.ops.lxr_d84.up(q,up,12) if u==12 else torch.ops.lxr_share8.up(q,up,u)
     act,scale=_swiglu(self,raw,s)
     if d==4:
-        if routed is not None or x.shape!=(6,5120) or u!=17 or not _overlap.ep_d84:
+        if routed is not None or x.shape!=(6,5120) or u not in (12,17) or not _overlap.ep_d84:
             raise ValueError('D84 requires an independent T6 shared branch')
         out=torch.ops.lxr_d84.down(act,down,b.weight_scale,scale,4)
     else:
@@ -101,13 +101,14 @@ class _SharedBranch:
         self.ep_d84=os.getenv('DSV41_EP_SHARED_D84')=='1'
         if self.ep_d84:
             self.d84_layers=set()
-            if (self.tp or os.getenv('LX_A3_EP_ALLGATHER')!='1' or os.getenv('LX_EP_OVERLAP')!='1'
-                    or os.getenv('LX_KERNEL_CORES')!='24' or os.getenv('LX_SHARE_MODE')!='1,1'
+            grid=os.getenv('LX_KERNEL_CORES')
+            if (self.tp or grid not in ('20','24') or os.getenv('LX_EP_OVERLAP')!='1'
+                    or (os.getenv('LX_A3_EP_ALLGATHER')=='1')!=(grid=='24') or os.getenv('LX_SHARE_MODE')!='1,1'
                     or os.getenv('LX_TAIL')!='1' or os.getenv('DSV41_REAL_BENCH')!='1'):
-                raise ValueError('D84 requires the A3 EP8 T6 overlap benchmark')
+                raise ValueError('D84 requires the matching A2 or A3 EP8 T6 overlap benchmark')
             torch.ops.load_library(str(Path(__file__).resolve().parents[1]/'d84/op.so'))
-            self.modes=(17,4)
-            print('LX_EP_SHARED_D84 T6 shared 6 2',flush=True)
+            self.modes=(17,4) if grid=='24' else (12,4)
+            print('LX_EP_SHARED_D84 T6 shared',6 if grid=='24' else 2,2,flush=True)
         if self.tp:
             import nz8910
             grid=nz8910._core_plan
