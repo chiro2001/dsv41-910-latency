@@ -1,9 +1,10 @@
-import os,sys,subprocess as sp
+import os,sys,subprocess as sp,time
 from pathlib import Path
 os.chdir(str(Path(__file__).resolve().parent))
 root=Path(sys.argv[1])
 if 'LOCAL_RANK' not in os.environ:
     root.mkdir()
+    os.environ['LX_DIRECT_START']=str(time.monotonic())
     env=dict(os.environ,GLOO_SOCKET_IFNAME='lo',MASTER_ADDR='127.0.0.1')
     sp.run([sys.executable,'-B','-m','torch.distributed.run','--nnodes=1','--nproc-per-node=8','--rdzv-backend=c10d','--rdzv-endpoint=127.0.0.1:0','probe.py',*sys.argv[1:]],env=env,timeout=220,check=True)
     sys.exit()
@@ -83,6 +84,13 @@ if r==0:print('MAPPINGS_READY',flush=True)
 prime=os.getenv('LX_PRIME_ENTRY')=='1'
 
 
+isolate=int(os.getenv('LX_DIRECT_ISOLATE','0'))
+def progress(stage, i=None):
+    if isolate and r==0:
+        elapsed=time.monotonic()-float(os.environ['LX_DIRECT_START'])
+        print('SUM_STAGE',stage,i,round(elapsed,3),flush=True)
+
+
 def first_round(parts, states):
     # All launch streams were synchronized before gather. Only inspect this
     # process's own inbox. Never copy peer addresses into the report.
@@ -149,6 +157,7 @@ def sweep(parts,kind,t):
             if prime and k==1 and bad[:,1].any():
                 first_round(parts,states)
             raise AssertionError(('reduction verification failed',stage,iteration))
+    progress("setup")
     gold=update(0)
     if prime:
         x0,y0=inputs[0],outputs[0]
@@ -162,22 +171,29 @@ def sweep(parts,kind,t):
         s.synchronize();d.barrier()
         launch(inputs[0],outputs[0])
     verify(gold,1,"first")
+    progress("first_ok")
     launch(inputs[1],outputs[1]);verify(gold,2,"second")
+    progress("second_ok")
     g=torch.npu.NPUGraph()
     with torch.npu.graph(g,stream=s):
         for a,b in zip(inputs.unbind(),outputs.unbind()):launch(a,b)
+    progress("captured")
     for i in range(8):
         gold=update(i)
+        progress("gold_ready",i)
         s.synchronize();d.barrier()
         g.replay()
         verify(gold,count,"graph",i)
+        progress("graph_ok",i)
     pairs=[]
+    progress("timing")
     d.barrier()
     for i in range(40):
         a,b=[torch.npu.Event(enable_timing=True) for _ in range(2)]
         a.record();g.replay();b.record()
         if i>=8:pairs.append((a,b))
     verify(gold,count,"timing",i)
+    progress("timing_ok")
     us=[a.elapsed_time(b)*1000/count for a,b in pairs]
     m=statistics.median(us)
     if not r:print('HOP',parts,kind,t,round(m,3),flush=True)
@@ -188,7 +204,8 @@ try:
     for kind in ((1,7,4,2) if grouped else (1,)):
         for parts in ((16,20,24) if grouped else (16,20)):
             for t in ((6,) if parts==24 else (6,5)):
-                results.append(sweep(parts,kind,t))
+                if not isolate or (parts,t)==(16,isolate):
+                    results.append(sweep(parts,kind,t))
     (root/f'r{r}.json').write_text(json.dumps(results))
 finally:
     finish()

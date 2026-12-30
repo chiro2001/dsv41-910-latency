@@ -49,6 +49,19 @@ class SumTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Need all ranks'):
             direct.report(rows[:7])
 
+    def test_isolated_graph(self):
+        for t in (5, 6):
+            rows = [[dict(parts=16, rows=t, kind=1, us=[3 + r] * 32)] for r in range(8)]
+            result = direct.report(rows, isolate=t)['results']
+            self.assertEqual(len(result), 1)
+            self.assertEqual(result[0]['slowest_median_us'], 10)
+            for kwargs in ({}, dict(isolate=11-t), dict(isolate=t, sweep=True)):
+                with self.assertRaises(ValueError):
+                    direct.report(rows, **kwargs)
+            rows[-1][0]['us'].pop()
+            with self.assertRaises(ValueError):
+                direct.report(rows, isolate=t)
+
     def test_publication_groups(self):
         rows = [[dict(parts=p, rows=t, kind=k, us=[10+r]*32)
                  for k in (1,7,4,2) for p in (16,20,24)

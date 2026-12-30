@@ -1,4 +1,29 @@
-# 当前任务 · A2 06ZM 八路图重放诊断，内网 A3 继续暂停
+# 当前任务 · A2 06ZN 单独测 T5，内网 A3 继续暂停
+
+06ZM 已收。16 分块 T6 已通过校验，9.307 μs 仅为 rank 0 的中位数。T5 预热后达到整组 220 秒超时。请拉取干净最新 main，沿用 06Z 镜像和原八路顺序，仅在已授权且空闲时单独执行 T5 一次。零权重，不加载整模，不改系统策略。保留相同超时、校验和样本数。完成或首错后回传待命，缺资源只报阻塞。
+
+```bash
+set -euo pipefail
+umask 077
+: "${REF:?06Z result root}" "${DEVICES:?06Z order}" "${ROUND:?new round}"
+git rev-parse --short HEAD
+OUT="$PWD/runs/06zn-r$ROUND"
+test ! -e "$OUT"
+rc=0
+python3 -B probes/engine8/direct_sum/launch.py --reference "$REF" \
+    --output "$OUT" --devices "$DEVICES" --prime-entry --graph-poll --isolate 5 \
+    --runtime "${RUNTIME:-auto}" --docker "${DOCKER_BIN:-docker}" || rc=$?
+printf 'exit=%d\n' "$rc"
+grep -E '^(MAPPINGS_READY|ENTRY_PRIMED|SUM_STAGE|FIRST_MARKERS|VERIFY_FAILED|HOP )' "$OUT/engine.log" || true
+if [[ $rc == 0 ]]; then cat "$OUT/direct.json"; fi
+exit "$rc"
+```
+
+回传 `dsv41-910-a2-R<新轮号>-06zn.txt`，附版本、退出码、上述筛选行，成功附 direct.json。SUM_STAGE 末列为启动 torchrun 以来的秒数。失败请记录最后完成的阶段和错误类型，勿推测卡死点。仅给脱敏摘要，不发路径、原始日志或设备及进程标识。
+
+---
+
+## 已结束 · A2 06ZM 八路图重放诊断，内网 A3 继续暂停
 
 06ZL 已收。单次 T6 只有 30,720 个元素，上轮差异量指向后续整图校验。请用干净最新 main、原 06Z 镜像及原八路顺序，仅在已获授权且空闲时执行以下一次零权重探针。保留空载启动和逐位门限，将轮询上限从 60,000 调到引擎使用的 1,200,000。仅编译一个库，不启动整模，不改系统策略。完成或首错后回传待命，缺资源只报阻塞。
 

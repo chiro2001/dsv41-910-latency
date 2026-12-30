@@ -13,8 +13,11 @@ import host
 from weights import require
 
 
-def report(rows, sweep=False):
+def report(rows, sweep=False, isolate=None):
     shapes = [(p,t) for p in (16,20) for t in (6,5)]
+    if isolate is not None:
+        require(isolate in (5,6) and not sweep, 'Invalid single shape')
+        shapes = [(16,isolate)]
     batches = (1, 7, 4, 2) if sweep else (1,)
     if sweep:
         shapes.append((24,6))
@@ -50,7 +53,10 @@ def main():
                    help='Prime the local kernel entry and inspect first-round markers on timeout')
     p.add_argument('--graph-poll', action='store_true',
                    help='Use the bounded engine poll limit with --prime-entry')
+    p.add_argument('--isolate', type=int, choices=(5,6),
+                   help='Run only one 16-lane token shape and report stage progress')
     a=p.parse_args()
+    require(not a.isolate or a.prime_entry, '--isolate requires --prime-entry')
     require(not a.graph_poll or a.prime_entry, '--graph-poll requires --prime-entry')
     require(not (a.prime_entry and a.sweep_groups), 'Use a single diagnostic at a time')
     plan=json.loads((a.reference/'plan.json').read_text())
@@ -66,6 +72,7 @@ def main():
     cmd=[a.docker,'run','--pull=never','--rm','--name',name,'--network=host','--ipc=host',
          '--ulimit','memlock=-1:-1','--init',*flags,'-e','OMP_NUM_THREADS=1',
          '-e','HCCL_BUFFSIZE=256','-e','HCCL_DETERMINISTIC=true','-e','TASK_QUEUE_ENABLE=0',
+         '-e',f'LX_DIRECT_ISOLATE={a.isolate or 0}',
          '-e',f'LX_GRAPH_POLL={int(a.graph_poll)}',
          '-e',f'LX_PRIME_ENTRY={int(a.prime_entry)}',
          '-e',f'LX_SWEEP_GROUPS={int(a.sweep_groups)}',
@@ -77,7 +84,7 @@ def main():
         except (KeyboardInterrupt,subprocess.TimeoutExpired):
             subprocess.run([a.docker,'stop','--time','10',name],check=False,timeout=30)
             raise
-    result = report([json.loads((dest/'samples'/f'r{i}.json').read_text()) for i in range(8)], sweep=a.sweep_groups)
+    result = report([json.loads((dest/'samples'/f'r{i}.json').read_text()) for i in range(8)], sweep=a.sweep_groups, isolate=a.isolate)
     if a.prime_entry:
         result.update(primed=True, poll_limit=1200000 if a.graph_poll else 60000)
     (dest/'direct.json').write_text(json.dumps(result,indent=2,allow_nan=False)+'\n')
