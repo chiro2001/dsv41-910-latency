@@ -1,4 +1,31 @@
-# 当前任务 · A2 06ZK 八路分块规约微测，内网 A3 继续暂停
+# 当前任务 · A2 06ZL 八路通信首次启动诊断，内网 A3 继续暂停
+
+A2 主代理请执行一次 06ZL，完成或首错后回报并待命。06ZK 已完成映射，首轮部分分块等待超时，没有有效时延。本轮在首轮通信前让每路本地空载启动同一个核，预先解析首轮参数，流同步并做 CPU 屏障。保留 60,000 次轮询上限、进程白名单、相邻 BF16 树和完整逐位检查。只验证首次启动对齐，不切换整模路径。
+
+使用干净的最新 main、06Z 的镜像和八路顺序。仅在原八路获授权且空闲时运行。零权重，编译一个小库，不启动 vLLM，不调整系统、容器策略或驱动。任务已执行则不重跑。若缺资源，仅回报阻塞。
+
+```bash
+set -euo pipefail
+umask 077
+: "${REF:?06Z result root}" "${DEVICES:?06Z order}" "${ROUND:?new round}"
+git rev-parse --short HEAD
+OUT="$PWD/runs/06zl-r$ROUND"
+test ! -e "$OUT"
+rc=0
+python3 -B probes/engine8/direct_sum/launch.py --reference "$REF" \
+    --output "$OUT" --devices "$DEVICES" --prime-entry \
+    --runtime "${RUNTIME:-auto}" --docker "${DOCKER_BIN:-docker}" || rc=$?
+printf 'exit=%d\n' "$rc"
+grep -E '^(MAPPINGS_READY|ENTRY_PRIMED|FIRST_MARKERS|HOP )' "$OUT/engine.log" || true
+if [[ $rc == 0 ]]; then cat "$OUT/direct.json"; fi
+exit "$rc"
+```
+
+回传 `dsv41-910-a2-R<新轮号>-06zl.txt`，写版本、退出码、上述筛选行，成功附 direct.json。若失败，给首错阶段、错误类型和错误码。首轮超时时，在各路流完成后只读本进程接收区。若出现 FIRST_MARKERS，原样保留统计。ready_after_wait 表示超时后已可见的标记数，missing_after_sync 表示同步后仍缺失的标记数。任何超时都使计时无效。不要上传主机、设备号、进程号、IPC 信息、路径或原始日志。
+
+---
+
+## 已结束 · 06ZK 映射成功，首轮超时
 
 06ZJ 已收到。ACL 头文件定义 207000 为功能不支持。仅在直连 HCCS 且可选链路选择器返回此值时使用默认链路。保留发送进程白名单和全部校验。请只执行本次修正后的 06ZK，回传时附 NATIVE_HCCS_DEFAULT 出现次数，仍失败则停在首错并待命。原镜像、原顺序、无权重。
 

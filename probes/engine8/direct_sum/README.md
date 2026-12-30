@@ -43,3 +43,13 @@ payloads in each group before any of its generation markers is sent. The
 already combined. Use the engine for the cost of W2 combination, expert
 imbalance, and the effects of overlapping streams. For the 910B3 use the
 deterministic native engine path pending resolution of the peer timeout.
+
+## First launch diagnostic
+
+Pass `--prime-entry` alone for the A2 startup diagnostic. The probe primes the
+same kernel entry with zero tokens, synchronizes, and aligns all processes
+before the first real send. It keeps the original 60,000 poll limit. If the
+first sum times out, each process reads the generation markers of its own
+local inbox after all streams finish. The report distinguishes markers that
+became visible after the wait from markers still missing. Neither outcome
+makes a timed-out run valid. No model or engine settings change.

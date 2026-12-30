@@ -80,6 +80,35 @@ run=c.CDLL(str(Path('hop.so').resolve())).run
 run.argtypes=[c.c_void_p]*5+[c.c_int]*4
 run.restype=None
 if r==0:print('MAPPINGS_READY',flush=True)
+prime=os.getenv('LX_PRIME_ENTRY')=='1'
+
+
+def first_round(parts, states):
+    # All launch streams were synchronized before gather. Only inspect this
+    # process's own inbox. Never copy peer addresses into the report.
+    flags=states[2*(2*65536+2*1024)+48*128:][:parts*128].cpu().view(torch.int32).reshape(parts,32)
+    faults=flags[:,0]!=0
+    late=missing=0
+    for src,ptr in enumerate(table[8:].cpu().tolist()):
+        if src==r:
+            continue
+        buf=(c.c_int32*(parts*32))()
+        offset=(2*65536+2*1024)+65536  # odd bank, generation 1
+        acl('aclrtMemcpy',c.byref(buf),c.c_size_t(c.sizeof(buf)),c.c_void_p(ptr+offset),
+            c.c_size_t(c.sizeof(buf)),2)
+        for lane in range(parts):
+            if buf[lane*32]!=1:
+                missing+=1
+            elif faults[lane] and int(flags[lane,1])==1 and int(flags[lane,2])==src:
+                late+=1
+    stats=gather(torch.tensor([int(faults.sum()),late,missing],dtype=torch.int64))
+    if r==0:
+        total=torch.stack(stats)
+        print('FIRST_MARKERS',json.dumps(dict(affected=int((total[:,0]>0).sum()),
+              timeout_lanes=int(total[:,0].sum()),ready_after_wait=int(total[:,1].sum()),
+              missing_after_sync=int(total[:,2].sum()),expected=W*(W-1)*parts)),flush=True)
+
+
 def sweep(parts,kind,t):
     s.synchronize();d.barrier()
     for p in table[8:].cpu().tolist():acl("aclrtMemset",c.c_void_p(p),size,0,size)
@@ -104,10 +133,22 @@ def sweep(parts,kind,t):
         discrepancy=int((outputs[:k].cpu().view(torch.int16)!=expected[:k].view(torch.int16)).sum())
         errors=int(states[2*(2*65536+2*1024)+48*128:][:48*128].cpu().sum())
         bad=[t.tolist() for t in gather(torch.tensor([discrepancy,errors],dtype=torch.int64))]
+        if prime and k==1 and any(err for _,err in bad):
+            first_round(parts,states)
         assert not any(any(x) for x in bad),bad
     gold=update(0)
-    s.synchronize();d.barrier()
-    launch(inputs[0],outputs[0]);verify(gold,1)
+    if prime:
+        x0,y0=inputs[0],outputs[0]
+        args=(s.npu_stream,x0.data_ptr(),y0.data_ptr(),table.data_ptr(),states.data_ptr(),r)
+        run(*args,0,parts,kind)
+        s.synchronize()
+        if r==0:print('ENTRY_PRIMED',parts,t,flush=True)
+        d.barrier()
+        run(*args,t,parts,kind)
+    else:
+        s.synchronize();d.barrier()
+        launch(inputs[0],outputs[0])
+    verify(gold,1)
     launch(inputs[1],outputs[1]);verify(gold,2)
     g=torch.npu.NPUGraph()
     with torch.npu.graph(g,stream=s):

@@ -46,7 +46,10 @@ def main():
     p.add_argument('--runtime',choices=['manual','ascend','auto'],default='auto')
     p.add_argument('--sweep-groups', action='store_true',
                    help='A3 only. Compare notification group sizes with no model load')
+    p.add_argument('--prime-entry', action='store_true',
+                   help='Prime the local kernel entry and inspect first-round markers on timeout')
     a=p.parse_args()
+    require(not (a.prime_entry and a.sweep_groups), 'Use a single diagnostic at a time')
     plan=json.loads((a.reference/'plan.json').read_text())
     require(not a.sweep_groups or plan.get('soc')=='a3', 'Group sweep requires A3')
     image=plan['image_id']
@@ -60,6 +63,7 @@ def main():
     cmd=[a.docker,'run','--pull=never','--rm','--name',name,'--network=host','--ipc=host',
          '--ulimit','memlock=-1:-1','--init',*flags,'-e','OMP_NUM_THREADS=1',
          '-e','HCCL_BUFFSIZE=256','-e','HCCL_DETERMINISTIC=true','-e','TASK_QUEUE_ENABLE=0',
+         '-e',f'LX_PRIME_ENTRY={int(a.prime_entry)}',
          '-e',f'LX_SWEEP_GROUPS={int(a.sweep_groups)}',
          '-v',str(Path(__file__).resolve().parent)+':/test:ro',
          '-v',str(dest)+':/out:rw',image,'bash','/test/build.sh']
@@ -70,6 +74,8 @@ def main():
             subprocess.run([a.docker,'stop','--time','10',name],check=False,timeout=30)
             raise
     result = report([json.loads((dest/'samples'/f'r{i}.json').read_text()) for i in range(8)], sweep=a.sweep_groups)
+    if a.prime_entry:
+        result.update(primed=True, poll_limit=60000)
     (dest/'direct.json').write_text(json.dumps(result,indent=2,allow_nan=False)+'\n')
     print(json.dumps(result))
 
