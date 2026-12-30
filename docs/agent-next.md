@@ -1,75 +1,61 @@
-# 当前任务 · A2 单卡零重编提速快测（06P）与 A3 16-DIE 八路零权重快测（07A）
+# 当前任务 · A3 16-DIE 八路归约/拓扑快测（07B）（A2 06P 已完成待命）
 
-**A2 `06O`（R70）已闭环定性（主机/PCIe 通路退化）：**
-- `local2m (SDMA)` 与 `vec_local2m (AIV HBM)` 全 8 卡稳定 `35–39 µs`，8 卡频率（`1800 MHz`）/功耗（`89.6–104.4 W`）正常 → 排除 SDMA 故障与芯片降频。
-- 5 条跨主机拷贝路径（`pin_before / pin_after / acl_host_dma / reg_dma / uva_kernel`）完全同步：r4–r7 `99–108 µs`，r1–r3 `245–324 µs`（统一慢 2.5–3×），证实设备端核绕行无法规避跨主机通路退化。
-- **A2 侧立刻切入单卡真实算子降时延（向 7–8 ms 推进）**：先跑零重编单卡快测 **`06P`**（测试既有镜像已内置的 `fast-qb-wo-tail-ep` 相对 `overlap-ep` `10.04 / 11.04 ms` 的单卡实测收益与 `Target / Between / Draft` 细分，约 2 分钟）。
-- **A3 侧（16-DIE）`07A`** 如仍在执行请继续完成并独立回传，不受 A2 侧更新影响。
+**最新进展摘要：**
+- **A2 侧（已完成待命）**：`06P`（R72，健康会话 `off 18.35 / 18.49 ms`）已验收：单卡 `fast-qb-wo-tail-ep` 全绿（`greedy_match=True`、`checked=63`、4 种子 `same_output/same_counters` 全 `True`），`single 9.94 / 10.95 ms`、`fused 10.00 / 10.94 ms`，对照 `overlap-ep`（`10.04 / 11.04 ms`）单卡净省 `~0.10 / 0.09 ms`，分段 `before 0.03 / target 9.43 / between 0.36 / draft 1.18 ms`。A2 暂无需新操作，等待下一项单卡图内融合方案发布。
+- **A3 16-DIE 侧（当前 P0：`07B`）**：`07A`（R71）已收齐并确认两项极佳结论与一项高价值优化点：
+  1. **零慢卡退化**：`host` 面板 8 路全项健康（`uva_pair 19.0 µs`, `local2m 36.1 µs`, `graph2m 165.5 µs`, `wall_stage 270.3 µs`, 最差比值 `≤1.204×`），不存在 A2 式慢卡退化；
+  2. **确定性归约零开销**：`HCCL_DETERMINISTIC=true` 相对 `inherit` 为 `5.122 vs 5.146 ms`（`-0.5%`，`added_ms` 差 `<0.3%`），且回放与跨 rank 100% 稳定一致；
+  3. **核心抓手**：A3 八路默认 `reduce88` 高达 **`5.15 ms`（`58.5 µs/call`）**，比 A2（`3.75 ms`）反而多花 `1.4 ms`。下一项 **`07B`** 用既有 `comm-check` 在 2–3 分钟内直接定位 **AIV 展开模式、`aiv-gather` 以及 4 卡×2 DIE vs 8 卡×1 DIE 拓扑** 能否立省 `1.5–2.5 ms/step`！
 
-使用独立干净的最新 `main` 副本。禁止加载真实权重、清缓存、改系统设置或重建镜像。已完成项（A2 06F–06O）不重跑。
+请确保工作树为干净的最新 `main`（注意 A3 `07A` 运行在旧 `c94785c-dirty`，执行 `07B` 前请拉取最新 `main` 干净副本）。禁止加载真实权重、清缓存、改系统设置或重建镜像。已完成项（A2 `06F–06P`、A3 `07A`）不重跑。
 
 ---
 
-## A2 · 06P 单卡 `fast-qb-wo-tail-ep` 零重编对比快测（~2 分钟）
+## A3（16-DIE）· 07B 八路 HCCL 展开模式 + Gather 精度 + 拓扑对照快测（~2–3 分钟）
 
-**P0** 使用现有组装镜像 `IMG_H`、复现 `501bc8b1...` 的 dummy 元数据目录与单张空闲设备（原 `DEVICES` 首卡），直接运行一次单卡 `fast-qb-wo-tail-ep`，与单卡基线 `overlap-ep`（R51/R52：`10.04 / 11.04 ms`，`Target 8.93 / Between 0.40 / Draft 1.22 ms`）做同口径对照：
+**P0** 在 16-DIE A3 环境上，拉取最新干净 `main`，复用已有 `v0.35.0rc1-a3-openeuler` 基础镜像，零权重、零重编。先只读运行 `npu-smi info` 与 `npu-smi info -t topo`（仅本地判断卡内/跨卡拓扑与空闲情况，不把原始拓扑矩阵或物理卡号写入回传文本）：
+
+1. **`07B-1`（展开模式对照，~45s）**：在 `07A` 同一组空闲 8 DIE（`A3_DEVICES`）上执行默认 `comm-check`（自动做 `inherit` vs `aiv`/`default` 四轮 ABBA，并打印各自实际 `HCCL_OP_EXPANSION_MODE`）。
+2. **`07B-2`（Gather/FP32 精度与速度对照，~60s）**：在同一组 `A3_DEVICES` 上执行 `comm-check --comm-precision`（ABBA 六轮对比 `aiv`、`aiv-fp32`、`aiv-gather` 的 88 次归约耗时、`added_ms` 与跨进程确定性）。
+3. **`07B-3`（可选拓扑对照，~45s）**：若本机 16 个 DIE 全部空闲，按本地 `npu-smi info -t topo` 构造与 `A3_DEVICES` 互补的另一组 8 DIE 布局 `A3_DEVICES_ALT`（即：若 `A3_DEVICES` 是 **4 卡×2 DIE**，则 `A3_DEVICES_ALT` 取 **8 卡×1 DIE**；反之亦然；若其余 DIE 有占用则跳过本项并说明），在 `A3_DEVICES_ALT` 上跑一次 `comm-check` 展开模式对照。
 
 ```bash
 set -euo pipefail
 umask 077
-: "${IMG_H:?原组装镜像 ID}" "${MODEL_DIR:?复现 501bc8b1... 的 dummy 元数据目录}"
-: "${DEVICES:?原 8 路逻辑设备顺序（单卡取首卡）}" "${NODES:?原 8 路 Engram 节点列表}"
-: "${ROUND:?新整数轮号}"
-export IMG_H MODEL_DIR DEVICES NODES
-OUT="$PWD/runs/06p-r$ROUND"
-test ! -e "$OUT"
-python3 -B deploy/ascend/b3_compare.py plan --output "$OUT" --profile fast-qb-wo-tail-ep
-# 核对首卡空闲后执行（单卡约 2 分钟）：
-python3 -B deploy/ascend/b3_compare.py one --output "$OUT" --profile fast-qb-wo-tail-ep --standalone
-```
-
-- **A2 汇报要点**（命名 `dsv41-910-a2-R<轮号>-06p.txt`，脱敏）：
-  1. L128 与 L2048 下 `single` 与 `fused` 的 `greedy_match`、`checked_steps`、4 种子 `same_output` 与 `same_counters`。
-  2. L128 与 L2048 下 `off / fused / single` 的 `mean / p50 / p95 / norm / accept`（对照 R51/R52 `overlap-ep` 的 `10.04 / 11.04 ms` 净省多少 ms）。
-  3. L128 与 L2048 下 `single` 模式的设备分段事件 `before_target / target_graph / between / draft_graph`（ms），用于定位 `tail-ep` 省在 Target 哪一段、还剩多少空间给下一步 Draft+Verify 融合。完成后待命，不重试。
-
----
-
-## A3（16-DIE）· 07A 八路零权重基线快测（core + host + 确定性归约，~2–3 分钟）
-
-**P0** 在 16-DIE A3 环境上，先只读检查 `npu-smi info` 确认所选 8 个逻辑 DIE（优先同一拓扑域/连续 8 DIE）全部空闲、无其他容器或推理进程占用，复用已有 `v0.35.0rc1-a3-openeuler` 基础镜像，不构建新镜像、不加载权重。如本机需要自定义 Docker 包装命令，通过 `DOCKER_BIN` 传给 `--docker`（默认 `docker`）。
-
-```bash
-set -euo pipefail
-umask 077
-: "${A3_DEVICES:?8 个空闲 A3 逻辑 DIE 编号，逗号分隔}" "${ROUND:?新整数轮号}"
+: "${A3_DEVICES:?与 07A 相同的 8 个空闲 A3 逻辑 DIE}" "${ROUND:?新整数轮号}"
 DOCKER_BIN=${DOCKER_BIN:-docker}
-OUT="$PWD/runs/07a-a3-r$ROUND"
+OUT="$PWD/runs/07b-a3-r$ROUND"
 test ! -e "$OUT"
 mkdir -p "$OUT"
 npu-smi info > "$OUT/smi-before.txt" 2>&1 || true
 
-common=(--soc a3 --version 0.35 --offline --docker "$DOCKER_BIN" --comm-world 8 --devices "$A3_DEVICES" --timeout 420)
-# 1) 核心算子 + 88 次 HCCL 归约基线
-env -u MODEL_DIR ./bench8.sh quick-check "${common[@]}" --output "$OUT/core"
-python3 -B deploy/ascend/feedback.py --quick "$OUT/core" --round "$ROUND" --dest "$OUT/core-report"
-# 2) 宿主查表与拷贝基线（检验 A3 是否存在慢卡退化）
-env -u MODEL_DIR ./bench8.sh quick-check "${common[@]}" --host-path --output "$OUT/host"
-python3 -B deploy/ascend/feedback.py --quick "$OUT/host" --round "$ROUND" --dest "$OUT/host-report"
-# 3) 8 路确定性归约开销对照（inherit vs HCCL_DETERMINISTIC=true）
-env -u MODEL_DIR ./bench8.sh comm-check "${common[@]}" --hccl-mode deterministic --output "$OUT/comm-det"
-python3 -B deploy/ascend/feedback.py --comm "$OUT/comm-det/comm.json" --soc a3 --round "$ROUND" --dest "$OUT/comm-report"
+common=(--soc a3 --version 0.35 --offline --docker "$DOCKER_BIN" --comm-world 8 --timeout 420)
+# 1) inherit vs aiv/default 展开模式对照
+env -u MODEL_DIR ./bench8.sh comm-check "${common[@]}" --devices "$A3_DEVICES" --output "$OUT/comm-exp"
+python3 -B deploy/ascend/feedback.py --comm "$OUT/comm-exp/comm.json" --soc a3 --round "$ROUND" --dest "$OUT/comm-exp-report"
+# 2) aiv vs aiv-fp32 vs aiv-gather 对照
+env -u MODEL_DIR ./bench8.sh comm-check "${common[@]}" --devices "$A3_DEVICES" --comm-precision --output "$OUT/comm-prec"
+python3 -B deploy/ascend/feedback.py --comm "$OUT/comm-prec/comm.json" --soc a3 --round "$ROUND" --dest "$OUT/comm-prec-report"
+# 3) 可选：若 16 DIE 均空闲且已设置互补拓扑 A3_DEVICES_ALT（4卡x2DIE <-> 8卡x1DIE）
+if [[ -n ${A3_DEVICES_ALT:-} ]]; then
+    env -u MODEL_DIR ./bench8.sh comm-check "${common[@]}" --devices "$A3_DEVICES_ALT" --output "$OUT/comm-alt"
+    python3 -B deploy/ascend/feedback.py --comm "$OUT/comm-alt/comm.json" --soc a3 --round "$ROUND" --dest "$OUT/comm-alt-report"
+fi
 ```
 
-- **A3 汇报要点**（命名 `dsv41-910-a3-R<轮号>-07a.txt`，脱敏，不泄露主机名、物理卡号、路径或进程名）：
-  1. `07A-1 (core)`：8 路 `copy128m`、`h2d2m`、`wo_b`、`w1_6`、`w2_6`、`reduce88` 的中位数、最慢 rank 及 P50 / P95（单位 µs）。
-  2. `07A-2 (host)`：8 路 `hbm_pair`、`uva_pair`、`uva_hot_pair`、`graph2m`、`local2m`、`wall_stage` 的中位数、最慢 rank 及 P50 / P95，明确回答 A3 8 路是否存在类似 A2 的跨卡 2–300× 慢卡退化。
-  3. `07A-3 (comm-det)`：`inherit` 与 `deterministic`（`HCCL_DETERMINISTIC=true`）在 8 路 A3 下的 88 次归约耗时对比与确定性增量（ms）。
-  4. 若 16-DIE 设备存在占用或三项中任意一项失败，立即停止并保留首条异常与已完成部分数字汇报，不重试。完成后待命，准备后续 A3 八路 dummy 整模对照。
+- **A3 汇报要点**（命名 `dsv41-910-a3-R<轮号>-07b.txt`，脱敏，不泄露主机名、物理卡号、路径或原始拓扑矩阵）：
+  1. `07B-1`：`inherit` 与对照模式（标明是 `aiv` 还是 `default`，及两侧 `HCCL_OP_EXPANSION_MODE` 值）的两轮 `mean_ms / p50_ms / p95_ms / us_per_call / added_ms`，明确给出最优展开模式。
+  2. `07B-2`：`aiv`、`aiv-fp32`、`aiv-gather` 各自两轮 `mean_ms / p50_ms / p95_ms / us_per_call / added_ms`、`consistent_across_passes`、`fp_ref_mismatches`（判断 `aiv-gather` 是否同时具备最快速度与 100% 确定性）。
+  3. `07B-3`：仅以抽象标签标明 `A3_DEVICES` 与 `A3_DEVICES_ALT` 分别属于 `4-card x 2-die` 还是 `8-card x 1-die`，给出两套拓扑在最快展开模式下的 `mean_ms / p50_ms / added_ms` 对比（若因其他 DIE 占用跳过则注明）。
+  4. 顺带只读汇报本机是否已有组装好的 A3 引擎镜像（仅报镜像标签/特性摘要，不报路径）及可用 dummy 元数据目录状态，便于下一步直接启动 `07C` A3 八路 dummy 引擎基线。完成后待命，不重试。
 
 ---
 
 ## 历史已完成项（不重跑）
+
+### A2 · 06P 单卡 `fast-qb-wo-tail-ep` 零重编对比快测（已完成，R72：健康会话全绿，`single 9.94 / 10.95 ms`、`fused 10.00 / 10.94 ms`，相对 `overlap-ep` 净省 ~0.10 ms）
+### A3（16-DIE）· 07A 八路零权重基线快测（已完成，R71：host 全项健康 ≤1.204× 无慢卡退化，`HCCL_DETERMINISTIC=true` 零开销，默认 `reduce88 5.15 ms`）
+### A2 · 06O 8 路径 DMA 绕行 + 频功核查（已完成，R70：定性主机/PCIe 通路退化，设备内 `local2m`/`vec_local2m` 均 35–39 µs）
 
 ### A2 · 06N-1 既有 06I `dma18k`/`uva`/`local` 离线复核（已完成，R69，证实慢态卡 `local_a` 亦慢 3–6×）
 ### A2 · 06M 八卡 `HCCL_DETERMINISTIC=true` 完整交叉对照（已完成，R68，精度全绿，慢态复现）
