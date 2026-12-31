@@ -54,3 +54,4 @@ iteration,dies,version,L128_ms,L2048_ms,L128_token_s,L2048_token_s,source
 53,8,R1588,7.27732,7.66158,640.48,608.36,probes/engine8/resident40/results/decode.csv
 54,8,R1556 + R1589,7.2607,7.65901,641.95,608.56,probes/engine8/resident40/results/combined-1589.csv
 55,8,R1665 + R1692,7.15252,7.55754,651.66,616.74,probes/engine8/resident40/results/combined-1692.csv
+56,8,R1776 + R1781,7.12668,7.5371,654.02,618.41,probes/engine8/resident40/results/combined-1781.csv

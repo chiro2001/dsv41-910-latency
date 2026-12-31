@@ -99,11 +99,11 @@ def points():
     path = RESIDENT / "decode.csv"
     with (ROOT / path).open(encoding="utf-8") as f:
         runs = list(csv.DictReader(f))
-    for run in (1006, 1074, 1140, 1280, 1351, 1476, 1588, 1589, 1692):
+    for run in (1006, 1074, 1140, 1280, 1351, 1476, 1588, 1589, 1692, 1781):
         if run == 1476:
             yield 8, *reported(RESIDENT / "README.md", "R1475 + R1476", "7.29901", "7.69446")
             continue
-        if run in (1589, 1692):
+        if run in (1589, 1692, 1781):
             src = RESIDENT / f"combined-{run}.csv"
             with (ROOT / src).open(encoding="utf-8") as f:
                 rows = list(csv.DictReader(f))
@@ -128,7 +128,7 @@ def export(rows):
     return buf.getvalue()
 
 def chart(rows):
-    if [v[0] for v in rows] != [1]*25 + [8]*30:
+    if [v[0] for v in rows] != [1]*25 + [8]*31:
         raise ValueError("Update milestone labels if the selected series changes")
     ink, grey, rule = "#132B41", "#506275", "#D4DEE6"
     single, multi = "#B54C0B", "#007070"
@@ -143,9 +143,9 @@ def chart(rows):
     out = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="590" '
         'viewBox="0 0 1200 590" role="img" aria-labelledby="title description">',
-        '<title id="title">55 个代表性版本的归一吞吐</title>',
-        '<desc id="description">前 25 个版本是单 DIE 裁剪引擎，后 30 个版本是八路完整引擎。'
-        '第 26 个版本切换测试条件。八路最后两次正式计时合并为 651.66 和 616.74 token/s。</desc>',
+        f'<title id="title">{len(rows)} 个代表性版本的归一吞吐</title>',
+        f'<desc id="description">前 25 个版本是单 DIE 裁剪引擎，后 {len(rows)-25} 个版本是八路完整引擎。'
+        f'第 26 个版本切换测试条件。八路最后两次正式计时合并为 {4661/rows[-1][2]:.2f} 和 {4661/rows[-1][3]:.2f} token/s。</desc>',
         '<rect width="1200" height="590" rx="16" fill="#FFFFFF"/>',
         '<g font-family="Arial, PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">',
     ]
@@ -181,7 +181,7 @@ def chart(rows):
     for tick in range(100, 801, 100):
         line(left, y(tick), right, y(tick))
         label(left-14, y(tick)+6, tick, anchor="end")
-    for tick in [1, *range(5, len(rows)+1, 5)]:
+    for tick in [1, *range(5, len(rows)-1, 5), len(rows)]:
         line(x(tick), 505, x(tick), 511, grey)
         label(x(tick), 534, tick, anchor="middle")
     label((left+right)/2, 571, "迭代序号（代表性实测版本）", ink, 20, "middle", 600)
