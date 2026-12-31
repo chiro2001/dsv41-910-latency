@@ -54,7 +54,30 @@ def verify(folder):
             builds.add(d["resident"])
         else:
             require(d["resident"] in builds and all(full[n, l]["build"] == d["resident"] for l in (128, 2048)), n)
+    check_projection(folder, {d["run"]: d for d in draft})
     return len(refs), len(seen), len(ids)
+
+
+def check_projection(folder, draft):
+    rows = table(folder, "projection-checks.csv",
+                 "run check_run build reference ranks columns graphs_per_rank checked_columns_per_rank "
+                 "packed_bytes_per_rank kv_tokens min_free_bytes peak_reserved_bytes")
+    index = {}
+    for p in rows:
+        n = p["run"]
+        c = p["check_run"]
+        require(n in draft and n not in index and all(x == int(x) and x >= 0 for x in p.values()), n)
+        d = draft[n]
+        require(p["reference"] == d["reference"] and p["build"] == d["resident"], n)
+        require(p["ranks"] == d["ranks"] and p["columns"] == 5 and p["graphs_per_rank"] == d["t5"], n)
+        require(p["checked_columns_per_rank"] == d["fused_per_rank"] * d["reference"], n)
+        require(p["packed_bytes_per_rank"] == 253 * 64 * 256 * 2 and p["kv_tokens"] >= 8192, n)
+        require(p["min_free_bytes"] > 0 and p["peak_reserved_bytes"] >= p["packed_bytes_per_rank"], n)
+        if p["reference"]:
+            require(n == c, n)
+        else:
+            require(c in index and index[c]["reference"] and index[c]["build"] == p["build"], (n, c))
+        index[n] = p
 
 
 if __name__ == "__main__":
