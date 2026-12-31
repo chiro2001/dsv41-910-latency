@@ -6,6 +6,7 @@
 
 | 问题 | 对应实现或报告 |
 |---|---|
+| 40 层开发版的整步和中间结果 | [八路正式成绩、逐请求统计、交错快测和草稿回放](../probes/engine8/resident40/results/README.md) |
 | 40 层常驻版可以离线核对哪些步骤 | [回放、主干、草稿和调度](../probes/engine8/resident40/README.md)提供合成用例。仓库内[早期完整引擎报告](../probes/engine8/ep_pipeline/PAIR.md#三层草稿注意力入口)的 8.69333 / 9.24477 ms 属于另一版实现 |
 | 分摊路由热点后，整步能快多少 | [W1 分组、输出投影与三层草稿](../probes/engine8/ep_pipeline/PAIR.md) 按版本记录整步、P95 与接受计数。[1 / 2 / 4 / 8 路对照](../probes/engine8/ep_scale/README.md)单独分析规模影响 |
 | 计算和通信怎样重叠 | [预取与共享专家](../probes/engine8/ep_prefetch/README.md) · [位图调度](../probes/engine8/ep_bitmap/README.md) · [分块规约](../probes/engine8/fast8/README.md) · [AllGather 边界探针](../probes/engine8/gather_boundary/) |
