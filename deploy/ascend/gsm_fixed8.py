@@ -70,31 +70,70 @@ def evaluate(tokenizer, test, rows):
                          unparsed=missing)
 
 
-def score(root, tokenizer, test, encoded):
-    plan = json.loads((root / "plan.json").read_text())
+def _plan(root, encoded, groups):
+    root = Path(root).resolve(strict=True)
+    f = root / "plan.json"
+    require(f.is_file() and not f.is_symlink(), "计划文件无效")
+    plan = json.loads(f.read_text())
     spec = plan["evaluation"]
+    profiles = plan["profiles"]
+    require(isinstance(profiles, list) and len(profiles) == len(set(profiles))
+            and set(groups) <= set(profiles) <= set(GROUPS), "计划组别不匹配")
     require(plan["weights"] == "real" and plan["soc"] == "a3" and plan["real_scenes"]
             and plan["context"] == 8192 and plan["draft"] == "graph"
-            and sorted(plan["profiles"]) == sorted(GROUPS)
-            and len(set(plan["devices"])) == 8 and spec["count"] == 200
+            and len(plan["devices"]) == len(set(plan["devices"])) == 8 and spec["count"] == 200
             and spec["temperature"] == 0 and spec["max_tokens"] == 512
             and spec["sha256"] == sha256(encoded).hexdigest(), "评测输入或运行配置不匹配")
+    return root, plan
+
+
+def _group(root, group, tokenizer, test):
+    p = root / group
+    require(p.is_dir() and not p.is_symlink() and p.resolve().parent == root,
+            "评测组目录无效")
+    for name in ("eval-output.jsonl", "eval-finish.json"):
+        require((p / name).is_file() and not (p / name).is_symlink(), "评测输出缺失或来源异常")
+    rows = [json.loads(x) for x in (p / "eval-output.jsonl").read_text().splitlines()]
+    passed, info = evaluate(tokenizer, test, rows)
+    end = json.loads((p / "eval-finish.json").read_text())
+    require(all(type(end[k]) is int and 0 <= end[k] <= 200
+                for k in ("stop", "length", "at_max_tokens"))
+            and end["stop"] + end["length"] == 200
+            and end["length"] <= end["at_max_tokens"] == sum(len(r["token_ids"]) == 512 for r in rows),
+            "结束原因与输出长度不一致")
+    return passed, dict(info, truncated=end["length"], at_max_tokens=end["at_max_tokens"])
+
+
+def score(root, tokenizer, test, encoded, *, profile=None, reference_run=None):
+    require(profile is None or profile in GROUPS, "未知评测组")
+    require(reference_run is None or profile in (None, GROUPS[1]), "独立配对仅支持候选组")
+    if reference_run is not None:
+        root, plan = _plan(root, encoded, (GROUPS[1],))
+        reference, baseline = _plan(reference_run, encoded, (GROUPS[0],))
+        require(root != reference and plan["profiles"] == [GROUPS[1]], "候选须来自单独新组计划")
+        # 保留现有计划键；若任一来源记录该参数，两边必须同时存在且相同。
+        keys = ("evaluation", "weights", "soc", "draft", "context", "devices", "memory",
+                "seed", "temperature", "tokens", "repeat", "lengths", "hccl_mode", "sum_method",
+                "image", "image_id", "image_revision", "base_image", "checkpoint", "version",
+                "model", "trust_remote_code", "diagnose", "operators", "w2_k", "real_scenes")
+        for key in keys:
+            if key in plan or key in baseline:
+                require(key in plan and key in baseline and plan[key] == baseline[key],
+                        "独立计划参数不匹配 " + key)
+        sources = ((reference, GROUPS[0]), (root, GROUPS[1]))
+    else:
+        groups = GROUPS if profile is None else (profile,)
+        root, plan = _plan(root, encoded, groups)
+        sources = [(root, group) for group in groups]
     result = dict(protocol="fixed8-v1")
     checks = []
-    for group in GROUPS:
-        p = root / group
-        rows = [json.loads(x) for x in (p / "eval-output.jsonl").read_text().splitlines()]
-        passed, info = evaluate(tokenizer, test, rows)
-        end = json.loads((p / "eval-finish.json").read_text())
-        require(all(type(end[k]) is int and 0 <= end[k] <= 200
-                    for k in ("stop", "length", "at_max_tokens"))
-                and end["stop"] + end["length"] == 200
-                and end["length"] <= end["at_max_tokens"] == sum(len(r["token_ids"]) == 512 for r in rows),
-                "结束原因与输出长度不一致")
-        result[group] = dict(info, truncated=end["length"], at_max_tokens=end["at_max_tokens"])
+    for folder, group in sources:
+        passed, info = _group(folder, group, tokenizer, test)
+        result[group] = info
         checks.append(passed)
-    result["lost"] = sum(a and not b for a, b in zip(*checks))
-    result["gained"] = sum(b and not a for a, b in zip(*checks))
+    if len(checks) == 2:
+        result["lost"] = sum(a and not b for a, b in zip(*checks))
+        result["gained"] = sum(b and not a for a, b in zip(*checks))
     return result
 
 
@@ -105,6 +144,8 @@ def main():
     cli.add_argument("--model", type=Path, required=True)
     cli.add_argument("--output", type=Path)
     cli.add_argument("--run", type=Path)
+    cli.add_argument("--profile", choices=GROUPS)
+    cli.add_argument("--reference-run", type=Path)
     a = cli.parse_args()
     train, test = (examples(a.data, key) for key in ("train", "test"))
     from transformers import AutoTokenizer
@@ -112,13 +153,13 @@ def main():
                                        trust_remote_code=False)
     encoded = prompts(tok, train, test)
     if a.action == "prepare":
-        require(a.output and a.run is None, "生成时只指定 --output")
+        require(a.output and a.run is None and a.profile is None and a.reference_run is None, "生成时只指定 --output")
         with a.output.open("xb") as f:
             f.write(encoded)
         print("fixed8-v1", len(test))
     else:
         require(a.run and a.output is None, "评分时只指定 --run")
-        print(json.dumps(score(a.run, tok, test, encoded), allow_nan=False))
+        print(json.dumps(score(a.run, tok, test, encoded, profile=a.profile, reference_run=a.reference_run), allow_nan=False))
 
 
 if __name__ == "__main__":

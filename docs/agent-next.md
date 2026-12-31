@@ -1,4 +1,35 @@
-# 当前任务 · 08C.3 执行真权重精度与上下文验证
+# 当前任务 · 08C.4 单独补测候选精度，核对上下文上限
+
+原生组的 200 条输出已收到完成情况。保留第一轮速度配对、本轮原生精度与候选首次失败的原始记录，不重跑原生组。先用下方单组命令离线评分，再只加载候选一次。不要执行全局缓存清理，不要改系统、资源限额、运行时或隔离策略。沿用 08A 的授权和空闲核验。
+
+主机分配失败还不能证明是文件缓存导致。先核对本次先前进程均已退出，以及主机可用内存、不可回收内存、锁页量、内存限额与余量、已记录的内存不足事件。只读检查，只报脱敏容量和错误类别。若余量不足或其他作业繁忙，先报阻塞。余量充足时复用同一镜像、完整权重、环境和题序，在新目录单独重试候选，保留首次失败。若仍失败，不继续反复加载。
+
+`NATIVE_RUN` 设为含原生输出及原始 `plan.json` 的运行根目录，`EVAL_IDS` 指向同一份 200 题输入。复用 08B.1 中从开头到定义 `args` 为止的环境和初始化命令，选新轮号。下方命令替换该节的双组运行。评分在已有且能读取相关文件的离线评测环境执行，不需要设备。
+
+```bash
+: "${NATIVE_RUN:?原始运行目录}" "${EVAL_IDS:?已制备的固定题序}" "${GSM_DATA:?已核验题库}"
+test -s "$NATIVE_RUN/native-ep/eval-finish.json"
+test "$(awk 'END{print NR}' "$EVAL_IDS")" = 200
+python3 -B deploy/ascend/gsm_fixed8.py score --data "$GSM_DATA" --model "$REAL_MODEL" \
+  --run "$NATIVE_RUN" --profile native-ep
+candidate=(--profiles fast-qb-wo-ep --context 8192 --lengths 128,2048,7930
+           --repeat 4 --real-scenes --diagnose --eval-prompts "$EVAL_IDS")
+./bench8.sh plan "${args[@]}" "${candidate[@]}" >"$OUT/candidate-plan.json"
+./bench8.sh run "${args[@]}" "${candidate[@]}" --output "$OUT/candidate"
+./bench8.sh audit --output "$OUT/candidate"
+python3 -B deploy/ascend/gsm_fixed8.py score --data "$GSM_DATA" --model "$REAL_MODEL" \
+  --run "$OUT/candidate" --reference-run "$NATIVE_RUN"
+```
+
+只报告两组各自的准确率、正确数、未解析数、截断数、达到长度上限数和对错转换数。分次加载的精度对照单列，完整速度对照沿用已有同轮数据。请从已有结果补报 08C.3 各档固定场景的数值。
+
+### 上下文口径更正
+
+`deploy/ascend/engine.py` 将命令行的 `--context` 写入 `max_model_len`。本轮看到的 8192 是此次运行设定值。请只读核对权重配置中的 `max_position_embeddings`、模型实际使用的文本配置与引擎支持范围，并确认 KV 日志中单请求可用的 token 数。多组缓存不能简单相加，不按显存比例外推。若仍缺可靠上限，先回报配置与容量字段和已测下界。若模型和引擎均支持且内存、窗口足够，完成精度后继续按 08C.3 选档和 08B.2 实测。使用新的输出目录，报告实际最长成功请求和最先失败的档位。不要把 8192 或 KV 预算直接当作最大已验证上下文。未获准的运行条件下只做离线核对。
+
+---
+
+## 08C.3 执行真权重精度与上下文验证
 
 已收到同轮配对结果和题库准备情况。现在继续执行，原有授权、隔离、空闲与窗口条件均满足后即可开始，无需再次等候选型或评分器确认。A2 只协调，不占用设备。保留既有性能组和已经生成的 `fixed8-v1` 题序。不要中断已启动的组，使用新的输出目录，继续按 08A 的原有约束核验环境，不改系统或运行策略。
 

@@ -93,4 +93,50 @@ class FixedEight(unittest.TestCase):
         with patch.dict('sys.modules',transformers=module),patch('sys.argv',args),patch.object(gsm,'examples',side_effect=[self.train,self.test]):gsm.main()
         self.assertEqual(out.read_bytes(),self.encoded)
         with patch.dict('sys.modules',transformers=module),patch('sys.argv',args),patch.object(gsm,'examples',side_effect=[self.train,self.test]):self.assertRaises(FileExistsError,gsm.main)
+    def test_native_only_in_partial_two_profile_plan(self):
+        self.setup_run()
+        (self.root/gsm.GROUPS[1]/'eval-finish.json').unlink()
+        result=gsm.score(self.root,self.tok,self.test,self.encoded,profile=gsm.GROUPS[0])
+        self.assertEqual(result[gsm.GROUPS[0]]['correct'],200)
+        self.assertNotIn('lost',result)
+        self.assertRaises(ValueError,gsm.score,self.root,self.tok,self.test,self.encoded)
+
+    def split_candidate(self):
+        self.setup_run()
+        candidate=self.root/'newrun';candidate.mkdir()
+        base=json.loads((self.root/'plan.json').read_text())
+        base.update(memory=.9,seed=77,temperature=1.,tokens=256,repeat=4,lengths=[128,2048],image='same')
+        (self.root/'plan.json').write_text(json.dumps(base))
+        trial=dict(base,profiles=[gsm.GROUPS[1]])
+        (candidate/'plan.json').write_text(json.dumps(trial))
+        import shutil
+        shutil.copytree(self.root/gsm.GROUPS[1],candidate/gsm.GROUPS[1])
+        (self.root/gsm.GROUPS[1]/'eval-finish.json').unlink()
+        return candidate,trial
+
+    def test_independent_pair_and_immutability(self):
+        candidate,plan=self.split_candidate()
+        files=[p for root in (self.root,candidate) for p in root.glob('*.json')]
+        before={p:p.read_bytes() for p in files}
+        result=gsm.score(candidate,self.tok,self.test,self.encoded,reference_run=self.root)
+        self.assertEqual((result['lost'],result['gained']),(0,0))
+        self.assertTrue(all(p.read_bytes()==raw for p,raw in before.items()))
+        self.assertNotIn(str(candidate),json.dumps(result))
+
+    def test_independent_parameter_mismatch(self):
+        candidate,plan=self.split_candidate()
+        for key,value in [('memory',.8),('devices',list(range(1,9))),('image','different'),
+                          ('profiles',list(gsm.GROUPS)),('evaluation',dict(plan['evaluation'],sha256='other'))]:
+            bad=dict(plan);bad[key]=value
+            (candidate/'plan.json').write_text(json.dumps(bad))
+            self.assertRaises(ValueError,gsm.score,candidate,self.tok,self.test,self.encoded,reference_run=self.root)
+        bad=dict(plan);del bad['memory'];(candidate/'plan.json').write_text(json.dumps(bad))
+        self.assertRaises(ValueError,gsm.score,candidate,self.tok,self.test,self.encoded,reference_run=self.root)
+
+    def test_independent_symlink_rejected(self):
+        candidate,plan=self.split_candidate()
+        p=candidate/gsm.GROUPS[1]/'eval-output.jsonl';p.unlink()
+        p.symlink_to(self.root/gsm.GROUPS[1]/'eval-output.jsonl')
+        self.assertRaises(ValueError,gsm.score,candidate,self.tok,self.test,self.encoded,reference_run=self.root)
+
 if __name__=='__main__':unittest.main()
