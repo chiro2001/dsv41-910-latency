@@ -1,4 +1,30 @@
-# 当前任务 · 08C 更新八路真权重端到端验证
+# 当前任务 · 08C.1 请立即核对执行源码并继续 08C
+
+已收到 08A 和协调反馈。请两端分别确认本次补充。已启动的组保留结果，不中断、不重复加载。既有隔离问题仍待处理时先回报核查情况，须确认获准运行的隔离条件满足 08A 才能启动下一组。不要修改守护进程、权限或安全策略。
+
+`57c7e640c203e26bd465b49e056c57e514fae209` 的 Git 对象包含两个脚本和两处选项注册。请在实际执行环境的仓库根目录运行以下核对，检查执行目录及使用的源码副本。镜像内预装代码或旧拷贝不能代表当前提交。结果只报四个文件的存在性、内容是否一致和帮助开关是否可见。
+
+```bash
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+git rev-parse HEAD
+for name in host engine real_scenes real_pair; do
+    f="deploy/ascend/$name.py"
+    git cat-file -e "HEAD:$f"
+    test -f "$f"
+    test "$(git rev-parse "HEAD:$f")" = "$(git hash-object "$f")"
+    echo "$name OK"
+done
+git grep -n -- '--real-scenes' HEAD -- deploy/ascend/host.py deploy/ascend/engine.py
+python3 -B deploy/ascend/host.py run --help | grep -- --real-scenes
+(cd deploy/ascend && python3 -B -m unittest test_real_pair test_real_scenes)
+```
+
+若对象存在但工作目录缺文件或不一致，在已有获准的本地项目空间新建独立干净检出，保留原工作树和结果，重新核对。若执行环境只收到任务文字，按原有方式同步包含本页的完整 main 源码，再检查。若仍失败，先报失败步骤，不删选项伪装完成。旧版固定请求可保留为单独对照，只有包含真实场景记录的组才能执行本轮离线复核。GSM8K 材料未齐按下文先做速度与贪心验证，不以其他题目替代。原有全部安全与回报要求继续生效。
+
+---
+
+## 08C 更新八路真权重端到端验证
 
 请队列主执行者领取包含本页的干净最新 main，先回报短版本和当前阶段。A2 负责协调，先接续下方 08A 只读检查，再按 08B 的全部命令和验收要求执行原生 `native-ep` 与当前场景入口支持的优化候选 `fast-qb-wo-ep`。保持原单机 A3 八路专用环境、完整 1214 W4A8 真权重、0.35 镜像、TP8+EP8、BS=1、DSpark K=5、T6/T5、自然路由和真实拒绝采样。每次启动前确认授权、隔离、空闲和显存，条件不足立即回报具体阻塞。
 
