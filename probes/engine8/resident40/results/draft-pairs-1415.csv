@@ -1,0 +1,4 @@
+run,base,candidate,rounds,wins,saved_mean_us,saved_p95_us,median_us,base_first_us,candidate_first_us,fan_first_us,fan_middle_us,fan_last_us
+1415,original,merged,72,72,22.433334,22.640001,21.19001,20.25,22.779994,21.070004,21.470003,20.889997
+1415,original,fan,72,71,26.922777,27.506991,29.420003,27.419992,30.680001,29.490001,30.170016,28.889999
+1415,merged,fan,72,70,4.489443,4.86699,7.359996,11.179991,6.300002,7.030003,6.970003,10.15
