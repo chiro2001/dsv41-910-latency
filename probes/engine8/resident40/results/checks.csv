@@ -1,0 +1,4 @@
+run,build,rank_records,epochs,local_elements,gathered_elements,paired_requests,matched_rows,draft_graphs_per_rank,checked_tokens_per_rank,cache_elements_per_rank,embedding_elements_per_rank
+1073,1030,104,2332,226110720,1808885760,37,4328,2368,2615,338067200,535552
+1139,1030,104,2332,226110720,1808885760,37,4328,2368,2615,338067200,535552
+1279,1186,104,2332,226110720,1808885760,37,4328,2368,2615,338067200,535552
