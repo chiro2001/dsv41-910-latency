@@ -1,0 +1,56 @@
+iteration,dies,version,L128_ms,L2048_ms,L128_token_s,L2048_token_s,source
+1,1,eprej1,26.1341734,26.53287839,178.35,175.67,probes/engine8/eprej1.jsonl
+2,1,epbrej1,12.71903708,13.71012827,366.46,339.97,probes/engine8/epbrej1.jsonl
+3,1,epaddrej1,11.39871123,12.90870617,408.91,361.07,probes/engine8/epaddrej1.jsonl
+4,1,tail-ep 20,9.897,10.968,470.95,424.96,docs/tail-910.md
+5,1,previous,7.09007542,7.59564282,657.40,613.64,results/a3_single_die.jsonl
+6,1,s5,6.75523257,7.25568203,689.98,642.39,results/a3_single_die.jsonl
+7,1,guard,6.629645,7.09659381,703.05,656.79,results/a3_single_die.jsonl
+8,1,w1_stagger,6.59777182,7.08017075,706.45,658.32,results/a3_single_die.jsonl
+9,1,attention_6v,6.57252511,6.95027889,709.16,670.62,results/a3_single_die.jsonl
+10,1,down_resident,6.56193489,6.92463007,710.31,673.10,results/a3_single_die.jsonl
+11,1,w2_packed,6.50838929,6.90152589,716.15,675.36,results/a3_single_die.jsonl
+12,1,qa_joined,6.4312764,6.82860591,724.74,682.57,results/a3_single_die.jsonl
+13,1,qa_packed_joined,6.39577014,6.78843177,728.76,686.61,results/a3_single_die.jsonl
+14,1,prefetch_next,6.39464553,6.78511412,728.89,686.94,results/a3_single_die.jsonl
+15,1,wo_gate_next,6.37449318,6.76616419,731.20,688.87,results/a3_single_die.jsonl
+16,1,target_layout_next,6.2885592,6.69782999,741.19,695.90,results/a3_single_die.jsonl
+17,1,draft_layout_next,6.26499759,6.66924434,743.97,698.88,results/a3_single_die.jsonl
+18,1,index_packed,6.25435986,6.64933742,745.24,700.97,results/a3_single_die.jsonl
+19,1,index_rank,6.24815334,6.60923151,745.98,705.23,results/a3_single_die.jsonl
+20,1,window_history,6.22200506,6.58626911,749.12,707.68,results/a3_single_die.jsonl
+21,1,window_retire,6.21166206,6.58426151,750.36,707.90,results/a3_single_die.jsonl
+22,1,draft_pair,6.20080609,6.55571538,751.68,710.98,results/a3_single_die.jsonl
+23,1,token_query,6.1820381,6.56587528,753.96,709.88,results/a3_single_die.jsonl
+24,1,query_prefetch,6.17265984,6.55457958,755.10,711.11,results/a3_single_die.jsonl
+25,1,draft_prepare,6.14251338,6.51515151,758.81,715.41,results/a3_single_die.jsonl
+26,8,八路对照,13.8271,15.1505,337.09,307.65,probes/engine8/ep_prefetch/README.md
+27,8,交错预取与共享分支,13.0791,14.3946,356.37,323.80,probes/engine8/ep_prefetch/README.md
+28,8,稀疏注意力,13.0465,14.1779,357.26,328.75,probes/engine8/ep_prefetch/README.md
+29,8,专家位图,12.7009,13.9066,366.98,335.16,probes/engine8/ep_bitmap/README.md
+30,8,图内规约,11.5391,12.7266,403.93,366.24,probes/engine8/fast8/README.md
+31,8,W2 合并与索引,11.357,12.1121,410.41,384.82,probes/engine8/fast8/README.md
+32,8,合并发送等待,10.9873,11.7429,424.22,396.92,probes/engine8/fast8/README.md
+33,8,索引投影,10.766,11.2754,432.94,413.38,probes/engine8/fast8/README.md
+34,8,按布局汇集,10.6218,11.1355,438.81,418.57,probes/engine8/fast8/README.md
+35,8,独立提前投影,10.39737,10.9823,448.29,424.41,probes/engine8/ep_pipeline/PREFIX.md
+36,8,两路协作 W1,10.13194,10.68041,460.03,436.41,probes/engine8/ep_pipeline/PAIR.md
+37,8,四路协作 W1,9.91488,10.49225,470.10,444.23,probes/engine8/ep_pipeline/PAIR.md
+38,8,加入 Wo_A,9.75417,10.3618,477.85,449.83,probes/engine8/ep_pipeline/PAIR.md
+39,8,草稿与采样准备,9.5986,10.20312,485.59,456.82,probes/engine8/ep_pipeline/PAIR.md
+40,8,末波分列,9.52232,10.09663,489.48,461.64,probes/engine8/ep_pipeline/PAIR.md
+41,8,输出规约,9.37206,9.92531,497.33,469.61,probes/engine8/ep_pipeline/PAIR.md
+42,8,跨层入口,9.1881,9.77321,507.29,476.92,probes/engine8/ep_pipeline/PAIR.md
+43,8,草稿投影分列,9.09876,9.68814,512.27,481.10,probes/engine8/ep_pipeline/PAIR.md
+44,8,草稿 KV 写入,8.97514,9.56352,519.32,487.37,probes/engine8/ep_pipeline/PAIR.md
+45,8,联合验收,8.8078,9.3934,529.19,496.20,probes/engine8/ep_pipeline/PAIR.md
+46,8,三层草稿注意力,8.69333,9.24477,536.16,504.18,probes/engine8/ep_pipeline/PAIR.md
+47,8,R1006（旧 POST）,7.50855,7.92933,620.76,587.82,probes/engine8/resident40/results/decode.csv
+48,8,R1074,7.39178,7.78315,630.57,598.86,probes/engine8/resident40/results/decode.csv
+49,8,R1140,7.40121,7.79452,629.76,597.98,probes/engine8/resident40/results/decode.csv
+50,8,R1280,7.34085,7.7399,634.94,602.20,probes/engine8/resident40/results/decode.csv
+51,8,R1351,7.3467,7.75164,634.43,601.29,probes/engine8/resident40/results/decode.csv
+52,8,R1475 + R1476,7.29901,7.69446,638.58,605.76,probes/engine8/resident40/results/README.md
+53,8,R1588,7.27732,7.66158,640.48,608.36,probes/engine8/resident40/results/decode.csv
+54,8,R1556 + R1589,7.2607,7.65901,641.95,608.56,probes/engine8/resident40/results/combined-1589.csv
+55,8,R1665 + R1692,7.15252,7.55754,651.66,616.74,probes/engine8/resident40/results/combined-1692.csv
