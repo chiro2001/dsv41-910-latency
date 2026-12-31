@@ -61,14 +61,20 @@ def ranking(batch, base=1030):
     return {b: scores[b] for b in order}
 
 
-def promote(first, run, seed, k=5, protect=(), explore=1, audit=False, base=1030):
+def promote(first, run, seed, k=5, protect=(), explore=1, audit=False, base=1030, explore_pool=None):
     """只读首轮排名。另保留对照、预注册样本和轮换探索名额。"""
     require(k > 0 and explore >= 0, "晋级数须为正，探索数不可为负")
     fixed = CONTROLS | {base} | set(protect)
     require(fixed <= first.keys(), ("缺少必保构建", sorted(fixed - first.keys())))
     candidates = [b for b in first if b not in fixed]
     top = candidates[:k]
-    rest = sorted(candidates[k:])
+    if explore_pool is not None:
+        require(len(set(explore_pool)) == len(explore_pool) and set(explore_pool) <= first.keys(),
+                "探索池中有重复或不存在的构建")
+        pool = set(explore_pool)
+    else:
+        pool = set(first)
+    rest = sorted(pool.intersection(candidates[k:]))
     if rest:
         start = (run + seed) % len(rest)
         rest = rest[start:] + rest[:start]
@@ -76,10 +82,15 @@ def promote(first, run, seed, k=5, protect=(), explore=1, audit=False, base=1030
     kept = set(fixed).union(top, probe)
     # 优先从未入选者按首轮顺序补齐，已有全部构建时不删项。
     spare = [b for b in candidates if b not in kept]
+    if explore_pool is not None and not audit:
+        spare.sort(key=lambda b: b not in pool)
     extra = spare if audit else spare[:len(kept) % 2]
     kept.update(extra)
-    return dict(controls=sorted(fixed), top=top, explore=probe, extra=extra,
-                audit=audit, builds=sorted(kept), samples=rounds(len(kept)))
+    result = dict(controls=sorted(fixed), top=top, explore=probe, extra=extra,
+                  audit=audit, builds=sorted(kept), samples=rounds(len(kept)))
+    if explore_pool is not None:
+        result["explore_pool"] = sorted(pool)
+    return result
 
 
 def plan(batch, run, remaining, **policy):
@@ -217,6 +228,8 @@ def main():
     pro.add_argument("--top", type=int, default=5)
     pro.add_argument("--explore", type=int, default=1)
     pro.add_argument("--audit", action="store_true")
+    pro.add_argument("--explore-pool", type=int, nargs="+",
+                     help="只在预先指定的新构建中分配探索名额，补齐偶数时也优先从中选择")
     pro.add_argument("--follow", type=int, nargs="+", help="复核补测批次并合并排名")
     args = parser.parse_args()
     batches = read_batches(args.folder)
@@ -228,7 +241,7 @@ def main():
         require(args.run in batches, "没有首轮批次")
         batch = batches[args.run]
         out = plan(batch, args.run, args.next, base=args.base, k=args.top,
-                   protect=args.protect, explore=args.explore, audit=args.audit)
+                   protect=args.protect, explore=args.explore, audit=args.audit, explore_pool=args.explore_pool)
         if args.follow:
             follow = {}
             for run in args.follow:

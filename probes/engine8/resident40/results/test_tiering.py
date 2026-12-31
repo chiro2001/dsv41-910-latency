@@ -23,6 +23,28 @@ def frame(gains, samples=None):
 
 
 class Tiering(unittest.TestCase):
+    def test_explore_pool(self):
+        first = ranking({77: frame({1: 11, 2: 10, 3: 9, 4: 8, 5: 7, 6: 6})})
+        x = promote(first, 101, 77, k=1, explore_pool=[5, 6])
+        self.assertEqual(x["top"], [1])
+        self.assertEqual(set(x["explore"] + x["extra"]), {5, 6})
+        self.assertEqual(len(x["builds"]), 6)
+
+    def test_no_fallback_exploration(self):
+        first = ranking({77: frame({1: 10, 2: 9, 3: 8, 4: 7})})
+        x = promote(first, 5, 77, k=1, explore_pool=[1])
+        self.assertEqual(x["explore"], [])
+        self.assertEqual(x["builds"], [1, 600, 813, 1030])
+        y = promote(first, 5, 77, k=1, explore_pool=[1, 4], protect=[4], audit=True)
+        self.assertEqual(y["explore"], [])
+        self.assertEqual(set(y["builds"]), set(first))
+
+    def test_bad_explore_pool(self):
+        first = ranking({77: frame({1: 10, 2: 9, 3: 8, 4: 7})})
+        for pool in ([1, 1], [1, 99]):
+            with self.assertRaises(ValueError):
+                promote(first, 5, 77, k=1, explore_pool=pool)
+
     def test_order(self):
         f = frame({42: (2, 3, 3, 4), 41: (2, 4, 3, 3), 2: 2, 9: (1, 20, 20, 20)})
         scores = ranking({1: f})
