@@ -9,6 +9,7 @@ PAIRS = (
     (1074, 1280, (1188, 1206, 1211, 1232, 1261, 1278)),
     (1280, 1351, (1348, 1349)),
     (1280, 1475, (1454, 1472)),
+    (1280, 1476, (1454, 1472)),
 )
 
 
@@ -33,7 +34,7 @@ def collect(folder):
             for stage in ("t6", "t5"):
                 require(abs(e[stage + "_us"] - 1000*full["event_" + stage + "_ms"]) < .011, key)
         seen[key, clock] = e
-    expected = {((n, length), clock) for n in (1074, 1140, 1280, 1351, 1475)
+    expected = {((n, length), clock) for n in (1074, 1140, 1280, 1351, 1475, 1476)
                 for length in (128, 2048) for clock in range(3)}
     require(seen.keys() == expected, "时标组不完整")
     return official, {key: row for (key, clock), row in seen.items() if clock == 0}
