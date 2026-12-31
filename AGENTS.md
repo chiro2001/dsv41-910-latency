@@ -12,6 +12,7 @@
 
 | 任务 | 入口与核验方式 |
 |---|---|
+| 40 层常驻版的离线核验 | [模块索引](probes/engine8/resident40/README.md) · [W1 回放与整步配对](probes/engine8/resident40/replay/README.md) · [W2 与词表头](probes/engine8/resident40/kernel/README.md) · [草稿](probes/engine8/resident40/tail/README.md) · [调度](probes/engine8/resident40/schedule/README.md)。生成调度图时区分合成输入与实测 |
 | 引擎集成与真实权重 | [worker 插件](runner/) · [八路运行指南](docs/agent-bench8.md) · [执行入口](bench8.sh)。先核对权重版本、可用设备、镜像与并行方式 |
 | 专家和跨层通信 | [八路流水](probes/engine8/ep_pipeline/README.md) · [分组实验](probes/engine8/ep_pipeline/PAIR.md) · [逐步审计](probes/engine8/ep_pipeline/step_audit.py)。区分算子内核、图回放和完整引擎 |
 | W2 收尾至下一层投影 | [合成输入探针](probes/engine8/gather_boundary/)。对照原生归约、AllGather 后固定顺序求和、融合求和。单列原生归约次序带来的差异，另两条路径逐位配对 |
@@ -19,9 +20,10 @@
 
 ## 验证顺序
 
-**离线检查**。在仓库根目录运行相关用例。以下第一条仅测试整步审计逻辑，第二条用 Python 和 NumPy 复核仓库收录的历史记录。它们都不加载模型。
+**离线检查**。在仓库根目录运行相关用例。前两条分别运行常驻版合成测试和专家流水整步审计。第三条同时运行常驻版测试并复核历史记录。都只依赖 Python 和 NumPy，不加载模型。
 
 ~~~sh
+python3 -B probes/engine8/resident40/verify.py
 python3 -B -m unittest discover -s probes/engine8/ep_pipeline -p test_step_audit.py
 bash bench/verify_public.sh
 ~~~

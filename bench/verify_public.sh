@@ -7,6 +7,7 @@ python3 bench/verify_suite.py matched0/matched1 p1bank0/p1bank3 tpbase1/tpar2 tp
 python3 bench/a3_single_die.py
 python3 bench/test_a3_single_die.py
 python3 bench/test_a3_route_load.py
+python3 probes/engine8/resident40/verify.py
 python3 probes/engine8/verify.py
 python3 probes/engine8/qa_attention/verify_history.py
 python3 probes/engine8/verify_t6probe.py
