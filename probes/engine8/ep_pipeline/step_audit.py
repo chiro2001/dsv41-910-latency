@@ -268,8 +268,30 @@ def check_extra(hooks, mode, flags, steps, bridge=None, rows=()):
     require(actual == expected, "附加算子配置、检查次数或数值不符")
 
 
+def check_tiles(inspection):
+    """只允许目标路由 W2 的 40 份等字节预排布局，保留草稿和 W1 的原格式。"""
+    require(isinstance(inspection, list) and len(inspection) == 8, "W2 检查缺路")
+    ranks = [item.get("rank") for item in inspection]
+    require(all(type(r) is int for r in ranks) and set(ranks) == set(range(8)), "W2 路号不全")
+    for item in inspection:
+        for name, n in (("target", 48), ("draft", 16)):
+            model = item.get(name, {})
+            weights = model.get("weights", {})
+            require(weights.get("w13_weight", [])[1:] == [[n, 5120, 576], "torch.int32"],
+                    "W1 权重形状或类型不符")
+            info = model.get("tile302")
+            w2 = weights.get("w2_weight", [])[1:]
+            if name == "target":
+                require(info == dict(layers=40, bytes_per_layer=48*2304*640*4, columns=256, k=2304)
+                        and w2 == [[48, 20, 36, 256, 32], "torch.int8"], "W2 预排权重覆盖不完整")
+            else:
+                require(info is None and w2 == [[16, 2304, 640], "torch.int32"], "草稿 W2 权重格式不符")
+
+
 def verify(root, reference, mode, variant):
     variant, flags = path_config(variant)
+    if "tile" in flags:
+        check_tiles(json.loads((root / "inspection.json").read_text()))
     dual = variant == "w2"
     hc = variant in ("hc", "twin12", "logits6")
     result = audit(root, reference, mode, True, 2 if dual else 4, not dual)

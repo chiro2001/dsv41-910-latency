@@ -1,6 +1,6 @@
 import unittest
 
-from step_audit import check_draft, check_extra, check_hc, check_peer, path_config, draft_entry_proof
+from step_audit import check_draft, check_extra, check_hc, check_peer, path_config, draft_entry_proof, check_tiles
 
 
 def detail():
@@ -160,6 +160,24 @@ class TestStepAudit(unittest.TestCase):
         self.assertRaises(ValueError, check_extra, h, "on", set(), 5)
         h["gate301"]["variant"] = 0
         self.assertRaises(ValueError, check_extra, h, "check", {"precast"}, 5)
+
+    def test_packed_inspection(self):
+        def entry(n):
+            return dict(weights=dict(w13_weight=["up", [n, 5120, 576], "torch.int32"],
+                                     w2_weight=["down", [n, 2304, 640], "torch.int32"]))
+        items = [dict(rank=i, target=entry(48), draft=entry(16)) for i in range(8)]
+        self.assertRaises(ValueError, check_tiles, items)
+        for item in items:
+            target = item["target"]
+            target["weights"]["w2_weight"][1:] = [[48, 20, 36, 256, 32], "torch.int8"]
+            target["tile302"] = dict(layers=40, bytes_per_layer=283115520, columns=256, k=2304)
+        check_tiles(items)
+        self.assertRaises(ValueError, check_tiles, items[:7] + items[:1])
+        items[-1]["target"]["tile302"]["layers"] = 39
+        self.assertRaises(ValueError, check_tiles, items)
+        items[-1]["target"]["tile302"]["layers"] = 40
+        items[1]["draft"]["weights"]["w2_weight"][2] = "torch.int8"
+        self.assertRaises(ValueError, check_tiles, items)
 
     def test_tile_and_qli(self):
         path_config("hc+reduce+wogate+next+markov+kv3+lookup+tile+qli")
