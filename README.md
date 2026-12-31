@@ -4,9 +4,9 @@
 
 ## 随迭代变化的归一吞吐
 
-![单卡和八路共 56 个实测版本的吞吐曲线。八路 L128 从 337.09 提升至 654.02 token/s，L2048 从 307.65 提升至 618.41 token/s。](results/iteration-throughput.svg)
+![单卡和八路共 57 个实测版本的吞吐曲线。八路 L128 从 337.09 提升至 653.42 token/s，L2048 从 307.65 提升至 620.10 token/s。](results/iteration-throughput.svg)
 
-横轴按阶段依次列出 **56 个有整步实测的代表性版本**。橙色为单卡裁剪引擎，只运行一个 DIE。绿色为八路完整引擎。第 25 到 26 点的灰色虚线表示切换测量范围。单卡省略了跨路规约和等待，两段的分片规模、生成长度与种子集也有差异，跨段落差不能直接解读为通信开销。图中第 47 点为旧 POST 同步方案，存在竞态风险，仅作历史记录。
+横轴按阶段依次列出 **57 个有整步实测的代表性版本**。橙色为单卡裁剪引擎，只运行一个 DIE。绿色为八路完整引擎。第 25 到 26 点的灰色虚线表示切换测量范围。单卡省略了跨路规约和等待，两段的分片规模、生成长度与种子集也有差异，跨段落差不能直接解读为通信开销。图中第 47 点为旧 POST 同步方案，存在竞态风险，仅作历史记录。
 
 [逐点数据与来源](results/iteration-throughput.csv) · [单卡记录](docs/a3-single-die.md) · [八路记录](probes/engine8/resident40/results/README.md) · [图表复算](bench/iteration_throughput.py)
 
@@ -20,6 +20,8 @@
 [两阶段搜索](probes/engine8/resident40/results/tiering.md)先用 20 个构建测两档输入，按首轮结果选出 16 个换种子复测。八路启动后，59.93 秒得到首轮排名，81.77 秒得到补测排名。从启动到释放设备，同进程完成两批共 **92.31 秒**，比[同名单分两次启动](probes/engine8/resident40/results/README.md)的 135.43 秒节省 **31.8%**。CPU 在[完整引擎校验期间](probes/engine8/resident40/results/pipeline-1758.csv)复核上一批并生成补测名单，两类设备测量轮流使用八路。当前版本调整了 W1 的任务分配，[同址对照](probes/engine8/resident40/results/quick-1740.csv)帮助区分调度收益与代码位置的影响。
 
 [上一轮跨阶段搜索](probes/engine8/resident40/results/review-1692.md)中，单独调整 W1 权重布局时，长输入快测慢了 14.53 µs。把它与 W2 布局组合后，完整引擎反而快了 108.18 / 101.47 µs。
+
+图中最后一点为[新组合的独立复测](probes/engine8/resident40/results/combined-1808.csv)，均值 7.13324 / 7.51657 ms，P95 7.33442 / 7.65004 ms，归一 653.42 / 620.10 token/s。两档均值没有同时改善，保留 R1686 作主对照。
 
 ## 当前八路实测
 
