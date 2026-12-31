@@ -30,6 +30,23 @@ class TestQueueCost(unittest.TestCase):
         if (HERE / "queue-1780.csv").is_file():
             self.assertEqual(len(score(fit(HERE), batch(HERE, 1780))["batch_error_s"]), 4)
 
+    def test_single_process(self):
+        r = batch(HERE, 1758)[0]
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            for entries in ([], [r], [{**r, "position": 2}]):
+                with (folder / "queue-1755.csv").open("w", newline="") as f:
+                    w = csv.DictWriter(f, fieldnames=FIELDS)
+                    w.writeheader()
+                    w.writerows(entries)
+                with self.assertRaises(ValueError):
+                    batch(folder, 1755)
+                if entries == [r]:
+                    self.assertEqual(batch(folder, 1755, single=True), entries)
+                else:
+                    with self.assertRaises(ValueError):
+                        batch(folder, 1755, single=True)
+
     def test_reject(self):
         with self.assertRaises(ValueError):
             predict(fit(HERE), [])

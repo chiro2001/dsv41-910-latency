@@ -23,13 +23,13 @@ def counts(n):
     return 4 * n, 2 * rounds * (2 * n + 1)
 
 
-def batch(folder, end):
+def batch(folder, end, *, single=False):
     with (folder / f"queue-{end}.csv").open(encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
         need(reader.fieldnames == FIELDS, "列名")
         rows = [{k: (v if k == "verify" else int(v) if k in FIELDS[:6] else float(v))
                  for k, v in line.items()} for line in reader]
-    need(len(rows) >= 2 and rows[-1]["run"] == end, "不完整队列")
+    need((len(rows) == 1 if single else len(rows) >= 2) and rows[-1]["run"] == end, "不完整队列")
     need(len({row["queue_wall_s"] for row in rows}) == 1, "整组墙钟不一致")
     prior = 0.
     for i, row in enumerate(rows, 1):
@@ -85,9 +85,10 @@ if __name__ == "__main__":
     parser.add_argument("--folder", type=Path, default=Path(__file__).resolve().parent)
     parser.add_argument("--widths", type=int, nargs="+", default=[20] * 4)
     parser.add_argument("--holdout", type=int)
+    parser.add_argument("--single", action="store_true", help="留出组必须是独立进程内的单批")
     a = parser.parse_args()
     model = fit(a.folder)
     result = dict(model=model, estimate=predict(model, a.widths))
     if a.holdout:
-        result["holdout"] = score(model, batch(a.folder, a.holdout))
+        result["holdout"] = score(model, batch(a.folder, a.holdout, single=a.single))
     print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))

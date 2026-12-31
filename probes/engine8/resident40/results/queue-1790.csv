@@ -1,0 +1,3 @@
+run,position,builds,seeds,verify,calls,batch_s,worker_cumulative_s,before_after_s,measure_s,remainder_s,queue_wall_s
+1789,1,20,1,fast,1722,36.448224,42.470149,12.289279,10.795409,13.363536,92.311197
+1790,2,16,1,fast,1122,21.840953,64.315706,9.797834,7.198892,4.844227,92.311197
