@@ -8,6 +8,7 @@ FIELDS = ("t6_us before_row_us row_us sampling_us before_draft_us "
 PAIRS = (
     (1074, 1280, (1188, 1206, 1211, 1232, 1261, 1278)),
     (1280, 1351, (1348, 1349)),
+    (1280, 1475, (1454, 1472)),
 )
 
 
@@ -16,7 +17,9 @@ def collect(folder):
     decoded = table(folder, "decode.csv",
                     "run build length intervals mean_ms p95_ms accepted_length norm_tps ttft_ms event_t6_ms event_t5_ms")
     official = {(r["run"], r["length"]): r for r in decoded}
-    events = table(folder, "events-1351.csv", "run length clock ranks steps total_us " + FIELDS)
+    events = []
+    for file in sorted(folder.glob("events-*.csv")):
+        events.extend(table(folder, file.name, "run length clock ranks steps total_us " + FIELDS))
     seen = {}
     for e in events:
         key = e["run"], e["length"]
@@ -30,7 +33,7 @@ def collect(folder):
             for stage in ("t6", "t5"):
                 require(abs(e[stage + "_us"] - 1000*full["event_" + stage + "_ms"]) < .011, key)
         seen[key, clock] = e
-    expected = {((n, length), clock) for n in (1074, 1140, 1280, 1351)
+    expected = {((n, length), clock) for n in (1074, 1140, 1280, 1351, 1475)
                 for length in (128, 2048) for clock in range(3)}
     require(seen.keys() == expected, "时标组不完整")
     return official, {key: row for (key, clock), row in seen.items() if clock == 0}
