@@ -1,0 +1,2 @@
+run,reference,resident,ranks,records,matched_outputs,full,prefill,kv_only,t5,fused_per_rank,lanes
+1474,1,1452,8,13,37,2320,48,12,2368,11840,30
