@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>40 层回放 · 同帧比较</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#132e3d;background:#f1f4f6;font:15px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{margin:auto;max-width:1310px;padding:24px}h1{font-size:clamp(22px,3vw,31px);letter-spacing:-.04em;margin:0}h2{font-size:17px;margin:0 0 6px}
+p{margin:4px 0;color:#536978}header{margin-bottom:20px}strong{color:#006e62}.note{font-size:13px}
+nav{display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin:16px 0}
+select{padding:6px;background:white;border-radius:6px;border:1px solid #a3b7c1;font:inherit;color:inherit}
+section{background:#fff;border:1px solid #d9e3e6;border-radius:10px;padding:18px;min-width:0}
+.grid{display:grid;grid-template-columns:1.1fr 1fr;gap:14px;align-items:start}
+table{width:100%;border-collapse:collapse;font-size:14px;text-align:right;white-space:nowrap}
+th{font-weight:550;background:#f1f6f7;position:sticky;top:0;z-index:2;color:#48616f;font-size:13px}
+th,td{padding:8px;border-bottom:1px solid #edf2f5}
+th:first-child,td:first-child{text-align:left}.clip{max-height:61vh;overflow:auto;margin-top:12px}
+button{border:0;background:none;color:#105379;cursor:pointer;text-decoration:underline;text-underline-offset:3px;font:inherit;font-weight:600}
+[data-active=true]{background:#e4f3f2;box-shadow:inset 3px 0 #087a73}tbody tr:hover{background-color:#f2f7fa}
+.gain{color:#006c5c}.loss{color:#a33714}.pair{display:flex;gap:6px;justify-content:space-between;align-items:center;margin:9px 0}
+.name{min-width:88px;font-size:13px}.value{width:70px;text-align:right}.track{background:#f0f4f6;flex-grow:1;position:relative;height:14px}
+.track:after{content:'';position:absolute;left:50%;top:-2px;height:18px;border-left:1px solid #8297a3}
+.bar{position:absolute;height:14px;background:#17867a}.bar.neg{background:#bc5635}
+#detail{margin-top:16px}#detail .clip{max-height:34vh}.metric{display:inline-block;background:#e9f4f3;color:#006c5c;font-weight:550;font-size:14px;padding:2px 7px;border-radius:4px}
+footer{padding:18px 0}#empty{margin:18px 0}
+@media(max-width:940px){.grid{grid-template-columns:1fr}main{padding:12px}section{padding:12px}.clip{max-height:42vh}nav{gap:10px}td,th{padding:7px}}
+</style>
+<main>
+<header><p class="note">八路 910C　 /　40 层回放　 /　T6 含词表头</p>
+<h1>同帧比较 <span class="metric" id="base"></span></h1>
+<p id="coverage"></p>
+<p>节省时间以微秒计。<strong>正值更快</strong>，负值更慢。选择构建编号查看各帧和对应的 P95。</p></header>
+<nav>
+<label>范围 <select id="scope"><option value="all">全部候选</option><option value="clean">覆盖完整且无回退</option><option value="front">仅前沿</option><option value="missing">待补种子</option></select></label>
+<label>排序 <select id="order"><option value="floor">最弱条件</option><option value="average">四条件平均</option><option value="steadyLong">连续长档</option><option value="worst">最差帧 P95</option></select></label>
+<label>时延 <select id="metric"><option value="0">均值</option><option value="1">P95</option></select></label>
+<span id="count"></span></nav>
+<div class="grid">
+<section>
+<h2>构建与对照的差值</h2><p class="note">未覆盖全部种子的构建列在最后。状态始终同时检查均值与 P95。</p>
+<div class="clip"><table><thead><tr><th>构建</th><th>状态</th><th>种子</th><th>最弱条件</th><th>最差帧</th><th>连续长档</th></tr></thead><tbody id="list"></tbody></table></div>
+<p id="empty" hidden>当前筛选条件下没有候选。</p>
+</section>
+<section id="right">
+<h2 id="name"></h2>
+<p class="note" id="group"></p><div id="plot"></div>
+<div id="detail"><h2>逐帧差值</h2><p class="note">每行对应一个批次和种子，列内未合并重复测量。</p>
+<div class="clip"><table><thead><tr><th>批次 / 种子</th><th>连续短</th><th>连续长</th><th>混排短</th><th>混排长</th></tr></thead><tbody id="cells"></tbody></table></div></div>
+</section></div>
+<footer class="note"><p>短档为 L128，长档为 L2048。同一种子多次测量先平均，再按种子等权。最弱条件取四组平均节省的最小值，最差帧取全部单帧的最小值。前沿按全部候选的四项下界计算，筛选仅改变显示范围。</p>
+<p>本页用于选择复测对象。完整步时、真实采样和草稿耗时需单独验收。</p></footer>
+</main>
+<script>
+"use strict";
+const db=__DATA__;
+const el=id=>document.getElementById(id);
+const fmt=x=>(x>0?"+":"")+x.toFixed(2);
+const tone=x=>x>=0?"gain":"loss";
+const cell=x=>'<td class="'+tone(x)+'">'+fmt(x)+'</td>';
+const labels=["连续 L128","连续 L2048","混排 L128","混排 L2048"];
+const state=r=>!r.complete?"待补":!r.clean?"回退":r.frontier?"前沿":"通过";
+const metric=()=>Number(el("metric").value);
+const scores=r=>r.gains.slice(4*metric(),4*metric()+4);
+const floor=r=>Math.min(...scores(r));
+let selected=null;
+function detail(r){
+  selected=r.build;
+  for(const row of el("list").rows)row.dataset.active=String(Number(row.dataset.id)===selected);
+  el("name").textContent="R"+r.build+"　"+(metric()?"P95":"均值")+"节省";
+  el("group").textContent=r.batches.length+" 批 · "+r.groups+" 组 · 种子 "+r.seeds.join("、");
+  const v=scores(r),span=Math.max(1,...v.map(Math.abs));
+  el("plot").innerHTML=v.map((x,i)=>{
+    const w=50*Math.abs(x)/span;
+    return '<div class="pair"><span class="name">'+labels[i]+'</span><div class="track"><i class="bar '+(x<0?'neg':'')+'" style="width:'+w+'%;left:'+(x<0?50-w:50)+'%"></i></div><span class="value '+tone(x)+'">'+fmt(x)+'</span></div>';
+  }).join("");
+  const groups=new Map();
+  for(const [n,s,m,l,a,b] of r.pairs){
+    const key="R"+n+" / "+s;
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key)[2*m+Number(l===2048)]=metric()?b:a;
+  }
+  el("cells").innerHTML=[...groups].map(([key,x])=>'<tr><td>'+key+'</td>'+x.map(cell).join("")+'</tr>').join("");
+}
+function render(){
+  const allowed={all:r=>true,clean:r=>r.complete&&r.clean,front:r=>r.frontier,missing:r=>!r.complete};
+  const key={floor,average:r=>scores(r).reduce((a,b)=>a+b,0)/4,steadyLong:r=>scores(r)[1],worst:r=>r.worst[1]}[el("order").value];
+  const items=db.items.filter(allowed[el("scope").value]).sort((a,b)=>b.complete-a.complete||key(b)-key(a)||a.build-b.build);
+  el("list").innerHTML=items.map(r=>'<tr data-id="'+r.build+'"><td><button type="button">R'+r.build+'</button></td><td>'+state(r)+'</td><td>'+r.seeds.length+'</td>'+cell(floor(r))+cell(r.worst[metric()])+cell(scores(r)[1])+'</tr>').join("");
+  el("count").textContent=items.length+" / "+db.items.length+" 个候选";
+  el("empty").hidden=!!items.length;
+  el("right").hidden=!items.length;
+  if(items.length)detail(items.find(r=>r.build===selected)||items[0]);
+}
+el("base").textContent="对照 R"+db.base;
+el("coverage").textContent="批次 "+db.runs.map(n=>"R"+n).join("、")+"　种子 "+db.seeds.join("、");
+for(const s of document.querySelectorAll("select"))s.onchange=render;
+el("list").onclick=e=>{
+  const tr=e.target.closest("tr");
+  if(tr)detail(db.items.find(r=>r.build===Number(tr.dataset.id)));
+};
+render();
+</script>
+</html>
