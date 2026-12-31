@@ -1,0 +1,2 @@
+run,build,reference,ranks,w2_pairs,layer_restores,active_experts,written_experts,w2_restore_payload_bytes_per_rank,w2_conversion_peak_bytes,w2_conversion_s,w1_prefix_pairs,w1_conversion_peak_bytes,w1_conversion_s
+1649,1612,1,8,320,1920,472194,472194,696278384640,864899072,61.601821,0,0,0
