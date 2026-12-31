@@ -17,7 +17,7 @@
 3. **用相同输入交错快测。** 先逐位回放，再让候选和对照穿插运行，比较连续执行与混排两种情况。换种子复测，同时检查均值、P95 和最差样本组。代码地址变动时，另做同地址对照，分开衡量布局和调度的影响。
 4. **用完整引擎决定取舍。** 领先候选先做逐位校验，再用同一套设备库关闭参考计算和诊断插桩，独立计时。保留误判和退化样例，用实测修正下一轮预测。
 
-[批次实测](probes/engine8/resident40/results/queue-1758.csv)中，16 个构建完成单种子、双长度的热批验证和排序约需 22 秒。CPU 在[完整引擎校验期间](probes/engine8/resident40/results/pipeline-1758.csv)复核上一批并生成补测名单，两类设备测量轮流使用八路。当前版本调整了 W1 的任务分配，[同址对照](probes/engine8/resident40/results/quick-1740.csv)帮助区分调度收益与代码位置的影响。
+[两阶段搜索](probes/engine8/resident40/results/tiering.md)先用 20 个构建测两档输入，按首轮结果选出 16 个换种子复测。八路启动后，59.93 秒得到首轮排名，81.77 秒得到补测排名。从启动到释放设备，同进程完成两批共 **92.31 秒**，比[同名单分两次启动](probes/engine8/resident40/results/README.md)的 135.43 秒节省 **31.8%**。CPU 在[完整引擎校验期间](probes/engine8/resident40/results/pipeline-1758.csv)复核上一批并生成补测名单，两类设备测量轮流使用八路。当前版本调整了 W1 的任务分配，[同址对照](probes/engine8/resident40/results/quick-1740.csv)帮助区分调度收益与代码位置的影响。
 
 [上一轮跨阶段搜索](probes/engine8/resident40/results/review-1692.md)中，单独调整 W1 权重布局时，长输入快测慢了 14.53 µs。把它与 W2 布局组合后，完整引擎反而快了 108.18 / 101.47 µs。
 
