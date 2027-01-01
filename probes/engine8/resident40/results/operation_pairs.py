@@ -31,6 +31,7 @@ PLANS = {
     2661: (LAYOUT, GATE, ("w2", "default", "pre", "pre_ready")),
     2677: (("return", "whole", "halves"), ("pad", "0", "1", "2", "4", "8", "16")),
     2693: (LAYOUT, ("grant", "all", "fix", "pair", "defer", "drain", "drain_defer")),
+    2977: (LAYOUT, ("initial_flags", "five", "one"), ("wob_l0b", "0", "1", "2")),
     2961: (LAYOUT, ("woa_move", "none", "01", "23", "45", "05", "14")),
     2945: (LAYOUT, ("woa_l1", "pieces", "whole"), ("woa_l0b", "0", "1", "2")),
     2929: (("sender", "42", "36"), ("rows", "0", "4", "8", "12", "16", "20")),
