@@ -3,6 +3,8 @@ from verify import require
 
 
 def simulate(build, waves, tail, *, bad_slot=False, leak=False):
+    if 2733 <= build <= 2744:
+        build = 2525
     prime = 2617 <= build <= 2628
     require((2514 <= build <= 2525 or prime) and 0 <= waves <= 9 and tail in (0, 64, 128, 192),
             "越界的构建、波数或列数")
@@ -87,7 +89,20 @@ def activation(build, products, *, omit_drain=False):
     return events
 
 
+def chunks(build, width):
+    """按实际面板顺序给出 (K 起点、K 片长、L0B 字节偏移、传输次数)。"""
+    require(2733 <= build <= 2744 and width in (64, 128, 192), "列宽或编号")
+    arm = (build-2733) % 6
+    k = {192: 320 if arm >= 3 else 256, 128: 320 if arm % 3 == 2 else 256,
+         64: 640 if arm % 3 else 256}[width]
+    require(k % 64 == 0 and 1280 % k == 0 and k*width//2 <= 32768, "权重分块")
+    for i in range(0, 5120, k):
+        slot = i//k % 2
+        require((i+k)*16//2 <= 65536 and (i % 1280 + k)*width//2 <= 131072, "输入越界")
+        yield i, k, slot*32768, k*width//1024
+
+
 if __name__ == "__main__":
-    for build in (*range(2514, 2526), *range(2617, 2629)):
+    for build in (*range(2514, 2526), *range(2617, 2629), *range(2733, 2745)):
         print(build, sum(simulate(build, waves, tail)
                          for waves in range(10) for tail in (0, 64, 128, 192)))

@@ -43,3 +43,18 @@ class Lookahead(unittest.TestCase):
         for start in (2649, 2655):
             for j in range(6):
                 self.assertEqual(control_for(2661, start+j), start+(3 if j >= 3 else 0))
+
+
+class Steps(unittest.TestCase):
+    def test_stages(self):
+        from w1_ring import chunks, simulate
+        for build in range(2733, 2745):
+            for w in (64, 128, 192):
+                z = list(chunks(build, w))
+                self.assertEqual(sum(q[3]*512 for q in z), 5120*w//2)
+                self.assertEqual([i for start, k, _, _ in z for i in range(start, start+k, 64)],
+                                 list(range(0, 5120, 64)))
+                self.assertTrue(all(a[2] != b[2] for a, b in zip(z, z[1:])))
+                self.assertEqual(z[-1][2], 32768)
+                for n in range(10):
+                    self.assertEqual(simulate(build, n, w), 2*max(n-1, 0))
