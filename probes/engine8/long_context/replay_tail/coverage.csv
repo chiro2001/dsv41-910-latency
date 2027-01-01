@@ -1,0 +1,2 @@
+copies,frames,buffers,bytes,comparisons,distinct,min_key,max_key,identical,shared_inputs,shared_plans,index_diffs,elements,stage_diffs,warm,captures,replays,output_diffs
+8,64,8,290556,256,64,131078,131308,256,64,64,0,16058112,0,2,1,62,0
