@@ -40,7 +40,7 @@ def pairs(before, after):
     report()
     configs = {x['run']: x for x in rows('devices') if x['die'] == 0}
     if any(configs[before][k] != configs[after][k]
-           for k in ('limit', 'chunk', 'max_sessions', 'prefix', 'bounded')):
+           for k in ('limit', 'chunk', 'max_sessions', 'prefix', 'bounded', 'utilization')):
         raise ValueError('incompatible configurations')
     calls = {(c['run'], c['case']): c for c in rows('calls')}
     req = defaultdict(list)
@@ -58,4 +58,7 @@ def pairs(before, after):
 
 
 if __name__ == '__main__':
-    csv.writer(sys.stdout, lineterminator='\n').writerows(pairs(3066, 3067))
+    if len(sys.argv) not in (1, 3):
+        raise SystemExit('usage: paired.py [baseline candidate]')
+    a, b = map(int, sys.argv[1:]) if len(sys.argv) > 1 else (3066, 3067)
+    csv.writer(sys.stdout, lineterminator='\n').writerows(pairs(a, b))

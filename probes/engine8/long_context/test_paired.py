@@ -20,6 +20,10 @@ class TestPairing(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare(a, a, r, [dict(r[0], cached=128), r[1]])
 
+    def test_mismatched_memory_limit(self):
+        with self.assertRaisesRegex(ValueError, 'incompatible configurations'):
+            list(pairs(3066, 3069))
+
     def test_observed_divergence(self):
         data = list(pairs(3066, 3067))[1:]
         self.assertEqual(len(data), 12)

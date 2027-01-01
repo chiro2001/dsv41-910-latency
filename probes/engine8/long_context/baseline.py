@@ -51,4 +51,7 @@ def summary(run=3069):
 
 
 if __name__ == '__main__':
-    csv.writer(sys.stdout, lineterminator='\n').writerows(summary())
+    if len(sys.argv) > 2:
+        raise SystemExit('usage: baseline.py [run]')
+    run = int(sys.argv[1]) if len(sys.argv) == 2 else 3069
+    csv.writer(sys.stdout, lineterminator='\n').writerows(summary(run))

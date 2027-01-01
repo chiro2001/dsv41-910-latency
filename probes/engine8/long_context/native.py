@@ -17,7 +17,7 @@ def device_summary(group):
     if sorted(x['die'] for x in group) != list(range(8)):
         raise ValueError('expected one record per rank')
     for k in ('run', 'limit', 'chunk', 'max_sessions', 'prefix', 'bounded',
-              'constructor_s', 'groups', 'blocks', 'reported_tokens', 'ticks'):
+              'utilization', 'constructor_s', 'groups', 'blocks', 'reported_tokens', 'ticks'):
         if len({r[k] for r in group}) != 1:
             raise ValueError(f'inconsistent field {k}')
     a = group[0]
@@ -25,7 +25,8 @@ def device_summary(group):
     if plan is None:
         raise ValueError('unknown group layout')
     for r in group:
-        if (not 0 < r['worker_load_s'] < r['constructor_s']
+        if (not 0 < r['utilization'] <= 1
+                or not 0 < r['worker_load_s'] < r['constructor_s']
                 or not 0 < r['peak_allocated'] <= r['peak_reserved']
                 or not 0 < r['process_bytes'] <= 64 * GIB
                 or not 0 <= r['free_mib'] <= 65536 or r['ticks'] < 100
