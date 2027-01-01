@@ -55,7 +55,7 @@ def make_inputs(torch, end, n, ratio, style, seed, device):
     return (q, key, qw, qs, scale, table.to(device)), pos
 
 
-def launch(torch, data, part):
+def launch(torch, data, part, *, schedule=None):
     """每片重建因果描述和 QLI 原生计划，保留完整页表。"""
     q, key, weight, scale, key_scale, table = data
     s = slice(part.first, part.stop)
@@ -69,7 +69,7 @@ def launch(torch, data, part):
                   mask_mode=3, cmp_ratio=part.ratio)
 
     def run():
-        meta = ops.npu_quant_lightning_indexer_v2_metadata(
+        meta = schedule if schedule is not None else ops.npu_quant_lightning_indexer_v2_metadata(
             HEADS, 1, WIDTH, TOPK, 2, batch_size=1, max_seqlen_k=part.keys, **params)
         out, _, blocks, lengths = ops.npu_quant_lightning_indexer_v3(
             q[s], key, weight[s], scale[s], key_scale, TOPK, 2,
@@ -113,7 +113,7 @@ def validate(torch, native, canonical, positions, ratio):
     visible = (pos + 1) // ratio
     actual = (ordered >= 0).sum(1)
     require(torch.equal(actual, counts.reshape(-1).long()), '可见索引计数不符')
-    require(bool((actual > 0).all()) and bool((actual <= visible).all()), '计数越界')
+    require(bool(((actual > 0) == (visible > 0)).all()) and bool((actual <= visible).all()), '计数越界')
     good = ordered >= 0
     require(not bool((good & (ordered >= visible[:, None])).any()), '未来位置泄漏')
     require(torch.equal(good, torch.arange(TOPK)[None, :] < actual[:, None]), '填充位置错误')

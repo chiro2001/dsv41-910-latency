@@ -1,0 +1,11 @@
+end,whole_ld,slice_ld,changed_rows,both_ld_changed,key_style,raw_diff_rows,sorted_diff_rows,outside_changed_rows
+8192,0,0,0,0,random,0,0,0
+8192,0,0,0,0,repeated,0,0,0
+16385,0,0,0,0,random,0,0,0
+16385,0,0,0,0,repeated,0,0,0
+131072,92,704,772,24,random,10,0,0
+131072,92,704,772,24,repeated,772,772,0
+524287,92,704,732,64,random,6,0,0
+524287,92,704,732,64,repeated,732,732,0
+524288,92,704,732,64,random,6,0,0
+524288,92,704,732,64,repeated,732,732,0
