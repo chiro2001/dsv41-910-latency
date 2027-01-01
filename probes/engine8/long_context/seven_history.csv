@@ -1,0 +1,4 @@
+run,case,phase,copies,first_frame,last_frame,full_rows,full_elements,hidden_rows,mix_rows,decode_changes,staging_changes,exit_changes,index_first,full_index,full_long,full_scale,replay_index,replay_long,replay_scale,terminal_changed,selected,selected_changed,hits,local_long,readback
+3177,11,observe,8,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,0,19,5,0
+3177,12,reference,8,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,0,19,5,0
+3177,13,joint,8,33,64,65344,261342,32,32,0,0,1127482,33,32,32,25,32,32,25,128,6,3,18,7,0
