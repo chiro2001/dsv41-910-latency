@@ -323,6 +323,24 @@ R3083 在 13 组原生布局上替换通过合成检查的图内写入。与 R30
 
 表中 target 表示六行倍数、128 行页的 BF16 成对槽写入。它也会计入草稿上下文经原生转换后再次进入的同形写入。context 与 draft 分别只计直接接管的上下文和查询。fallback 按入口计数，一条写入可经过两个入口。单列的 scale_fallback 为 FP16 尺度，eager 为图外入口。valid、ignored、high 只统计每批各调用点末次槽快照，high 相对视图首址计算。R3083 有 11928 行偏移达到 4 GiB，未见重复、越界或缺失。这个检查不能证明每一步的缓存逐字节相等。
 
+R3092 使用上面的两种真实槽位格式做[合成缓存检查](draft_scatter.csv)。共 32 张图、96 次回放。1100 行有效写入逐字节匹配，含 136 行起始偏移至少 4 GiB 的写入和另行检查的 880 个无效槽。该检查没有加载模型，真实请求的两种草稿入口仍需分别核验。
+
+## 预填充分片的正确性边界
+
+[查询分片探针](qli_probe.py)保持原生量化索引器的模式、页表、键和尺度。把 2048 行查询拆成八个 256 行的连续片段，每片独立重建因果键长及压缩余数。单设备按原行序拼回结果，同时对比原生 Top‑512、候选块、长度和后处理结果。另用同一份原始索引单独对照两次 1024 行后处理。
+
+R3091 的[合成反例](qli_checks.csv)说明仅核对排序后的索引会漏掉影响后续层的差异。C1 表示不压缩的候选源层，C2 表示二倍压缩的源层。
+
+| 末位置长度 | 分支 | 键 | 原始索引差异行 | 候选块差异行 | 排序后差异行 |
+|---|---|---|---:|---:|---:|
+| 16385 | C1 | 随机 | 7 | 23 | 0 |
+| 16385 | C1 | 重复 | 740 | 740 | 735 |
+| 16385 | C2 | 两种输入 | 0 | 不使用 | 0 |
+
+8192 的两种分支均一致。独立拆分后处理在八例均一致。C1 保留原生，快测遇到差异后停止，未用这批结果计时。可在原生算子已加载的单设备环境下运行 `python3 -B qli_probe.py --suite quick`，将 JSON 行交给 `qli_report.py 文件名 --differences`。出现差异时两者均以非零状态退出。
+
+[查询和通信量估计](qli_plan.csv)按三层 C2 和一层完整 C1 计算。512K 输入的三层 C2 对应 206158430208 个因果可见键对。若八路各处理八分之一查询并聚合原始索引，每路逻辑接收量合计 2.625 GiB。full_c1 各列假设每行都执行候选源层。启用有界回放时，后半段可能跳过该计算或只处理保留行，不能将该列当成实测工作量。
+
 在本目录用 Python 复算。
 
 ~~~sh
@@ -344,6 +362,8 @@ python3 -B helper_budget.py | cmp - helper_budget.csv
 python3 -B index_checks.py | cmp - index_checks.csv
 python3 -B scatter_report.py | cmp - scatter.csv
 python3 -B kv_replay.py | cmp - kv_replay.csv
+python3 -B scatter_report.py --draft | cmp - draft_scatter.csv
+python3 -B qli_plan.py | cmp - qli_plan.csv
 python3 -B route_frames.py | cmp - route_frames.csv
 python3 -B expert_replay.py
 python3 -B ep_pairs.py | cmp - ep_pairs.csv
