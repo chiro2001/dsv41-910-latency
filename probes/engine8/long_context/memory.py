@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 GIB = 1 << 30
-RUNS = (303, 566, 1074, 1692, 1880, 2441, 2616, 2887, 2888)
+RUNS = (79, 106, 109, 110, 119, 120, 303, 566, 1074, 1692, 1880, 2441, 2616, 2887, 2888)
 ROOT = Path(__file__).resolve().parent
 
 
