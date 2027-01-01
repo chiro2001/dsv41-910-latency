@@ -9,14 +9,18 @@ from project_wob import project
 from verify import require, table
 
 
-def streaks(folder):
+def streaks(folder, through=1973):
+    runs = {1879, 1880, 1972, 1973}
+    if through == 2006:
+        runs.update((2005, 2006))
+    require(through == max(runs), "unknown time series")
     reference = {int(r["length"]): float(r["p95_ms"]) for r in read(folder, "combined-1880.csv")}
     fields = ("run length seed intervals prior_p95_ms above_prior_p95 longest_run "
               "rank_mean_min_ms rank_mean_max_ms mean_ms")
     requests = {(int(r["run"]), int(r["length"]), int(r["seed"])): r
-                for r in read(folder, "requests.csv") if int(r["run"]) in (1879, 1880, 1972, 1973)}
-    require(len(requests) == 32, "requests")
-    for r in table(folder, "arrival-1973.csv", fields):
+                for r in read(folder, "requests.csv") if int(r["run"]) in runs}
+    require(len(requests) == 8 * len(runs), "requests")
+    for r in table(folder, f"arrival-{through}.csv", fields):
         key = r["run"], r["length"], r["seed"]
         req = requests.pop(key)
         require(float(req["mean_ms"]) == r["mean_ms"] and int(req["intervals"]) == r["intervals"],
@@ -29,10 +33,12 @@ def streaks(folder):
     require(not requests, "missing requests")
 
 
-def report(folder):
-    streaks(folder)
+def cold_batches(folder, through=1973):
+    streaks(folder, through)
     batches = []
-    for last in (1808, 1827, 1880, 1973):
+    for last in (1808, 1827, 1880, 1973, 2006):
+        if last > through:
+            break
         rows = read(folder, f"engine-queue-{last}.csv")
         require(len(rows) % 3 == 0 and int(rows[-1]["run"]) == last, "incomplete group")
         for i in range(0, len(rows), 3):
@@ -43,6 +49,11 @@ def report(folder):
                         for r in pair), "timing pair")
             measured(folder, end, int(batch[2]["build"]))
             batches.append(batch)
+    return batches
+
+
+def report(folder):
+    batches = cold_batches(folder)
     estimate = project(folder)[1962]
     prev = measured(folder, 1880, 1862)
     result = measured(folder, 1973, 1962)

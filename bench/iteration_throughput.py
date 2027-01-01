@@ -99,11 +99,11 @@ def points():
     path = RESIDENT / "decode.csv"
     with (ROOT / path).open(encoding="utf-8") as f:
         runs = list(csv.DictReader(f))
-    for run in (1006, 1074, 1140, 1280, 1351, 1476, 1588, 1589, 1692, 1781, 1808, 1827, 1880, 1973):
+    for run in (1006, 1074, 1140, 1280, 1351, 1476, 1588, 1589, 1692, 1781, 1808, 1827, 1880, 1973, 2006):
         if run == 1476:
             yield 8, *reported(RESIDENT / "README.md", "R1475 + R1476", "7.29901", "7.69446")
             continue
-        if run in (1589, 1692, 1781, 1808, 1827, 1880, 1973):
+        if run in (1589, 1692, 1781, 1808, 1827, 1880, 1973, 2006):
             src = RESIDENT / f"combined-{run}.csv"
             with (ROOT / src).open(encoding="utf-8") as f:
                 rows = list(csv.DictReader(f))
@@ -128,7 +128,7 @@ def export(rows):
     return buf.getvalue()
 
 def chart(rows):
-    if [v[0] for v in rows] != [1]*25 + [8]*35:
+    if [v[0] for v in rows] != [1]*25 + [8]*36:
         raise ValueError("Update milestone labels if the selected series changes")
     ink, grey, rule = "#132B41", "#506275", "#D4DEE6"
     single, multi = "#B54C0B", "#007070"
@@ -211,9 +211,9 @@ def chart(rows):
 
     for i, title, px, py, hue in [
         (1, "单卡起点", 128, 417, single),
-        (25, "单卡收尾", 346, 251, single),
+        (25, "单卡收尾", 310, 251, single),
         (26, "切换至八路", 596, 417, multi),
-        (47, "早期常驻版", 742, 196, multi),
+        (47, "早期常驻版", 665, 184, multi),
     ]:
         a, b = (4661 / v for v in rows[i-1][2:4])
         label(px, py, title, hue, 19, weight=600)
