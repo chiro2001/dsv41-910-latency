@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import unittest
 
 from decode_clock import Frame, PARTS
-from projection_steps import ORDER, compare, coverage
+from projection_steps import ORDER, compare, coverage, mixed_counts
 
 
 def fixture():
@@ -38,6 +38,17 @@ class Projection(unittest.TestCase):
             coverage(rows, ref[1:])
         with self.assertRaises(ValueError):
             coverage(rows[:-1], ref)
+
+    def test_mixed(self):
+        _, ref = fixture()
+        self.assertEqual(mixed_counts(ref), dict.fromkeys(ORDER, 45))
+        with self.assertRaises(ValueError):
+            mixed_counts(ref[:-1])
+        for key in ('sessions', 'case', 'joint_intervals'):
+            data = [SimpleNamespace(**vars(x)) for x in ref]
+            setattr(data[-1], key, 50)
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                mixed_counts(data)
 
     def test_time(self):
         original = [Frame(b, i, 9000, (1000,)*len(PARTS), 1000,

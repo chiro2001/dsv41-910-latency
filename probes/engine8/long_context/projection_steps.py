@@ -77,9 +77,32 @@ def compare(counts, native, candidate):
         yield (b, counts[b], x, y, px, py, saving('span'), saving('target'), saving('query'), rest)
 
 
+def mixed_counts(reference):
+    """独立核对同批原生热请求的共同区间数，含第一帧。"""
+    base = [x for x in reference if x.run == 3201]
+    if len(base) != sum(ORDER):
+        raise ValueError('缺少热档原生对照')
+    sizes = {}
+    for i, b in enumerate(ORDER, 5):
+        batch = [x for x in base if x.case == i]
+        if len(batch) != b or any(x.sessions != b for x in batch):
+            raise ValueError('原生入队会话数不符')
+        size = batch[0].joint_intervals + 1
+        if sizes.setdefault(b, size) != size or any(x.joint_intervals + 1 != size for x in batch):
+            raise ValueError('共同帧数不符')
+    return sizes
+
+
 if __name__ == '__main__':
-    sizes = coverage(read(), list(streams()))
-    result = list(compare(sizes, load(), load('projection_frames.csv')))
+    if sys.argv[1:] == ['--mixed']:
+        sizes = mixed_counts(list(streams()))
+        candidate = 'projection_mixed_frames.csv'
+    elif not sys.argv[1:]:
+        sizes = coverage(read(), list(streams()))
+        candidate = 'projection_frames.csv'
+    else:
+        raise SystemExit('仅支持 --mixed 或不带参数')
+    result = list(compare(sizes, load(), load(candidate)))
     writer = csv.writer(sys.stdout, lineterminator='\n')
     writer.writerow(RESULT)
     writer.writerows(result)
