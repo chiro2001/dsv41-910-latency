@@ -406,6 +406,7 @@ python3 -B qli_plan.py | cmp - qli_plan.csv
 python3 -B qli_exact.py | cmp - qli_slices.csv
 python3 -B qli_engine.py | cmp - qli_engine.csv
 python3 -B qli_concurrent.py | cmp - qli_concurrent.csv
+python3 -B tp_gather.py | cmp - tp_gather.csv
 python3 -B prefill_breakdown.py | cmp - prefill_breakdown.csv
 python3 -B route_frames.py | cmp - route_frames.csv
 python3 -B expert_replay.py
@@ -454,3 +455,17 @@ R3103 在真实八路引擎内同时入队两条 128K 冷请求，每条输出 2
 ### 主机单路调度
 
 [单路调度](qli_fast.py)验证整批分段描述，只为本路生成局部执行计划。静态缓存只含行边界和去补齐映射。与完整转换器在 385 份实测调度的 3080 个分片上逐字一致。本机 CPU 上 15360 次完整块转换的 P50、P95、P99 分别为 209、254、324 µs。该数不含从设备读回、张量构造与跨路通信。R3103 的计时路径仍使用预先验证并缓存的分片。可运行 `python3 -B qli_cpu_bench.py` 测试独立构造的合成调度。
+
+## 预填充 FFN 末端的等长聚合
+
+R3106 单独比较八路 HCCL 接口。每路输入 256 × 5120 个 BF16 元素，按相同顺序组成 2048 × 5120 的独立连续缓冲。对照将目的缓冲切成八个视图并传入 `all_gather`，候选直接用 `all_gather_into_tensor`。前后都用可预测的 BF16 位型逐元素核对顺序和数值。
+
+[合成探针](tp_gather_probe.py)在每批前单独同步，批内连续执行 20 次，包含输出分配。执行八轮正反交错，[每批](tp_gather_batches.csv)分别取主机和设备事件的最慢路均值，再[配对汇总](tp_gather.csv)。设备事件的两组中位数为 398.43、179.02 µs，16 对全部缩短，逐对节省时间中位数为 214.84 µs。主机计时为 406.96、191.29 µs。合成输入独立测得的差额不代表和共享专家并行时能缩短的时间。
+
+复测需独占同机八路、匹配的 torch_npu 及 HCCL。原测配置为每进程可见八路并按本地进程号绑定一路、每进程一个 CPU 线程、HCCL 通信缓冲设置为 256 MiB。八个进程共享同一空输出目录。
+
+~~~bash
+OMP_NUM_THREADS=1 HCCL_BUFFSIZE=256 python3 -B -m torch.distributed.run --standalone --nnodes=1 --nproc-per-node=8 tp_gather_probe.py
+python3 -B tp_gather.py --reduce . > batch_max.csv
+python3 -B tp_gather.py --data batch_max.csv
+~~~
