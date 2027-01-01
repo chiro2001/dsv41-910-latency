@@ -7,7 +7,7 @@ from crossover import BUILDS, SEEDS, validate_frame
 from verify import table, require
 
 
-STARTS = (2347, 2363, 2383, 2399, 2409, 2454, 2464, 2482, 2494, 2510, 2526, 2542, 2558, 2584, 2629)
+STARTS = (2347, 2363, 2383, 2399, 2409, 2454, 2464, 2482, 2494, 2510, 2526, 2542, 2558, 2584, 2629, 2645)
 
 
 def first(start):
@@ -17,7 +17,7 @@ def first(start):
 
 def parent(start):
     require(start in STARTS, "快测起点")
-    if start == 2629:
+    if start in (2629, 2645):
         return 2525
     return 2397 if start in (2454, 2464, 2482, 2494, 2510, 2526, 2542, 2558, 2584) else 2316
 
