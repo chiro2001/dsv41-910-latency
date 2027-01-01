@@ -1,6 +1,6 @@
 import unittest
 from math import nan
-from breadth import CASES, FIRST, Sweep, report
+from breadth import CASES, FIRST, GATE, Sweep, report
 
 
 class Breadth(unittest.TestCase):
@@ -21,6 +21,15 @@ class Breadth(unittest.TestCase):
         self.assertEqual(rows[4][:4], ("a", "b", 102, 103))
         self.assertEqual(rows[4][6:], (2, 2, 0, 3, -1, 3, -1))
         self.assertEqual(len(list(FIRST.edges())), 28)
+
+    def test_two_history_parents(self):
+        edges = list(GATE.edges())
+        self.assertEqual([e[2:] for e in edges if e[0] == "products"],
+                         [(2125, 2126), (2127, 2128), (2129, 2130), (2131, 2132)])
+        self.assertIn(("after_release", "products+history120", 2130, 2132), edges)
+        self.assertIn(("history120", "after_release", 2127, 2131), edges)
+        self.assertIn(("parent", "off", 1965, 2125), edges)
+        self.assertIn(("baseline", "history120", 2090, 2129), edges)
 
     def test_invalid_measurements(self):
         one = next(iter(self.frames.values()))
