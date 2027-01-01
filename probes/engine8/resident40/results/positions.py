@@ -12,8 +12,12 @@ from verify import require, table
 
 CAL, TEST = 2117, 2121
 NEW = (192, 2112, 319, 2239)
-LENGTHS = {CAL: (128, 2048, *NEW), TEST: NEW}
-ORDER = {CAL: BUILDS[:12], TEST: (*BUILDS[:11], *SLOTS)}
+ROUNDS = (TEST, 2137, 2141)
+LENGTHS = {CAL: (128, 2048, *NEW), **{r: NEW for r in ROUNDS}}
+ORDER = {CAL: BUILDS[:12]}
+for shift, run in enumerate(ROUNDS):
+    positions = [SLOTS[3*i + (j+shift) % 3] for i in range(3) for j in range(3)]
+    ORDER[run] = (*BUILDS[:11], *positions)
 MODES = ("steady", "mixed")
 TIMES = "batch_s cumulative_s verify_s measure_s remainder_s wall_s frames first_s active_s"
 HEADER = "run position builds seeds verify calls " + TIMES
