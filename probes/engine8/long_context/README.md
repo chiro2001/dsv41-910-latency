@@ -240,6 +240,14 @@ R3067 沿用 R3066 的真实权重、预填充分块和显存设置，改用每�
 
 R3068 在八路真实工作进程上通过了[全部 320 组检查](index_checks.csv)，共 7200 行、3686400 个候选，过滤后 3562020 个有效位置。CPU 独立复算的有效数量一致，原生压缩写槽函数也在 CPU 上通过 7200 行对照。在已加载实例的工作进程中可调用 `check_device(rank)`，逐项比较原生索引过滤排序、有效长度和压缩写槽。此处不执行模型前向，不写入实际 KV。它不覆盖候选打分、注意力结果、投机回滚或在线验收。
 
+## 自研 KV 写入在大地址的回放
+
+R3076 单设备直接调用 [kv910.store](../../../runner/kv910.py)，使用与 R3069 和 R3070 相同的块数和页步幅，在独立分配的合成缓存中做写入检查。覆盖主模型的六行、压缩后的三行、草稿的五行，以及 2、4、8 路对应的行数。输出包括 BF16 KV 和 INT8 索引。草稿使用线性槽，其他路径使用页号和页内位置。
+
+[16 种缓存视图](scatter.csv)共捕获 70 张图，实际回放 210 次。2330 行有效写入逐字节匹配，其中 248 行起始偏移超过 4 GiB。另有 1864 个无效槽。清除预期写入区域后扫描整个分配，未发现残留。最大校验字节偏移为 6860483583。
+
+这是绕过原有行数筛选的独立内核检查。当前默认引擎入口仍限制在六行以内。还需验证实际调度产生的槽、索引量化尺度、并发写入冲突、拒绝回滚及整步性能。在空闲且独占的单设备上，可把仓库的 `runner` 加入 `PYTHONPATH` 后单独运行 [scatter_probe.py](scatter_probe.py)，最大一次缓存分配约 6.39 GiB。只复算覆盖范围不需要设备。
+
 在本目录用 Python 复算。
 
 ~~~sh
@@ -257,6 +265,7 @@ python3 -B paired.py | cmp - paired.csv
 python3 -B geometry.py | cmp - geometry.csv
 python3 -B helper_budget.py | cmp - helper_budget.csv
 python3 -B index_checks.py | cmp - index_checks.csv
+python3 -B scatter_report.py | cmp - scatter.csv
 python3 -B suffix.py
 python3 -B iteration_cost.py
 python3 -B -m unittest discover -q
