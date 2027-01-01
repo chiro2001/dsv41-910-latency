@@ -383,6 +383,14 @@ R3136 在一颗 910C DIE 上用合成输入比较 2048 行整数槽位转换。[
 
 如已在单设备环境配置好 vLLM、torch_npu 和昇腾 Triton，可在本目录运行 `python3 -B -m prefill_slots.measure` 输出同一格式的明细。下方离线复算无需设备。
 
+### 二倍压缩的环形元数据
+
+R3141 单独计量单请求 2048 行的环形缓存控制、完成掩码和源位置生成。原始输入包括本轮起止行号、序列长度、逻辑位置与首块号。只有一个请求时，每个有效行的归属都相同。[内核](prefill_slots/ring.py)分为 16 份，每份处理 128 行，第 0 份额外写入 5 个控制量。原有两次旋转表读取保留在计时区间外。
+
+[合成输入测试](prefill_slots/ring_measure.py)交叉覆盖 4 种首块号、4 种末端和 4 种历史长度，64 组共 262,464 个元素无差异。计时输入为 522,240 个历史位置加一个完整块。在一颗 910C DIE 上，两组预热后按 AB、BA 交错三轮，每个样本取 64 次调用的主流事件平均时间。[六对样本](prefill_slots/ring_pairs.csv)中，展开张量计算的中位数 584.29 µs，融合为 26.86 µs，[比值](prefill_slots/ring_summary.csv)为 21.75。这里包括框架发射间隔。真实引擎的生产次数、去重和队列等待另测。
+
+在同一单设备环境运行 `python3 -B -m prefill_slots.ring_measure` 可重新生成配对明细。
+
 ## 真实冷预填充的块内诊断
 
 R3093 采用 R3073 同一配置，单请求、每块 2048 行。两个长档和两个预热请求的输入、完整输出、命中、投机及缓存计数全部一致。时间区间从首层入口到原生有界回放返回。八路在所有 320 块各记一次外层事件对，每个长度另选四块加细粒度事件。每个块取外层历时最长的同一路，嵌套区间按父区间扣除直接子区间，分层列只用来拆解对应的原列。记录仅覆盖主流，无法把等待与通信、其他流的工作逐项分开。
@@ -453,6 +461,7 @@ python3 -B prefill_breakdown.py | cmp - prefill_breakdown.csv
 python3 -B prefill_edges.py | cmp - prefill_edge_summary.csv
 python3 -B prefill_windows.py
 python3 -B -m prefill_slots.summary | cmp - prefill_slots/summary.csv
+python3 -B -m prefill_slots.ring_summary | cmp - prefill_slots/ring_summary.csv
 python3 -B ffn_windows.py | cmp - ffn_windows.csv
 python3 -B prefill_arms.py | cmp - prefill_arms.csv
 python3 -B row_traffic.py | cmp - row_traffic.csv
