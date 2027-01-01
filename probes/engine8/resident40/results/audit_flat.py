@@ -42,7 +42,14 @@ def report(folder):
     return compare(folder, 2370, 2316, 2304, 2265, latin_owner.forecast)
 
 
+def static_report(folder):
+    import latin_w2
+    from audit_release import report as compare
+    require(coverage(folder)[3:6] == [2439, 2440, 2441], "静态 W2 的验收轮次")
+    return compare(folder, 2441, 2397, 2370, 2316, latin_w2.forecast)
+
+
 if __name__ == "__main__":
     import json
     root = Path(__file__).resolve().parent
-    print(json.dumps(report(root), indent=2, allow_nan=False))
+    print(json.dumps({"unified": report(root), "static": static_report(root)}, indent=2, allow_nan=False))
