@@ -100,6 +100,25 @@ def check_device(rank):
     return dict(rank=rank, checks=report)
 
 
+def host_totals():
+    """Recount the synthetic input to compare with rank-reported valid lengths."""
+    yield ('input', 'sessions', 'ratio', 'ranks', 'rows', 'candidates', 'visible')
+    for length in (8192, 131072, 262144, 524288, 1048576):
+        for batch in (1, 2, 4, 8):
+            for ratio in (1, 2):
+                total = 0
+                for rank in range(8):
+                    rows, pos, _ = examples(length, batch, ratio, rank)
+                    for row, p in zip(rows, pos):
+                        total += sum(v >= 0 and (v + 1) * ratio <= p + 1 for v in row)
+                count = len(STEPS) * batch * 8
+                yield (length, batch, ratio, 8, count, count * TOPK, total)
+
+
 if __name__ == '__main__':
+    import csv
+    import sys
+
     for cache, num in ((BASE, 31755), (PAIR, 40274)):
-        print(cache.width, validate_addresses(cache, num))
+        validate_addresses(cache, num)
+    csv.writer(sys.stdout, lineterminator='\n').writerows(host_totals())
