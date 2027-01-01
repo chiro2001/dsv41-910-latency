@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>双块流水 · 预填充调度模型</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#182e39;--teal:#08786f;--line:#d5e0e1;--muted:#526973;--blue:#485fb2;--amber:#b95320;--pale:#e6f3f0;--paper:#fff}
+body{background:#f2f5f5;color:var(--ink);font:15px/1.6 system-ui,"Noto Sans CJK SC",sans-serif;margin:0}
+main{max-width:1240px;margin:auto;padding:28px 36px}
+header,.row,.switch,.legend{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header{margin-bottom:19px}h1,h2,p{margin:0}h1{font-size:30px;letter-spacing:.02em;line-height:1.3;margin:5px 0 8px}h2{font-size:17px}p,.note{color:var(--muted);font-size:13px}
+.eyebrow{letter-spacing:.12em;color:var(--teal);font-weight:650;font-size:12px}
+button,select{font:inherit;color:inherit;cursor:pointer;border:1px solid var(--line);background:white;border-radius:7px;padding:7px 13px}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #ebad40;outline-offset:2px}
+.switch{gap:3px;background:#e1e9e9;border-radius:10px;padding:4px;flex-shrink:0}
+.switch button{border:none;background:none;font-weight:600;font-size:14px}
+.switch [aria-pressed=true]{background:var(--ink);color:white}
+.grid{display:grid;grid-template-columns:275px minmax(0,1fr);gap:18px}
+.panel{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:21px}
+aside .row{margin-bottom:16px}#reset{font-size:12px;padding:3px 8px}
+label{display:block;font-size:13px;font-weight:600}
+label select{width:100%;margin-top:6px;margin-bottom:16px;font-weight:400}
+input[type=range]{width:100%;accent-color:var(--teal);margin:12px 0 19px}
+output{float:right;color:var(--teal);font-variant-numeric:tabular-nums}
+hr{border:none;border-top:1px solid var(--line);margin:5px 0 18px}
+.numbers{display:grid;grid-template-columns:1.2fr 1fr 1fr 1fr;gap:12px;margin-bottom:16px}
+.numbers>div{background:#fff;border:1px solid var(--line);border-radius:12px;padding:15px 17px}
+.numbers>div:first-child{background:var(--ink);color:white}
+.numbers span{font-size:13px;display:block;white-space:nowrap}
+.numbers b{font:600 clamp(20px,2.25vw,31px)/1.6 system-ui;font-variant-numeric:tabular-nums;white-space:nowrap}
+.numbers small{font-size:12px;margin-left:4px}.numbers .loss{color:#ffc29e}
+#layers{display:grid;grid-template-columns:repeat(20,minmax(0,1fr));gap:6px;margin:17px 0 8px}
+.layer{padding:0;position:relative;border:1px solid transparent;background:transparent;color:var(--muted);font-size:12px;font-weight:600}
+.layer .slot{display:block;position:relative;background:#f0f4f4;height:104px;border-radius:4px;overflow:hidden;margin:3px}
+.layer .fill{position:absolute;left:0;bottom:0;width:100%;background:#75bdaf}
+.layer[aria-pressed=true]{border-color:var(--teal);background:var(--pale);color:var(--teal)}
+.layer[aria-pressed=true] .fill{background:var(--teal)}
+.layer .fill.neg{background:var(--amber)}
+.layer:disabled{cursor:default;color:#889b9f}
+.layer:disabled .slot{background:repeating-linear-gradient(135deg,#edf1f1 0,#edf1f1 4px,#fff 4px,#fff 8px)}
+.legend{justify-content:flex-start;gap:17px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.legend i{width:10px;height:10px;border-radius:3px;display:inline-block;margin-right:5px}
+.ffn{background:var(--blue)}.local{background:var(--teal)}.extra{background:#de9550}
+#axis{margin:16px 0}
+.track{display:grid;grid-template-columns:116px auto 86px;align-items:center;gap:10px;margin:7px 0;font-size:12px}
+.rail{height:22px;background:#eff3f5;display:flex;border-radius:4px;overflow:hidden}
+.track em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums}
+.figure{margin-top:16px}
+#sub{font-size:13px;color:var(--teal);font-weight:600}
+#way{font-size:13px;max-width:100%;padding:5px}
+details{margin-top:17px;font-size:13px}summary{cursor:pointer;font-weight:600}details p{margin:8px 0}
+footer{margin-top:15px;color:var(--muted);font-size:12px}
+@media(max-width:980px){main{padding:18px}.grid{grid-template-columns:1fr}aside{display:grid;grid-template-columns:1fr 1fr;gap:2px 24px}aside>div,aside>p{grid-column:1/-1}aside hr{display:none}}
+@media(max-width:640px){header,.row{flex-wrap:wrap}h1{font-size:25px}.numbers{grid-template-columns:1fr 1fr;gap:8px}.numbers>div{padding:10px 14px}#layers{grid-template-columns:repeat(10,1fr);gap:2px}.layer .slot{height:66px}aside{display:block}.panel{padding:15px}.track{grid-template-columns:83px auto 67px;gap:4px}main{padding:14px}.legend{gap:9px}}
+</style>
+</head>
+<body><main>
+<header>
+<div><div class="eyebrow">910C × 8　/　单请求冷预填充　/　调度仿真</div>
+<h1>相邻两块能重叠多少工作</h1>
+<p>每块 2048 行。用实测的前 20 层工时模拟两条支路并行，最后两块照常执行。图中收益均为估算。</p></div>
+<div class="switch" aria-label="输入长度"><button id="short" aria-pressed="true">128K</button><button id="long" aria-pressed="false">512K</button></div>
+</header>
+<div class="grid">
+<aside class="panel">
+<div class="row"><h2>调度条件</h2><button id="reset">恢复默认</button></div>
+<label>可重叠的工作
+<select id="mode">
+<optgroup label="注意力与 FFN · R3093"><option value="sparse">仅稀疏注意力</option><option value="local">层入口至输出投影前</option><option value="one">只在第 9 层试一次</option></optgroup>
+<optgroup label="FFN 通信时间窗 · R3100"><option value="send">仅去程</option><option value="return">仅回程</option><option value="exchange">去程与回程</option><option value="plus_tp">再加 TP 聚合</option></optgroup>
+</select></label>
+<label>配对顺序<select id="order"><option value="0">双向交错</option><option value="1">只做同层配对</option></select></label>
+<hr>
+<label>共跑时耗时倍数 <output id="sv"></output><input id="slow" type="range" min="100" max="220" step="1" value="150"></label>
+<label>每窗额外开销 <output id="cv"></output><input id="cost" type="range" min="0" max="900" step="5" value="50"></label>
+<label>每对切换开销 <output id="pv"></output><input id="switch" type="range" min="0" max="3000" step="50" value="0"></label>
+<hr>
+<p id="context"></p>
+<div><details><summary>怎样读这张图</summary>
+<p>A 为前块，B 为后块。同层配对用 A 的 FFN 覆盖 B 的局部计算。反向配对用 B 的 FFN 覆盖 A 下一层的局部计算。</p>
+<p>设较短支路原耗时为 m，两边并跑时耗时都变为 s 倍。短支结束后，长支恢复原速。每窗净省 (2 − s) × m 再扣除额外开销，整批再扣每对切换成本。</p>
+<p>每窗持平开销是恰好让总节省为零的开销。若为负，即使发射免费也不划算。</p>
+</details></div>
+</aside>
+<section>
+<div class="numbers" aria-live="polite">
+<div><span>预计净省</span><b id="net"></b><small>秒</small></div>
+<div><span>理想重叠上限</span><b id="ideal"></b><small>秒</small></div>
+<div><span>重叠窗口</span><b id="count"></b><small>次</small></div>
+<div><span>每窗持平开销</span><b id="balance"></b><small>µs</small></div>
+</div>
+<div class="panel">
+<div class="row"><h2>按局部计算所在层拆解</h2><span id="sub"></span></div>
+<div id="layers" aria-label="各层净省时间"></div>
+<p>点击可用层查看配对。柱高按净省时间的绝对值绘制，绿色表示节省，橙色表示多耗时。斜纹层不参与本次重叠。每对切换开销只计入总值。</p>
+</div>
+<div class="panel figure">
+<div class="row"><h2 id="focus"></h2><select id="way" aria-label="窗口方向"><option value="0">前块 FFN 与后块同层</option><option value="1">后块 FFN 与前块下一层</option></select></div>
+<div id="axis"></div>
+<div class="legend"><span><i class="ffn"></i>FFN 或其通信段</span><span><i class="local"></i>局部计算</span><span><i class="extra"></i>额外开销</span></div>
+<p id="study" style="margin-top:10px"></p>
+</div>
+</section></div>
+<footer>在每档累计设备时间最长的一路选取早、中、晚三个模板，按各块时长校准。模型要求两套独立上下文与索引缓冲。跨块集合通信顺序、KV 生命周期及流间争用仍须上机验证。R3093 与 R3100 来自不同轮次，收益不可相加。</footer>
+</main>
+<script>
+const data=__MODELS__;
+const el=id=>document.getElementById(id);
+let lengthK=128, layer=9;
+function render(){
+ const mode=el('mode').value, one=mode==='one';
+ el('order').disabled=one;
+ if(one)el('order').value='1';
+ const dir=one?'0':el('order').value;
+ el('way').disabled=one||dir==='1';
+ if(el('way').disabled)el('way').value='0';
+ if(one)layer=9;
+ const model=data[lengthK+'/'+mode+'/'+dir], s=Number(el('slow').value)/100;
+ const c=Number(el('cost').value), p=Number(el('switch').value);
+ const recover=(2-s)*model.ideal-model.pairs*p;
+ const net=recover-model.count*c;
+ el('short').setAttribute('aria-pressed',lengthK===128);
+ el('long').setAttribute('aria-pressed',lengthK===512);
+ el('sv').textContent=s.toFixed(2)+' ×';
+ el('cv').textContent=c+' µs';
+ el('pv').textContent=p+' µs';
+ el('net').textContent=(net/1e6).toFixed(3);
+ el('net').className=net<0?'loss':'';
+ el('ideal').textContent=(model.ideal/1e6).toFixed(3);
+ el('count').textContent=model.count;
+ el('balance').textContent=(recover/model.count).toFixed(1);
+ const commute=model.run===3100;
+ el('context').textContent='R'+model.run+' 提供 '+model.pairs+' 对块，覆盖前段串行工时 '+(model.serial/1e6).toFixed(3)+' 秒。'+
+ (commute?'通信区间含等待。多个区间合并时假设可任意切分，给出宽松上限。':'局部计算仅在索引消费层开放。模型保留输出投影和跨路规约的串行次序。');
+ const total=Array(20).fill(null);
+ for(const [i,t,j,n,x,y,m] of model.rows)total[i]=(total[i]||0)+n*((2-s)*m-c);
+ const scale=Math.max(1,...total.map(Math.abs));
+ const describe=i=>'第 '+i+' 层净省 '+(total[i]/1000).toFixed(2)+' ms';
+ el('sub').textContent=describe(layer);
+ const activeId=document.activeElement.id;
+ const box=el('layers');box.replaceChildren();
+ total.forEach((v,i)=>{
+  const b=document.createElement('button');b.className='layer';b.disabled=v===null;b.id='layer'+i;
+  b.setAttribute('aria-pressed',i===layer);b.title=v===null?'第 '+i+' 层未参与':describe(i);
+  b.setAttribute('aria-label',b.title);
+  b.innerHTML='<span class="slot"><span class="fill '+(v<0?'neg':'')+'" style="height:'+Math.abs(v)/scale*100+'%"></span></span>'+i;
+  b.onclick=()=>{layer=i;render()};box.append(b);
+ });
+ if(activeId.startsWith('layer')&&el(activeId))el(activeId).focus({preventScroll:true});
+ const [i,t,j,n,x,y,m]=model.rows.find(r=>r[0]===layer&&r[1]===Number(el('way').value));
+ const a=x+(s-1)*m,b=y+(s-1)*m, overall=x+y-(2-s)*m+c;
+ const limit=Math.max(x+y,overall,c+a,c+b);
+ function line(name,segments,value){
+  return '<div class="track"><span>'+name+'</span><div class="rail">'+segments.map(([cls,v])=>'<div class="'+cls+'" style="width:'+100*v/limit+'%"></div>').join('')+'</div><em>'+(value/1000).toFixed(3)+' ms</em></div>';
+ }
+ el('focus').textContent='第 '+layer+' 层的平均窗口';
+ el('axis').innerHTML=line('原顺序合计',[['ffn',x],['local',y]],x+y)+
+ line((t?'B':'A')+' · 层 '+j+' FFN',[['extra',c],['ffn',a]],c+a)+
+ line((t?'A':'B')+' · 层 '+i+' 局部',[['extra',c],['local',b]],c+b);
+ const change=x+y-overall;
+ el('study').textContent='汇总 '+n+' 个窗口，预计并行后平均 '+(overall/1000).toFixed(3)+' ms，每窗'+(change<0?'多用 ':'节省 ')+Math.abs(change).toFixed(1)+' µs。橙色为两支共用的单次开销。按窗口先取较短工时再平均。';
+}
+for(const id of ['mode','order','way','cost','slow','switch'])el(id).oninput=render;
+el('short').onclick=()=>{lengthK=128;render()};
+el('long').onclick=()=>{lengthK=512;render()};
+el('reset').onclick=()=>{lengthK=128;layer=9;for(const [k,v]of Object.entries({mode:'sparse',order:'0',way:'0',slow:150,cost:50,switch:0}))el(k).value=v;render()};
+render();
+</script></body></html>
