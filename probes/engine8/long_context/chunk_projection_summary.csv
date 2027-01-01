@@ -1,0 +1,2 @@
+run,split_ar,path,projection_first,ar_in_rows,ar_out_rows,ar_new_rows,attn_pre_new,mhc_new,moe_rows,miss4,miss8,miss16,miss32
+3127,0,split,ar_out,0,3840,3840,4096,0,4046,768,256,0,128
