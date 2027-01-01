@@ -30,6 +30,23 @@ class TestPairing(unittest.TestCase):
         self.assertTrue(all(row[6:8] == (0, 1) for row in data[:11]))
         self.assertEqual(data[11][6:], (1, 0, '1+1+6', '1+7', None))
 
+    def test_controlled_batches(self):
+        from memory import compare as compare_memory
+        from native import rows
+        from baseline import summary
+        all_pairs = list(pairs(3069, 3070))[1:]
+        self.assertEqual([x[2] for x in all_pairs], list(range(28)))
+        self.assertEqual(sum(x[4] for x in all_pairs), 115)
+        self.assertTrue(all(x[6:8] == (0, 1) and x[-1] is not None for x in all_pairs))
+        a, b = [[x for x in rows('devices') if x['run'] == run] for run in (3069, 3070)]
+        increase, free = compare_memory(a, b)
+        self.assertLess(increase, .00001)
+        self.assertEqual(free, 2227)
+        ref, candidate = (list(summary(run))[1:] for run in (3069, 3070))
+        self.assertEqual(len(candidate), 10)
+        self.assertEqual([x[1:5] for x in ref], [x[1:5] for x in candidate])
+        self.assertTrue(all(float(x[8]) > float(y[8]) for x, y in zip(ref, candidate)))
+
     def test_large_batch(self):
         from native import report, rows
         data = [r for r in report() if r['run'] == 3067]
