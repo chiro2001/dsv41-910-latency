@@ -35,3 +35,24 @@ class TestNative(unittest.TestCase):
     def test_reject_missing_devices(self):
         with self.assertRaises(ValueError):
             native.device_summary(list(native.rows('devices'))[1:8])
+
+    def test_prefix_reuse(self):
+        calls = {c['case']: c for c in native.rows('calls') if c['run'] == 3066}
+        req = {r['case']: r for r in native.rows('requests')
+               if r['run'] == 3066 and r['session'] == 0}
+        self.assertEqual(list(calls), list(range(12)))
+        self.assertEqual([i for i, c in calls.items() if c['reset']], [1, 4, 6])
+        self.assertTrue(all(c['preemptions'] == 0 for c in calls.values()))
+        for i, j in ((1, 2), (4, 5)):
+            self.assertEqual(req[i]['prompt_id'], req[j]['prompt_id'])
+            self.assertNotEqual(req[i]['answer_id'], req[j]['answer_id'])
+            self.assertEqual(req[i]['cached'], 0)
+            self.assertEqual(req[j]['cached'], calls[j]['input'] - 128)
+        self.assertEqual(req[2]['answer_id'], req[3]['answer_id'])
+        for k in ('drafts', 'verified', 'accepted'):
+            self.assertEqual(calls[2][k], calls[3][k])
+        self.assertEqual(calls[4]['accepted'], calls[5]['accepted'])
+        self.assertNotEqual(calls[4]['verified'], calls[5]['verified'])
+        reports = [r for r in native.report() if r['run'] == 3066]
+        self.assertEqual(reports[0]['estimate_delta'], 0)
+        self.assertAlmostEqual(reports[-1]['overlap_s'], 2.191, places=3)
