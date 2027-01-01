@@ -9,7 +9,7 @@ FIELDS = ("run build check ranks layers slots_per_rank verified_layers restores_
 
 
 def verify_owner(rows, drafts, through):
-    groups = ((2368, 2316), (2439, 2397))
+    groups = ((2368, 2316), (2439, 2397), (2614, 2525))
     series = {start+i: (build, int(i == 0)) for start, build in groups for i in range(3)}
     require(through in series, "未知批次")
     runs = [n for n in series if n <= through]

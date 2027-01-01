@@ -28,3 +28,12 @@ class TestFlat(unittest.TestCase):
                 verify_owner(rows[:3]+[{**rows[3], **changes}], drafts, 2439)
         with self.assertRaises(ValueError):
             verify_owner(rows[:2]+rows[3:4], drafts, 2439)
+
+    def test_two_panel_w1(self):
+        root = Path(__file__).resolve().parent
+        rows = table(root, "flat-owner.csv", FIELDS)
+        drafts = read(root, "draft-checks.csv")
+        self.assertEqual(verify_owner(rows[:7], drafts, 2614)[-2:], [2441, 2614])
+        for changes in (dict(build=2397), dict(check=0), dict(run=2442)):
+            with self.assertRaises(ValueError):
+                verify_owner(rows[:6]+[{**rows[6], **changes}], drafts, 2614)
