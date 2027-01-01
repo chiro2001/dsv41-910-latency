@@ -1,0 +1,3 @@
+run,case,sessions,local_experts,bf16_elements,native_ms,candidate_ms,native_p95_ms,candidate_p95_ms,speedup,saved_ms,faster_quartets
+3200,3,1,16,230400,0.335897,0.145917,0.33773,0.14714,2.301969,0.18998,6
+3200,3,1,48,7372800,5.436018,2.441935,5.447195,2.450695,2.226111,2.994083,6
