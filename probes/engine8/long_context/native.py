@@ -3,7 +3,7 @@ import csv
 import math
 from collections import defaultdict
 from memory import GIB, ROOT
-from pool import blocks, POOL_BLOCK_BYTES
+from geometry import BASE, PAIR
 
 
 def rows(name):
@@ -17,23 +17,27 @@ def device_summary(group):
     if sorted(x['die'] for x in group) != list(range(8)):
         raise ValueError('expected one record per rank')
     for k in ('run', 'limit', 'chunk', 'max_sessions', 'prefix', 'bounded',
-              'constructor_s', 'blocks', 'reported_tokens', 'ticks'):
+              'constructor_s', 'groups', 'blocks', 'reported_tokens', 'ticks'):
         if len({r[k] for r in group}) != 1:
             raise ValueError(f'inconsistent field {k}')
     a = group[0]
+    plan = {13: BASE, 26: PAIR}.get(a['groups'])
+    if plan is None:
+        raise ValueError('unknown group layout')
     for r in group:
         if (not 0 < r['worker_load_s'] < r['constructor_s']
                 or not 0 < r['peak_allocated'] <= r['peak_reserved']
                 or not 0 < r['process_bytes'] <= 64 * GIB
                 or not 0 <= r['free_mib'] <= 65536 or r['ticks'] < 100
-                or r['pool_bytes'] != r['blocks'] * POOL_BLOCK_BYTES):
+                or r['pool_bytes'] != r['blocks'] * plan.pages):
             raise ValueError('invalid memory or startup snapshot')
-    per_session = blocks(a['limit'], a['chunk'])
+    per_session = plan.demand(a['limit'], a['chunk'])
     estimated = a['limit'] * a['blocks'] // per_session
     return dict(run=a['run'], limit=a['limit'], max_sessions=a['max_sessions'],
                 constructor_s=a['constructor_s'], pool_gib=a['pool_bytes'] / GIB,
                 process_gib=max(r['process_bytes'] for r in group) / GIB,
                 free_mib=min(r['free_mib'] for r in group),
+                capacity=a['blocks'] / per_session,
                 estimate_delta=estimated - a['reported_tokens'])
 
 

@@ -27,3 +27,10 @@ class TestGeometry(unittest.TestCase):
             g.Layout(2, (20, 20, 2, 14), 1)
         with self.assertRaises(ValueError):
             g.BASE.demand(0, 512)
+
+    def test_engine_estimates(self):
+        for layout, pages, size, reported in (
+                (g.BASE, 31755, 17177168640, 3724407),
+                (g.PAIR, 40274, 17176699904, 4357819)):
+            self.assertEqual(pages * layout.pages, size)
+            self.assertEqual(pages * 525440 // layout.demand(525440, 2048), reported)
