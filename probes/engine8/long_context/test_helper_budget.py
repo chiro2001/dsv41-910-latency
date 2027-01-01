@@ -16,3 +16,11 @@ class TestHelperBudget(unittest.TestCase):
         self.assertGreater((count + 1) * 3 * SHARD_BYTES, delta)
         self.assertEqual(reserve(PAIR, 40274, 524288, 8, extra_blocks=1425), (0, 0))
         self.assertLess(reserve(PAIR, 40274, 131072, 8)[1], 1920)
+
+    def test_observed_weights(self):
+        from helper_budget import measured_weight_bytes, GIB
+        values = measured_weight_bytes()
+        self.assertEqual(values['w2_weight'] * 2, values['w1_weight'])
+        w1 = sum(v for k, v in values.items() if k.startswith('w1_'))
+        self.assertAlmostEqual(w1 * .75 / GIB, 15.91919, places=5)
+        self.assertAlmostEqual(sum(values.values()) / GIB, 31.91895, places=5)

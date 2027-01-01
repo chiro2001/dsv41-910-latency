@@ -1,0 +1,9 @@
+role,dimensions,dtype,format,per_layer_bytes,layers,ranks
+w1_scale_bias,48x4608,float32,ND,884736,40,8
+w1_weight,48x5120x576,int32,FRACTAL_NZ,566231040,40,8
+w1_weight_offset,48x4608x1,float32,ND,884736,40,8
+w1_weight_scale,48x4608,int64,ND,1769472,40,8
+w2_scale_bias,48x5120,float32,ND,983040,40,8
+w2_weight,48x2304x640,int32,FRACTAL_NZ,283115520,40,8
+w2_weight_offset,48x5120x1,float32,ND,983040,40,8
+w2_weight_scale,48x1x5120,int64,ND,1966080,40,8
