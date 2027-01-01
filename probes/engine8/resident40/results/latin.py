@@ -17,18 +17,19 @@ ORDERS = {SCREEN: [*BUILDS[:12], 2075, 2076, *range(2085, 2091)],
           REPLAY: [*BUILDS[:11], *SLOTS]}
 
 
-def aliases(slots, sources):
+def aliases(slots, sources, builds=(BASE, B, C)):
     require(len(sources) == len(slots) == len(set(slots)) == 9, "位置有重复或缺失")
+    require(len(set(builds)) == len(builds) == 3, "需要三种不同实现")
     for i in range(3):
         for group in sources[3*i:3*i+3], sources[i::3]:
-            require(set(group) == {BASE, B, C}, "行列不平衡")
+            require(set(group) == set(builds), "行列不平衡")
     return {b: tuple(slot for slot, source in zip(slots, sources, strict=True) if source == b)
-            for b in (BASE, B, C)}
+            for b in builds}
 
 
-def load(folder):
+def load(folder, orders=ORDERS):
     frames = {}
-    for start, order in ORDERS.items():
+    for start, order in orders.items():
         for offset, seed in enumerate(SEEDS):
             run = start + offset
             rows = table(folder, f"quick-{run}.csv", FIELDS, ("steady", "mixed"))
@@ -37,17 +38,20 @@ def load(folder):
     return frames
 
 
-def report(frames):
-    groups = aliases(SLOTS, SOURCES)
-    for b in (B, C):
+def report(frames, orders=ORDERS, slots=SLOTS, sources=SOURCES):
+    screen, replay_start = orders
+    base_id, *others = slots[:3]
+    require(screen < replay_start and tuple(orders[replay_start][-9:]) == slots, "轮换位置不符")
+    groups = aliases(slots, sources, slots[:3])
+    for b in others:
         for mode, length in CASES:
             for i, metric in enumerate(("mean", "p95")):
                 first, gains, spans = [], [], []
                 for seed in SEEDS:
-                    initial = frames[SCREEN, seed, mode, length]
-                    replay = frames[REPLAY, seed, mode, length]
-                    first.append(initial[BASE][i] - initial[b][i])
-                    base, target = ([replay[k][i] for k in groups[source]] for source in (BASE, b))
+                    initial = frames[screen, seed, mode, length]
+                    replay = frames[replay_start, seed, mode, length]
+                    first.append(initial[base_id][i] - initial[b][i])
+                    base, target = ([replay[k][i] for k in groups[source]] for source in (base_id, b))
                     gains.append(mean(base) - mean(target))
                     spans.extend(max(samples) - min(samples) for samples in (base, target))
                 yield (b, mode, length, metric, round(mean(first), 6), round(mean(gains), 6),

@@ -28,3 +28,22 @@ class Latin(unittest.TestCase):
         for row in rows:
             self.assertEqual(row[4:8], (1, 1.5, 3, 0) if row[0] == B else (-5, -1, 0, -1))
             self.assertGreater(row[-2], 0)
+
+    def test_early_release(self):
+        import csv
+        from pathlib import Path
+        from latin_release import balanced, forecast, ORDERS, SLOTS, SOURCES
+
+        folder = Path(__file__).resolve().parent
+        with (folder / "latin-2301.csv").open() as stream:
+            data = csv.reader(stream)
+            next(data)
+            self.assertEqual(list(data), [list(map(str, row)) for row in balanced(folder)])
+        cases = list(forecast(folder))
+        self.assertEqual([r[0] for r in cases], [128, 2048])
+        for _, base, first, balanced_ms in cases:
+            self.assertLess(max(first, balanced_ms), base)
+        with self.assertRaises(ValueError):
+            list(report({}, ORDERS, SLOTS[::-1], SOURCES))
+        with self.assertRaises(ValueError):
+            aliases(SLOTS, SOURCES, [BASE, BASE, BASE])
