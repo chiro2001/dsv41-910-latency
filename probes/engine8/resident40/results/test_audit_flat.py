@@ -37,3 +37,19 @@ class TestFlat(unittest.TestCase):
         for changes in (dict(build=2397), dict(check=0), dict(run=2442)):
             with self.assertRaises(ValueError):
                 verify_owner(rows[:6]+[{**rows[6], **changes}], drafts, 2614)
+
+    def test_sender_control(self):
+        from audit_wob import streaks
+        root = Path(__file__).resolve().parent
+        rows = table(root, "flat-owner.csv", FIELDS)[:9]
+        drafts = read(root, "draft-checks.csv")
+        old, = [d for d in drafts if int(d["run"]) == 2614]
+        check = dict(rows[6], run=2886, build=2717)
+        paired = [d for d in drafts if int(d["run"]) < 2886] + [
+            dict(old, run=2886, resident=2717)]
+        self.assertEqual(verify_owner(rows+[check], paired, 2886)[-2:], [2616, 2886])
+        with self.assertRaises(ValueError):
+            verify_owner(rows+[dict(check, build=2525)], paired, 2886)
+        with self.assertRaises(ValueError):
+            streaks(root, 2887)
+        streaks(root, 2616)

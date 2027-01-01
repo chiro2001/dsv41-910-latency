@@ -9,7 +9,7 @@ FIELDS = ("run build check ranks layers slots_per_rank verified_layers restores_
 
 
 def verify_owner(rows, drafts, through):
-    groups = ((2368, 2316), (2439, 2397), (2614, 2525))
+    groups = ((2368, 2316), (2439, 2397), (2614, 2525), (2886, 2717))
     series = {start+i: (build, int(i == 0)) for start, build in groups for i in range(3)}
     require(through in series, "未知批次")
     runs = [n for n in series if n <= through]
@@ -56,8 +56,17 @@ def ring_report(folder):
     return compare(folder, 2616, 2525, 2441, 2397, latin_ring.forecast)
 
 
+def sender_report(folder):
+    import latin_send
+    from audit_release import report as compare
+    require(coverage(folder)[9:12] == [2886, 2887, 2888], "发件核换位的验收轮次")
+    return compare(folder, 2888, 2717, 2616, 2525, lambda f: latin_send.forecast(f, 2717))
+
+
 if __name__ == "__main__":
     import json
     root = Path(__file__).resolve().parent
-    print(json.dumps({"unified": report(root), "static": static_report(root),
-                      "ring": ring_report(root)}, indent=2, allow_nan=False))
+    summary = {"unified": report(root), "static": static_report(root), "ring": ring_report(root)}
+    if coverage(root)[-1] == 2888:
+        summary["sender"] = sender_report(root)
+    print(json.dumps(summary, indent=2, allow_nan=False))
