@@ -62,7 +62,8 @@ def summary(rows):
         seen.add(key)
         request = r['counts_equal'] and r['first_output'] == r['first_burst'] == -1
         tail = r['replay_inputs'] == r['replay_outputs'] == 0
-        yield [r['run'], r['case'], *key, r['latent_diff'], int(tail), int(request),
+        stable = int(not r['rewrite_planes']) if r['physical_checked'] else -1
+        yield [r['run'], r['case'], *key, r['latent_diff'], int(tail), int(request), stable,
                int(request and tail and not r['latent_diff'] and r['physical_equal'])]
     if seen != {(1, 1), (1, 2), (2, 1), (2, 2)}:
         raise ValueError('缺少分段对照')
@@ -70,5 +71,5 @@ def summary(rows):
 
 if __name__ == '__main__':
     out = csv.writer(sys.stdout, lineterminator='\n')
-    out.writerow('run case c1_segments ffn_segments latent_diff tail_exact request_exact full_check'.split())
+    out.writerow('run case c1_segments ffn_segments latent_diff tail_exact request_exact unchanged_on_rewrite cross_shape_exact'.split())
     out.writerows(summary(load()))

@@ -6,6 +6,7 @@ class TestCache(unittest.TestCase):
     def test_pair(self):
         data = list(summary(load()))
         self.assertEqual([r[-1] for r in data], [0, 0, 1, 1])
+        self.assertEqual([r[-2] for r in data], [-1, -1, 0, 0])
         self.assertEqual([r[4] for r in data], [798, 798, 0, 0])
 
     def test_corrupt(self):
@@ -18,6 +19,6 @@ class TestCache(unittest.TestCase):
     def test_partial(self):
         data = load()
         data[-1]['physical_equal'] = '0'
-        self.assertEqual(list(summary(data))[-1][-2:], [1, 0])
+        self.assertEqual(list(summary(data))[-1][-3:], [1, 0, 0])
         with self.assertRaises(ValueError):
             list(summary(data[:-1]))
