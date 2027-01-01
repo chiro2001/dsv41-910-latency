@@ -7,17 +7,17 @@ from crossover import BUILDS, SEEDS, validate_frame
 from verify import table, require
 
 
-STARTS = (2347, 2363, 2383, 2399, 2409, 2454, 2464)
+STARTS = (2347, 2363, 2383, 2399, 2409, 2454, 2464, 2482)
 
 
 def first(start):
     require(start in STARTS, "快测起点")
-    return start - (6 if start in (2409, 2464) else 12)
+    return start - (6 if start in (2409, 2464, 2482) else 12)
 
 
 def parent(start):
     require(start in STARTS, "快测起点")
-    return 2397 if start in (2454, 2464) else 2316
+    return 2397 if start in (2454, 2464, 2482) else 2316
 
 
 def indexed(folder, start):
@@ -41,7 +41,7 @@ def control_for(start, build):
     require(first(start) <= build < start, "构建超出本轮")
     if start == 2399:
         return build - 3 if (build-first(start)) % 6 >= 3 else build
-    if start in (2409, 2464):
+    if start in (2409, 2464, 2482):
         return build - 3 if build >= start-3 else parent(start)
     if start == 2454:
         pos = (build-first(start)) % 6
