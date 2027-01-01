@@ -1,0 +1,3 @@
+run,comparison,checks,elements_per_rank,changed_stages,different_coefficients,changed_post_stages,worst_rows,moe_miss16
+3139,chain,24,583204864,2,0,1,3840,0
+3139,shadow,10,209911808,6,6,0,4096,

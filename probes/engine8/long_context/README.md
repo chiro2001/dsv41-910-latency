@@ -471,6 +471,7 @@ python3 -B qli_compare.py | cmp - qli_order_summary.csv
 python3 -B replay_windows.py | cmp - replay_windows.csv
 python3 -B chunk_diff.py
 python3 -B chunk_projection.py | cmp - chunk_projection_summary.csv
+python3 -B chunk_hc.py | cmp - chunk_hc_summary.csv
 python3 -B mixed_projection.py
 python3 -B replay_tail/audit.py
 python3 -B compact_compare.py | cmp - compact_summary.csv
