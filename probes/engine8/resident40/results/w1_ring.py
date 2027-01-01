@@ -3,9 +3,11 @@ from verify import require
 
 
 def simulate(build, waves, tail, *, bad_slot=False, leak=False):
-    require(2514 <= build <= 2525 and 0 <= waves <= 9 and tail in (0, 64, 128, 192),
+    prime = 2617 <= build <= 2628
+    require((2514 <= build <= 2525 or prime) and 0 <= waves <= 9 and tail in (0, 64, 128, 192),
             "越界的构建、波数或列数")
-    arm = (build - 2514) % 6
+    arm = 5 if prime else (build - 2514) % 6
+    both = prime and (build - 2617) % 6 >= 3
     ring = arm >= 3
     pre = arm % 3 != 0
     early = arm % 3 == 2
@@ -21,13 +23,15 @@ def simulate(build, waves, tail, *, bad_slot=False, leak=False):
 
     if early and waves:
         put(0, 0, 0, 192)
+        if both:
+            put(0, 1, 1, 192)
     for t in range(waves + bool(tail)):
         main = t < waves
         width = 192 if main else tail
         i, j, k = ((t % 3, (t+1) % 3, (t+2) % 3) if ring else (t % 2, 1-t % 2, 2))
         if not (pre and main and (early or t > 0)):
             put(t, 0, i, width)
-        if not (pre and main and ring and t > 0):
+        if not (pre and main and ring and (t > 0 or both)):
             put(t, 1, j, width)
         put(t, 2, k, width)
         for part, slot in enumerate((i, j, k, i)):
@@ -47,7 +51,43 @@ def simulate(build, waves, tail, *, bad_slot=False, leak=False):
     return advanced
 
 
+def activation(build, products, *, omit_drain=False):
+    """返回按发出顺序排列的事件。固定 12 行，所有专家复用一份激活。"""
+    require(2617 <= build <= 2628 and 0 <= products <= 10, "首波构建和任务数")
+    policy = (build - 2617) % 3
+    events = []
+    free, ready, hot = True, False, False
+    for index in range(-1, products):
+        if index == 0:
+            events.append("product")
+        if index == (-1 if policy else 0):
+            require(free and not ready, "激活覆盖")
+            free, ready = False, True
+            events.append("copy")
+        if index == (-1 if policy == 2 else 0):
+            require(ready and not hot, "激活未到")
+            ready, hot = False, True
+            events.append("load")
+        if index == -1 and not ready and not free:
+            free = True
+            events.append("release")
+        if index == -1:
+            events.append("mask")
+        else:
+            require(hot, "缺少驻留激活")
+            events.append("use")
+        if not free and not ready:
+            free = True
+            events.append("release")
+    if not products and policy == 1 and not omit_drain:
+        require(ready and not free, "空核无待收事件")
+        ready, free = False, True
+        events.append("drain")
+    require(free and not ready, "激活事件未配平")
+    return events
+
+
 if __name__ == "__main__":
-    for build in range(2514, 2526):
+    for build in (*range(2514, 2526), *range(2617, 2629)):
         print(build, sum(simulate(build, waves, tail)
                          for waves in range(10) for tail in (0, 64, 128, 192)))

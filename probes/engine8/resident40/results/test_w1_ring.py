@@ -1,7 +1,7 @@
 import unittest
 
 from flat_pairs import parent, control_for
-from w1_ring import simulate
+from w1_ring import activation, simulate
 
 
 class Lookahead(unittest.TestCase):
@@ -17,3 +17,23 @@ class Lookahead(unittest.TestCase):
                 for options in (dict(leak=True), dict(bad_slot=True)):
                     with self.assertRaises(ValueError):
                         simulate(b, 4, 192, **options)
+
+    def test_first_pair(self):
+        self.assertEqual(parent(2629), 2525)
+        for b in range(2617, 2629):
+            policy = (b-2617) % 3
+            self.assertEqual(control_for(2629, b), b-policy)
+            for waves in range(10):
+                for tail in (0, 64, 128, 192):
+                    self.assertEqual(simulate(b, waves, tail), 2*max(waves-1, 0))
+                    n = waves+bool(tail)
+                    actions = activation(b, n)
+                    self.assertEqual(actions.count("use"), n)
+                    self.assertEqual(actions.count("copy"), int(n > 0 or policy > 0))
+                    self.assertEqual(actions.count("load"), int(n > 0 or policy == 2))
+                    if n:
+                        self.assertEqual(actions.index("load") < actions.index("mask"), policy == 2)
+                        self.assertEqual(actions.index("copy") < actions.index("mask"), policy > 0)
+            if policy == 1:
+                with self.assertRaises(ValueError):
+                    activation(b, 0, omit_drain=True)

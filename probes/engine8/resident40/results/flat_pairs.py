@@ -7,7 +7,7 @@ from crossover import BUILDS, SEEDS, validate_frame
 from verify import table, require
 
 
-STARTS = (2347, 2363, 2383, 2399, 2409, 2454, 2464, 2482, 2494, 2510, 2526, 2542, 2558, 2584)
+STARTS = (2347, 2363, 2383, 2399, 2409, 2454, 2464, 2482, 2494, 2510, 2526, 2542, 2558, 2584, 2629)
 
 
 def first(start):
@@ -17,11 +17,13 @@ def first(start):
 
 def parent(start):
     require(start in STARTS, "快测起点")
+    if start == 2629:
+        return 2525
     return 2397 if start in (2454, 2464, 2482, 2494, 2510, 2526, 2542, 2558, 2584) else 2316
 
 
 def indexed(folder, start):
-    controls = (2316, 2397) if parent(start) == 2397 else (2265, 2316)
+    controls = {2316: (2265, 2316), 2397: (2316, 2397), 2525: (2397, 2525)}[parent(start)]
     order = [*BUILDS[:12], *controls, *range(first(start), start)]
     out = {}
     for k, seed in enumerate(SEEDS):
@@ -50,7 +52,7 @@ def control_for(start, build):
     if start == 2454:
         pos = (build-first(start)) % 6
         return (parent(start), parent(start), parent(start), build-3, build-2, build-2)[pos]
-    width = 3 if start in (2383, 2526, 2542) else 6
+    width = 3 if start in (2383, 2526, 2542, 2629) else 6
     return start-12 + width*((build-start+12)//width)
 
 
