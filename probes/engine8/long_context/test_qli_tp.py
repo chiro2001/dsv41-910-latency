@@ -60,17 +60,25 @@ class World:
         return [v for k,v in items]
 
 
-def setup(world, rank, fault=None):
+def setup(world, rank, fault=None, controller=c.Controller):
     log = []
     def vote(peers,msg,group):
         log.append('vote')
         for dst, value in zip(peers, world.exchange(rank, 'vote', msg.copy())):
             dst.copy_(value)
     def gather(local,dim):
-        assert local.shape == (258,512) and dim == 0
+        assert dim==0
+        cap=258*512
+        packed=controller!=c.Controller
+        if packed:
+            assert local.shape in ((1,cap+264),(1,2*cap+264))
+        else:
+            assert local.shape==(258,512)
         log.append('gather')
         merged = tensor(np.concatenate(world.exchange(rank, 'gather', local)))
-        if rank == 4 and fault == 'raw':
+        if packed and rank==4 and fault in ('raw','ordered','lengths'):
+            merged[0,{'raw':cap+264,'ordered':0,'lengths':cap}[fault]]+=1
+        elif rank == 4 and fault == 'raw':
             merged[0,0], merged[0,1] = merged[0,1], merged[0,0]
         return merged
 
@@ -137,7 +145,7 @@ def setup(world, rank, fault=None):
         assert log[-1]=='wait' and stage=='index' and identity
         log.append('ready')
     dsa = NS(AscendDSAV41Impl=Dsa,DeviceMetadataStage=NS(INDEXER='index'),wait_for_device_metadata=ready)
-    ctl = c.Controller(t,tp,rank,dsa,indexer,lambda:True)
+    ctl = controller(t,tp,rank,dsa,indexer,lambda:True)
     impl = Dsa()
     impl.role = NS(layer_idx=2,is_index_source=True,is_kv_source=True,compress_ratio=2,
                    is_candidate_source=False,uses_candidate_filter=False)
@@ -195,10 +203,10 @@ def setup(world, rank, fault=None):
     return ctl, log, frame
 
 
-def simulate(modes, fault=None, batch=2, chunks=2):
+def simulate(modes, fault=None, batch=2, chunks=2, controller=c.Controller):
     world = World()
     def runner(rank):
-        ctl, log, frame = setup(world,rank,fault)
+        ctl, log, frame = setup(world,rank,fault,controller)
         groups = []
         for case,mode in enumerate(modes):
             log.clear()
@@ -236,3 +244,25 @@ class MixedControllerTest(unittest.TestCase):
     def test_on_requires_check(self):
         with self.assertRaises(RuntimeError):
             simulate(['on'])
+
+
+class LocalControllerTest(unittest.TestCase):
+    def test_modes(self):
+        import qli_local as post
+        modes=('control','check','on','on','control')
+        for i,(mode,group) in enumerate(zip(modes,simulate(modes,controller=post.Controller),strict=True)):
+            reports=[r for r,log in group]
+            self.assertTrue(post.validate(reports,i,mode,2048,2))
+            if mode!='control':
+                self.assertEqual(sum(r['sorted_rows'] for r in reports),2048*6)
+                self.assertEqual(reports[0]['wire_words'],6*(258*512*(2 if mode=='check' else 1)+264))
+                reports[4]['wire_words']-=1
+                with self.assertRaises(RuntimeError):
+                    post.validate(reports,i,mode,2048,2)
+
+    def test_fields(self):
+        import qli_local as post
+        for fault in ('raw','ordered','lengths'):
+            with self.subTest(fault=fault),self.assertRaises(RuntimeError):
+                group,=simulate(['check'],fault,controller=post.Controller)
+                post.validate([r for r,log in group],0,'check',2048,2)

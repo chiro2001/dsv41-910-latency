@@ -151,6 +151,15 @@ def expected_positions(t, key):
 
 
 class Controller:
+    tag='_c2_controller'
+
+    def aggregate(self,job,local,pos,dst,counts,check):
+        merged = unpad(self.t,job,self.tp.all_gather(local,dim=0))
+        self.gathers += 1
+        require(merged.shape == (N, TOPK) and merged.dtype == self.t.int32, 'TP8 聚合形状错误')
+        selected = self.prepare(merged, pos, 2, indices_output=dst, lengths_output=counts)
+        return merged,selected
+
     def __init__(self, t, tp, rank, dsa, indexer, eager):
         self.t, self.tp, self.rank, self.dsa, self.eager = t, tp, rank, dsa, eager
         self.active = None
@@ -159,7 +168,7 @@ class Controller:
         self.prepare = indexer.prepare_indexer_indices
         self.generation = 0
         self.checked = {}
-        require(not hasattr(self.orig, '_c2_controller'), 'C2 入口已被包装')
+        require(not hasattr(self.orig, self.tag), 'C2 入口已被包装')
         require(tp.world_size == TP and tp.rank_in_group == rank
                 and t.distributed.get_world_size(tp.cpu_group) == TP
                 and t.distributed.get_rank(tp.cpu_group) == rank, '需要完整的 TP8 通信组')
@@ -183,7 +192,7 @@ class Controller:
                 return self.orig(impl, attn, positions, metadata, prepared_indexer=prepared_indexer)
             return self.select(impl, attn, positions, metadata, prepared_indexer)
 
-        select._c2_controller = self
+        setattr(select,self.tag,self)
         dsa.AscendDSAV41Impl._select_sparse_indices = select
         indexer.prepare_indexer_indices = capture
 
@@ -326,10 +335,7 @@ class Controller:
         self.hist[str(key[0])] += 1
         self.mixed += int(len(key[1])>1)
         local = part_qli(self.t,job,prep,cache,src)
-        merged = unpad(self.t,job,self.tp.all_gather(local,dim=0))
-        self.gathers += 1
-        require(merged.shape == (N, TOPK) and merged.dtype == self.t.int32, 'TP8 聚合形状错误')
-        selected = self.prepare(merged, pos, 2, indices_output=dst, lengths_output=counts)
+        merged,selected=self.aggregate(job,local,pos,dst,counts,mode=='check')
         if mode == 'check':
             # 每路都与完整原生输出核对。设备归约，seal 才读取结果。
             require(raw_ref.shape == merged.shape and raw_ref.dtype == merged.dtype, '原生 TopK 契约变化')
@@ -343,9 +349,9 @@ class Controller:
         return selected
 
 
-def arm(worker, case, mode, length, batch=1):
+def arm(worker, case, mode, length, batch=1, *, controller=Controller, attr='_c2_rows_controller'):
     trial = spec(case, mode, length, batch)
-    if not hasattr(worker, '_c2_rows_controller'):
+    if not hasattr(worker,attr):
         import torch
         from vllm.distributed import get_tp_group
         from vllm_ascend.attention import dsa_v41 as dsa
@@ -358,8 +364,8 @@ def arm(worker, case, mode, length, batch=1):
                 '需真实权重、TP8、无 PCP/DCP、2048 预算')
         def eager():
             return dsa.get_forward_context().cudagraph_runtime_mode == dsa.CUDAGraphMode.NONE
-        worker._c2_rows_controller = Controller(torch, get_tp_group(), int(worker.rank), dsa, indexer, eager)
-    return worker._c2_rows_controller.arm(trial)
+        setattr(worker,attr,controller(torch,get_tp_group(),int(worker.rank),dsa,indexer,eager))
+    return getattr(worker,attr).arm(trial)
 
 
 def seal(worker, case):
