@@ -23,7 +23,8 @@ def tensor_checks():
             n = b * t
             host = torch.arange(n * WIDTH + 1, dtype=torch.int32).to(torch.bfloat16)
             x = host[1:].view(n, WIDTH)
-            ids = torch.arange(k * n + 1, dtype=torch.int64)[1:].view(n, k) % (8 * count)
+            ids = torch.arange(k * n + 1, dtype=torch.int64).remainder_(8 * count)[1:].view(n, k)
+            assert ids.data_ptr() % 32
             prob = torch.arange(k * n, dtype=torch.bfloat16).view(k, n).t()
             seen = []
 
@@ -38,7 +39,21 @@ def tensor_checks():
 
             y = replay(x, ids, prob, count, compute)
             assert torch.equal(y, x) and seen == list(range(b))
-    print('8 tensor layouts passed')
+
+        # Packing frames over layers also gives a non-aligned base on layer 1.
+        labels = torch.arange(2 * t * k, dtype=torch.int32).view(2, t, k)[1]
+        probabilities = torch.linspace(.1, 1., 2 * t * k).view(2, t, k)[1]
+        assert labels.is_contiguous() and probabilities.is_contiguous()
+        assert labels.data_ptr() % 32 and probabilities.data_ptr() % 32
+        assert labels.contiguous().data_ptr() == labels.data_ptr()
+
+        def check_layer(hidden, route, weight):
+            assert route.data_ptr() % 32 == weight.data_ptr() % 32 == 0
+            assert torch.equal(labels, route) and torch.equal(probabilities, weight)
+            return hidden
+
+        replay(x[:t], labels, probabilities, count, check_layer)
+    print('8 batch layouts and 2 misaligned layer views passed')
 
 
 if __name__ == '__main__':
