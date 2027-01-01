@@ -12,7 +12,8 @@ class PairOperation(unittest.TestCase):
             self.assertEqual(len({k for r in seq for k in r[-2:]}), 12)
             self.assertTrue(all(a != b for *_, a, b in seq))
         for start, a, b in ((2526, 2524, 2525), (2584, 2581, 2583),
-                            (2600, 2453, 2597), (2661, 2659, 2660), (2709, 2700, 2706)):
+                            (2600, 2453, 2597), (2661, 2659, 2660), (2709, 2700, 2706),
+                            (2729, 2719, 2720), (2729, 2727, 2728)):
             self.assertIn((a, b), {r[-2:] for r in controls(start)})
         with self.assertRaises(ValueError):
             list(evidence(2526, {}))

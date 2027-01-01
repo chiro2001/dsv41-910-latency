@@ -31,6 +31,7 @@ PLANS = {
     2661: (LAYOUT, GATE, ("w2", "default", "pre", "pre_ready")),
     2677: (("return", "whole", "halves"), ("pad", "0", "1", "2", "4", "8", "16")),
     2693: (LAYOUT, ("grant", "all", "fix", "pair", "defer", "drain", "drain_defer")),
+    2729: (("sender", "42", "36"), ("prefix", "none", "sync", "mask2", "read2", "mask1", "read1")),
     2709: (FIX, ("ids", "default", "early"), ("top6", "default", "split", "norm")),
 }
 FIELDS = ("start parent operation variant context source target mean_us p95_us wins p95_wins "
@@ -55,6 +56,8 @@ def controls(start):
                 prior = "pre"
             if name == "post_order" and choice == "reverse_fixed":
                 prior = "reverse_old"
+            if name == "prefix":
+                prior = {"mask2": "sync", "read2": "mask2", "read1": "mask1"}.get(choice, default)
             source = cases[point[:i]+(prior,)+point[i+1:]]
             other = [f"{a[0]}={x}" for j, (a, x) in enumerate(zip(axes, point, strict=True)) if i != j]
             yield name, prior+"-"+choice, "|".join(other), source, target
