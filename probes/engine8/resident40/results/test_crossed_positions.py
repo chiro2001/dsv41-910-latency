@@ -1,5 +1,7 @@
 import unittest
 
+from slot_validation import scores
+
 from crossed_positions import B, C, ORDER, ROUNDS, SEEDS, TEST, cases, placement, report
 
 
@@ -26,5 +28,10 @@ class CrossedPositions(unittest.TestCase):
         for row in rows:
             self.assertEqual(row[7:10], (4, 4, 0) if row[0] == B else (-5, 0, 0))
             self.assertGreater(row[-1], 0)
+        cv = list(scores(observed))
+        self.assertEqual(len(cv), 32)
+        for row in cv:
+            self.assertGreater(row[6], 0)
+            self.assertEqual(row[7], 0)
         with self.assertRaises(ValueError):
             list(report({TEST: observed[TEST]}))
