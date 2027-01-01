@@ -1,0 +1,4 @@
+layer,calls,cut_rows,first_cut,changed_calls,changed_rows,raw_slots,first_raw,ordered,lengths
+2,32,6876,20568,27,187,380,23140,0,0
+8,32,6876,20568,25,72,146,24246,0,0
+14,32,6876,20568,27,152,310,22030,0,0
