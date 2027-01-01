@@ -11,6 +11,16 @@ class TestTime(unittest.TestCase):
         self.assertAlmostEqual(result[3174]['gap_ms'], 869.738, places=3)
         self.assertEqual(result[3174]['latency_ok'], 1)
 
+    def test_long(self):
+        rows = {r[0]: dict(zip(OUTPUT, r, strict=True)) for r in summary(load())}
+        r = rows[3176]
+        self.assertEqual(r['input'], 524288)
+        self.assertAlmostEqual(r['ratio'], 1.3703564)
+        self.assertAlmostEqual(r['gap_ms'], -1971.5016, places=3)
+        self.assertGreater(min(r['forward'], r['reverse']), 1.30)
+        self.assertEqual(r['latency_ok'], 1)
+        self.assertLess(r['tpot95_ms'], r['native_tpot95_ms'])
+
     def test_missing(self):
         for rows in ([], load()[:4], load()[1:], load()*2):
             with self.assertRaises(ValueError):
