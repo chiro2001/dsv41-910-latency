@@ -1,3 +1,4 @@
 run,build,check,ranks,layers,slots_per_rank,verified_layers,restores_per_rank,conversion_peak_bytes,conversion_max_s
 2368,2316,1,8,40,120,320,1920,566231552,111.648315
 2369,2316,0,8,40,120,320,1920,566231552,106.918692
+2370,2316,0,8,40,120,320,1920,566231552,110.460424

@@ -33,5 +33,14 @@ def coverage(folder):
     return verify_owner(rows, read(folder, "draft-checks.csv"), rows[-1]["run"])
 
 
+def report(folder):
+    import latin_owner
+    from audit_release import report as compare
+    require(coverage(folder)[:3] == [2368, 2369, 2370], "完整验收轮次")
+    return compare(folder, 2370, 2316, 2304, 2265, latin_owner.forecast)
+
+
 if __name__ == "__main__":
-    print(coverage(Path(__file__).resolve().parent))
+    import json
+    root = Path(__file__).resolve().parent
+    print(json.dumps(report(root), indent=2, allow_nan=False))
