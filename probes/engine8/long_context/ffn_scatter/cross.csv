@@ -1,0 +1,13 @@
+case,path,workers,first,last,different_rows,different_elements,nonfinite
+integer,ar,8,-1,-1,0,0,0
+integer,rs,8,-1,-1,0,0,0
+integer,native,8,-1,-1,0,0,0
+integer,new,8,-1,-1,0,0,0
+normal,ar,8,128,3967,3840,11512040,0
+normal,rs,8,128,3967,3840,11512040,0
+normal,native,8,128,3967,3840,9922361,0
+normal,new,8,128,3967,3840,9922361,0
+cancel,ar,8,128,3967,3840,8951040,0
+cancel,rs,8,128,3967,3840,8951040,0
+cancel,native,8,128,3967,3840,3179849,0
+cancel,new,8,128,3967,3840,3179849,0

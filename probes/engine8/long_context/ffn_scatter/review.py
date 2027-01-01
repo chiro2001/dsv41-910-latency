@@ -51,20 +51,26 @@ def timing(logs):
         result[n]={}
         for k in ('wall_us','npu_us'):
             samples=[max(w['rows'][i+q*len(order)][k] for w in logs) for i in range(len(order))]
-            fwd,rev,all_pairs=[],[],[]
-            for j in range(0,len(order),2):
-                a,b=samples[j:j+2]
-                if order[j]=='A':
-                    fwd.append(a-b)
-                else:
-                    a,b=b,a
-                    rev.append(a-b)
-                all_pairs.append((a,b))
-            result[n][k]=dict(native=median(x for x,y in all_pairs),candidate=median(y for x,y in all_pairs),
-                              delta_us=median(x-y for x,y in all_pairs),
-                              fwd_us=median(fwd),rev_us=median(rev),pairs=len(all_pairs),
-                              wins=sum(x>y for x,y in all_pairs),ratio=median(x/y for x,y in all_pairs))
+            result[n][k]=paired(samples)
     return result
+
+
+def paired(samples):
+    order=''.join(BLOCKS)
+    require(len(samples)==len(order) and all(math.isfinite(x) and x>0 for x in samples),'计时轮次无效')
+    fwd,rev,all_pairs=[],[],[]
+    for j in range(0,len(order),2):
+        a,b=samples[j:j+2]
+        if order[j]=='A':
+            fwd.append(a-b)
+        else:
+            a,b=b,a
+            rev.append(a-b)
+        all_pairs.append((a,b))
+    return dict(native=median(x for x,y in all_pairs),candidate=median(y for x,y in all_pairs),
+                delta_us=median(x-y for x,y in all_pairs),
+                fwd_us=median(fwd),rev_us=median(rev),pairs=len(all_pairs),
+                wins=sum(x>y for x,y in all_pairs),ratio=median(x/y for x,y in all_pairs))
 
 
 def audit_rows(logs,plan):
