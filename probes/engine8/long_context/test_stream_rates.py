@@ -25,6 +25,22 @@ class Windows(unittest.TestCase):
         self.assertEqual(result[1][-1], 10)
         self.assertEqual(result[-1][5:7], [170, 170])
 
+    def test_long_output(self):
+        # 首发一枚。短流随后返回 1023 枚，慢流在共同窗口后还须发出 303 枚。
+        def extend(x):
+            slow = x.intervals == 60
+            return replace(x, output=1024, intervals=240 if slow else 180,
+                           joint_intervals=180, joint_tokens=720 if slow else 1023,
+                           batch_accepted=843*x.sessions - (60 if x.sessions > 1 else 0))
+        data = list(map(extend, example()))
+        rows = list(rates(data))
+        self.assertEqual(rows[0][5:7], [682, 682])
+        self.assertEqual(rows[1][5:8], [511.5, 480, 4])
+        self.assertEqual(rows[1][-1], 10)
+        data[:1] = list(example())[:1]
+        with self.assertRaisesRegex(ValueError, '长度配置'):
+            list(rates(data))
+
     def test_invalid(self):
         for changes in ({'output': 1024}, {'limit': 131072}, {'intervals': 58},
                         {'joint_tokens': 150}, {'joint_tokens': 256}, {'position': 2},

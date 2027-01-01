@@ -1,4 +1,5 @@
 """固定 128K 热输入。逐流计算首末速度和共同返回速度，不推算设备执行时间。"""
+import argparse
 import csv
 from collections import defaultdict
 from dataclasses import dataclass, fields
@@ -31,13 +32,17 @@ RESULT = ('run limit sessions position target_tps first_to_last_tps simultaneous
           'tokens_per_joint_interval joint_mean_ms joint_budget_ms').split()
 
 
-def load():
-    with (ROOT / 'stream_windows.csv').open(newline='') as f:
+def load(output=256):
+    filename = {256: 'stream_windows.csv', 1024: 'stream_windows_1024.csv'}[output]
+    with (ROOT / filename).open(newline='') as f:
         reader = csv.reader(f)
         if next(reader, []) != COLUMNS:
             raise ValueError('逐流记录列不符')
         for row in reader:
-            yield Stream(*map(int, row))
+            point = Stream(*map(int, row))
+            if point.output != output:
+                raise ValueError('实发统计混入其他输出长度')
+            yield point
 
 
 def check(batch):
@@ -100,6 +105,10 @@ def rates(entries):
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=int, choices=(256, 1024), default=256,
+                        help='选择每条流的实际输出长度，默认 256')
+    args = parser.parse_args()
     out = csv.writer(sys.stdout, lineterminator='\n')
     out.writerow(RESULT)
-    out.writerows(rates(load()))
+    out.writerows(rates(load(args.output)))
