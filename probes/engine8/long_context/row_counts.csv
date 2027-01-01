@@ -1,0 +1,4 @@
+run,input,layers,routed_rows,local_rows,sum_busiest_rows,max_busiest_rows,checked_fields,mismatches
+3108,8192,80,983040,122953,243524,5366,15,0
+3111,8192,80,983040,122953,243524,5366,15,0
+3111,131072,1280,15728640,1966365,3657663,5438,15,0

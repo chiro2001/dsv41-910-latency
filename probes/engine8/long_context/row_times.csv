@@ -1,0 +1,3 @@
+arm,elapsed_s,tps,ratio,forward,reverse,ttft_ms,ttft_ratio,mean_tpot_ms
+baseline,12.156782,21.058205,1.0,1.0,1.0,10262.7045,1.0,7.424624
+row_ids,12.507964,20.46696,0.971923,0.987209,0.95731,10614.1885,1.034249,7.423334
