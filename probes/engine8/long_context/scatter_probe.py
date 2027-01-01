@@ -59,7 +59,16 @@ def plan():
                 yield Plane(blocks, stride, BLOCK, 512, 0, False), (6, 12, 24, 48)
 
 
-def check(plane, shapes, device='npu'):
+def draft_plan():
+    """Linear int32 context slots and paired int32 query slots in the draft graph."""
+    for blocks in (36617, 46445):
+        for stride in (131072, 147712):
+            for flat in (False, True):
+                sizes = (6, 12, 24, 48) if flat else (5, 10, 20, 40)
+                yield Plane(blocks, stride, BLOCK, 512, 0, flat), sizes
+
+
+def check(plane, shapes, device='npu', *, flat_int32=False):
     """Use one full-stride cache at a time. Check every written row and all red zones."""
     import torch
     import kv910
@@ -73,7 +82,7 @@ def check(plane, shapes, device='npu'):
                                       (stride // elt, width, width, 1), plane.offset // elt)
     def labels(coords):
         if plane.flat:
-            return torch.tensor([p * plane.page + q if p >= 0 else -1 for p, q in coords], dtype=torch.int64)
+            return torch.tensor([p * plane.page + q if p >= 0 else -1 for p, q in coords], dtype=torch.int32 if flat_int32 else torch.int64)
         return torch.tensor(coords, dtype=torch.int32)
     written = 0
     for rows in shapes:
@@ -117,6 +126,10 @@ def check(plane, shapes, device='npu'):
 if __name__ == '__main__':
     import torch
     import torch_npu  # noqa: F401
-    for i, (plane, sizes) in enumerate(plan()):
-        print(i, plane, check(plane, sizes), flush=True)
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--draft', action='store_true')
+    args = parser.parse_args()
+    for i, (plane, sizes) in enumerate(draft_plan() if args.draft else plan()):
+        print(i, plane, check(plane, sizes, flat_int32=args.draft), flush=True)
         torch.npu.empty_cache()

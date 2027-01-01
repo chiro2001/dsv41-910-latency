@@ -2,13 +2,13 @@
 import csv
 import sys
 
-from scatter_probe import plan
+from scatter_probe import draft_plan, plan
 
 
-def summary():
+def summary(draft=False):
     yield ('blocks', 'page_bytes', 'rows_per_page', 'width', 'flat', 'graphs',
            'replays', 'writes', 'ignored_slots', 'writes_above_4gib', 'max_byte')
-    for p, sizes in plan():
+    for p, sizes in (draft_plan() if draft else plan()):
         high = ignored = written = highest = 0
         for rows in sizes:
             for variant in range(3):
@@ -25,4 +25,7 @@ def summary():
 
 
 if __name__ == '__main__':
-    csv.writer(sys.stdout, lineterminator='\n').writerows(summary())
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--draft", action="store_true")
+    csv.writer(sys.stdout, lineterminator='\n').writerows(summary(parser.parse_args().draft))
