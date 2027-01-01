@@ -85,7 +85,7 @@ def validate(reports,case,mode,length,batch=1):
     for text,times in reports[0]['hist'].items():
         cu=ast.literal_eval(text)
         require(type(cu) is tuple and cu[0]==0 and cu[-1]==N and type(times) is int and times>0
-                and all(type(a) is int and a<b for a,b in zip(cu,cu[1:])), '控件形状错误')
+                and all(type(a) is int and a<b for a,b in zip(cu,cu[1:])), '查询边界错误')
         cuts,pitch,_=_row_layout(cu)
         for i in range(TP):
             expected_rows[i]+=times*(cuts[i+1]-cuts[i])
