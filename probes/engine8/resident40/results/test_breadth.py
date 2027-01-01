@@ -1,6 +1,6 @@
 import unittest
 from math import nan
-from breadth import CASES, FIRST, GATE, Sweep, report
+from breadth import CASES, FIRST, GATE, TOP6, Sweep, report
 
 
 class Breadth(unittest.TestCase):
@@ -30,6 +30,13 @@ class Breadth(unittest.TestCase):
         self.assertIn(("history120", "after_release", 2127, 2131), edges)
         self.assertIn(("parent", "off", 1965, 2125), edges)
         self.assertIn(("baseline", "history120", 2090, 2129), edges)
+
+    def test_index_producer(self):
+        edges = list(TOP6.edges())
+        self.assertEqual([e[2:] for e in edges if e[0] == "index_first"],
+                         [(2145, 2147), (2146, 2148), (2149, 2151), (2150, 2152)])
+        self.assertIn(("history120", "index_first", 2147, 2151), edges)
+        self.assertIn(("quotient", "index_first+history120", 2151, 2152), edges)
 
     def test_invalid_measurements(self):
         one = next(iter(self.frames.values()))

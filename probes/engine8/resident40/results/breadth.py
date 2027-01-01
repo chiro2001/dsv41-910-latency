@@ -48,7 +48,10 @@ SECOND = Sweep(("post_load", "residual", "leaf"), tuple(range(2019, 2027)),
 # The two external controls correspond to the two history schedules.
 GATE = Sweep(("products", "after_release", "history120"), tuple(range(2125, 2133)),
              tuple(zip(range(2133, 2137), (79, 77, 78, 80))), 1965, 2090)
-SWEEPS = {s.runs[-1][0]: s for s in (FIRST, SECOND, GATE)}
+# With all options off the vector score normalization is issued before scalar masks.
+TOP6 = Sweep(("quotient", "index_first", "history120"), tuple(range(2145, 2153)),
+             tuple(zip(range(2153, 2157), (79, 77, 78, 80))), 1965, 2090)
+SWEEPS = {s.runs[-1][0]: s for s in (FIRST, SECOND, GATE, TOP6)}
 
 
 def load(folder, sweep):
