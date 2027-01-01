@@ -21,3 +21,15 @@ class TestOwner(unittest.TestCase):
         results = list(effects(rows))
         self.assertEqual(results[-2][4:8], (-10, -10, 0, 0))
         self.assertEqual(results[-1][4:8], (10, 18, 16, 16))
+
+    def test_load_rotation(self):
+        import csv
+        from latin_owner import balanced, ORDERS, SLOTS, SOURCES
+        from latin import report
+
+        root = Path(__file__).resolve().parent
+        with (root / "latin-2331.csv").open() as f:
+            saved = list(csv.reader(f))[1:]
+        self.assertEqual(saved, [list(map(str, row)) for row in balanced(root)])
+        with self.assertRaises(ValueError):
+            list(report({}, ORDERS, SLOTS, SOURCES[:3] * 3))
