@@ -18,6 +18,17 @@ class TestExpertReplay(unittest.TestCase):
         a, = replay.report([dict(r, bit_differences=1, value_differences=0)])
         self.assertEqual(a[-2:], (1, 0))
 
+    def test_batch_frames(self):
+        data = [r for r in replay.rows() if r['run'] == 3075]
+        self.assertEqual(len(data), 26)
+        self.assertEqual(sum(r['elements'] for r in data), 480460800)
+        self.assertFalse(any(r['bit_differences'] for r in data))
+        for experts in (48, 16):
+            for length in (8192, 131072, 524288):
+                warm = [r for r in data if r['local_experts'] == experts and r['input'] == length]
+                self.assertEqual([r['sessions'] for r in warm], [1, 2, 4, 8])
+                self.assertEqual({r['cached'] for r in warm}, {length - 128})
+
     def test_target_frames(self):
         rows = list(replay.rows())
         replay.report(rows)
