@@ -1,0 +1,2 @@
+run,input,control_tps,on_tps,ratio,forward,reverse,control_ttft_ms,on_ttft_ms,ttft_ratio,control_mean_tpot_ms,on_mean_tpot_ms,peak_ratio,free_mib
+3098,131072,21.01031,21.94334,1.04441,1.04484,1.04397,10299.7375,9778.234,0.94937,7.38809,7.40134,0.9999361,2316

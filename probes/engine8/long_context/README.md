@@ -404,6 +404,7 @@ python3 -B kv_replay.py | cmp - kv_replay.csv
 python3 -B scatter_report.py --draft | cmp - draft_scatter.csv
 python3 -B qli_plan.py | cmp - qli_plan.csv
 python3 -B qli_exact.py | cmp - qli_slices.csv
+python3 -B qli_engine.py | cmp - qli_engine.csv
 python3 -B prefill_breakdown.py | cmp - prefill_breakdown.csv
 python3 -B route_frames.py | cmp - route_frames.csv
 python3 -B expert_replay.py
@@ -413,3 +414,15 @@ python3 -B suffix.py
 python3 -B iteration_cost.py
 python3 -B -m unittest discover -q
 ~~~
+
+## 保序分片接入八路引擎
+
+在真实 1017 W4A8、TP8+EP8、原生 13 组、每块 2048 行、K5 自然路由和真实拒绝采样下，用同一进程测试独立冷请求。每次重置前缀缓存并确认零命中，输出 256 个 token。只在三层 C2 索引源上按连续查询行分片。各路各算 256 行，聚合原始 Top‑512 后仍按原生方式处理整批。调度表在请求前准备，按本次核验过的单请求完整块序列使用。
+
+每档先跑原生、双算、候选各一次。双算以原生结果继续执行，在每路核对原始索引、后处理、长度、位置及调度描述。随后只取原生、候选、候选、原生四次配对。候选不再做参考计算，保留主机调用计数。原生与候选均核对逐请求输入、完整输出及投机计数，与 R3073 对应冷样本相同。发布的[逐次标量](qli_calls.csv)只支持复算时间、计数和覆盖，未发布请求内容、设备调度表及引擎补丁。
+
+| 运行 | 输入 | 每路分片次数 | 原生 token/s | 候选 token/s | 吞吐比 | 平均 TTFT 比 |
+|---|---|---:|---:|---:|---:|---:|
+| R3098 | 128K | 192 | 21.01 | 21.94 | 1.0444 | 0.9494 |
+
+[汇总](qli_engine.csv)按实发总量除以两次请求总耗时。正反两对按各自原生耗时除以候选耗时。平均 TPOT 取首 token 后耗时除以 255 再平均。显存列覆盖包括双算在内的整个进程，报告相对 R3073 的逐路采样峰值比最大值和物理空闲最小值。每档两对只能筛选方向，仍需独立服务样本验证 P50、P95 和并发吞吐。
