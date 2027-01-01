@@ -19,3 +19,10 @@ class TestW2(unittest.TestCase):
                         dependency(4, slots, whole, **{arg: False})
         with self.assertRaises(ValueError):
             dependency(4, 1, True, stride=BLOCK-32)
+
+    def test_fixed_load_controls(self):
+        from flat_pairs import first, control_for
+        self.assertEqual(first(2399), 2387)
+        for base in (2387, 2393):
+            for n in range(base, base+3):
+                self.assertEqual(control_for(2399, n+3), n)

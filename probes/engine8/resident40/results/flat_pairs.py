@@ -7,9 +7,16 @@ from crossover import BUILDS, SEEDS, validate_frame
 from verify import table, require
 
 
+STARTS = (2347, 2363, 2383, 2399, 2409)
+
+
+def first(start):
+    require(start in STARTS, "快测起点")
+    return start - (6 if start == 2409 else 12)
+
+
 def indexed(folder, start):
-    require(start in (2347, 2363, 2383), "快测起点")
-    order = [*BUILDS[:12], 2265, 2316, *range(start-12, start)]
+    order = [*BUILDS[:12], 2265, 2316, *range(first(start), start)]
     out = {}
     for k, seed in enumerate(SEEDS):
         n = start+k
@@ -25,7 +32,11 @@ def frames(folder, start):
 
 
 def control_for(start, build):
-    require(start-12 <= build < start, "构建超出本轮")
+    require(first(start) <= build < start, "构建超出本轮")
+    if start == 2399:
+        return build - 3 if (build-first(start)) % 6 >= 3 else build
+    if start == 2409:
+        return build - 3 if build >= 2406 else 2316
     width = 3 if start == 2383 else 6
     return start-12 + width*((build-start+12)//width)
 
@@ -38,11 +49,11 @@ def paired(rows, first, second):
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parent
-    for start in (2347, 2363, 2383):
+    for start in STARTS:
         if not (root / f"quick-{start}.csv").exists():
             continue
         records = frames(root, start)
-        for i in range(start-12, start):
+        for i in range(first(start), start):
             control = control_for(start, i)
             print(i, "对父本", *paired(records, 2316, i),
-                  "对组内首项", *paired(records, control, i))
+                  "对配对项", *paired(records, control, i))
