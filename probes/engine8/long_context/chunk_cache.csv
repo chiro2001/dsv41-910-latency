@@ -1,0 +1,5 @@
+run,case,copies,ffn_segments,c1_segments,first_block_checks,full_tiles,sparse_segments,smla_words,smla_differences,norm_diff,latent_diff,first_tile,last_tile,replay_inputs,replay_outputs,native_drafts,native_accepted,pair_drafts,pair_accepted,first_output,first_burst,counts_equal,physical_checked,physical_equal,physical_reads_equal,rewrite_planes
+3169,4,8,1,1,419,6144,64,63488,0,0,798,256,130304,304,320,56,200,50,205,8,4,0,0,0,0,-1
+3169,6,8,2,1,419,6144,64,61644,0,0,798,256,130304,304,320,56,200,50,205,8,4,0,0,0,0,-1
+3170,4,8,1,2,419,6144,64,63488,0,0,0,-1,-1,0,0,56,200,56,200,-1,-1,1,1,1,1,2
+3170,6,8,2,2,419,6144,64,61644,0,0,0,-1,-1,0,0,56,200,56,200,-1,-1,1,1,1,1,2
