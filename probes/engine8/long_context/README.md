@@ -476,6 +476,7 @@ python3 -B replay_windows.py | cmp - replay_windows.csv
 python3 -B chunk_diff.py
 python3 -B chunk_projection.py | cmp - chunk_projection_summary.csv
 python3 -B chunk_hc.py | cmp - chunk_hc_summary.csv
+python3 -B -m ffn_scatter.results | cmp - ffn_scatter/summary.csv
 python3 -B mixed_projection.py
 python3 -B replay_tail/audit.py
 python3 -B compact_compare.py | cmp - compact_summary.csv
@@ -821,3 +822,37 @@ R3143 使用另一实例，两个独立的 131072 输入各生成 256 个 token�
 [默认计算结果](overlap_model/summary.csv)还列出只允许同层配对的估算。R3100 的通信区间包含等待，多个区间合并时放宽为可切分的上限。front 仅作粗略的整个 FFN 前段对照，未扣除其中的通信依赖。没有用这些数字外推真实吞吐。第一步实验要确认第 9 层只读稀疏注意力与 FFN 并行时的争用，之后再决定是否改动跨块顺序。
 
 在本目录执行 `python3 -B -m overlap_model.view two-frames.html`，用浏览器打开生成的本地页面。选择输入长度和重叠窗口，拖动共跑耗时、每窗开销、每对切换成本，点选具体层查看两条支路。程序只读取本目录的脱敏标量，不依赖网络。指定的输出文件必须尚未存在。
+
+## 共享专家规约与路由分片合并
+
+R3146 在 1017 真实权重、128K 单请求的第 0 层观察到，原生会先收集各路的 256 行路由专家结果，再对完整的共享专家结果做八路求和，最后逐元素相加。此层的缩放系数为 1。可以把共享结果的规约拆开，让每路先得到自己负责的 256 行，在本路相加，最后只收集一次合并结果。
+
+~~~text
+原生    路由 AllGather  →  共享 AllReduce       →  逐行相加
+候选    共享 ReduceScatter  →  本地逐行相加  →  AllGather
+~~~
+
+2048 行、宽度 5120、BF16 下，完整矩阵为 20 MiB。按环形算法单路单向发送量估算，原生需 52.5 MiB，候选需 35 MiB。这个估算未包含实现细节和同步。改变集合通信可能改变浮点求和顺序，需逐位核验。
+
+R3148 为**八路合成通信微测**。用可精确求和的整数、固定随机输入和相消输入，检查两段独立的 2048 行和相同数据组成的 4096 行。每种形状和输入都测试两个顺序。每路 18 组[同形检查](ffn_scatter/same.csv)零差异，覆盖路由分片归属、规约前后、读写、合并结果及重复执行。每项计时前先准备十份输入，窗口内不复用已被改写的输入。预热后交替 ABBA、BAAB，各做四组，按每个窗口最慢一路的单次时间配对。
+
+| 行数 | 时钟 | 原生中位 µs | 候选中位 µs | 正序 / 反序节省中位 µs | 候选更快 |
+|---|---|---:|---:|---:|---:|
+| 2048 | 主机 | 596.66 | 478.36 | 116.76 / 122.77 | 16/16 |
+| 2048 | 设备 | 581.33 | 456.10 | 119.78 / 129.35 | 16/16 |
+| 4096 | 主机 | 897.33 | 618.56 | 277.77 / 276.41 | 16/16 |
+| 4096 | 设备 | 879.23 | 601.27 | 277.59 / 277.46 | 16/16 |
+
+[改变行数](ffn_scatter/cross.csv)时两条路径均在相同位置出现位差。常规随机和相消输入各有 3840 行不同，原生和候选的规约结果分别有 11,512,040 和 8,951,040 个元素与各自的两次 2048 行结果不同。整数对照无差异。实际引擎仍需验证原生的路由、共享专家计算、规约与其他流的相对次序和端到端收益。微测没有运行模型。
+
+[窗口数据](ffn_scatter/segments.csv)按列分别取八路最大值，主机和设备的最慢路可能不同。[结果复算](ffn_scatter/results.py)输出[汇总](ffn_scatter/summary.csv)。delta_us 和 ratio 分别取逐对时差、逐对比值的中位数。
+
+独立复现需要已配置的同机八路 NPU 环境、PyTorch、torch_npu、HCCL 和 NumPy。先核对可见资源已独占，按原实验使用确定性通信、256 MiB 缓冲，保留默认通信展开模式。以下命令在本目录执行，生成的逐路结果只保存在用户指定的本地新目录。
+
+```sh
+out="$(mktemp -d)"
+HCCL_BUFFSIZE=256 HCCL_DETERMINISTIC=true OMP_NUM_THREADS=1 \
+python3 -B -m torch.distributed.run --standalone --nnodes=1 --nproc-per-node=8 \
+    --module ffn_scatter.bench "$out" --merge plain_add --factor 1
+python3 -B -m ffn_scatter.review "$out"
+```
