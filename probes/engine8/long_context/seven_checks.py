@@ -54,7 +54,37 @@ def summary(rows):
         yield result
 
 
+def roles(rows):
+    """按首差和各出口容量，保守地分离两类行的变化下界。"""
+    rows = list(rows)
+    for raw, result in zip(rows, summary(rows), strict=True):
+        n, case, frames, _, changed, f, first, _, _, _ = result
+        dec_min = pre_min = dec_rows = pre_rows = 0
+        if changed:
+            for i, width in enumerate(WIDTH):
+                different = int(raw[f'diff{i}'])
+                # 首帧中在首差之前的出口或元素不能分担后续差异。
+                prefix = 7*width if i < first else int(raw['first_offset']) if i == first else 0
+                dec_cap = (frames-f)*6*width + max(0, 6*width-prefix)
+                pre_cap = (frames-f)*width + min(width, 7*width-prefix)
+                dec = max(int(i == first and prefix < 6*width), different-pre_cap)
+                pre = max(int(i == first and prefix >= 6*width), different-dec_cap)
+                dec_min += dec
+                pre_min += pre
+                # 不同出口可能在同一行出现差异。行数只取最强下界。
+                dec_rows = max(dec_rows, (dec+width-1)//width)
+                pre_rows = max(pre_rows, (pre+width-1)//width)
+        yield [n, case, changed, dec_min, pre_min, dec_rows, pre_rows]
+
+
 if __name__ == '__main__':
     writer = csv.writer(sys.stdout, lineterminator='\n')
-    writer.writerow('run case frames elements_per_rank changed_per_rank first_frame exit row column exits_exact'.split())
-    writer.writerows(summary(load()))
+    if sys.argv[1:] == ['--roles']:
+        writer.writerow(('run case changed_per_rank decode_elements_min prefill_elements_min '
+                         'decode_rows_min prefill_rows_min').split())
+        writer.writerows(roles(load()))
+    elif not sys.argv[1:]:
+        writer.writerow('run case frames elements_per_rank changed_per_rank first_frame exit row column exits_exact'.split())
+        writer.writerows(summary(load()))
+    else:
+        raise SystemExit('仅支持 --roles 或不加选项')
