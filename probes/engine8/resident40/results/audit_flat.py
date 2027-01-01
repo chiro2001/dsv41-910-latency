@@ -49,7 +49,15 @@ def static_report(folder):
     return compare(folder, 2441, 2397, 2370, 2316, latin_w2.forecast)
 
 
+def ring_report(folder):
+    import latin_ring
+    from audit_release import report as compare
+    require(coverage(folder)[6:9] == [2614, 2615, 2616], "W1 双片预取的验收轮次")
+    return compare(folder, 2616, 2525, 2441, 2397, latin_ring.forecast)
+
+
 if __name__ == "__main__":
     import json
     root = Path(__file__).resolve().parent
-    print(json.dumps({"unified": report(root), "static": static_report(root)}, indent=2, allow_nan=False))
+    print(json.dumps({"unified": report(root), "static": static_report(root),
+                      "ring": ring_report(root)}, indent=2, allow_nan=False))

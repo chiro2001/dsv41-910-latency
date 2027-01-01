@@ -11,14 +11,16 @@ from verify import require, table
 
 def streaks(folder, through=1973):
     runs = {1879, 1880, 1972, 1973}
-    if through in (2006, 2304, 2370, 2441):
+    if through in (2006, 2304, 2370, 2441, 2616):
         runs.update((2005, 2006))
-    if through in (2304, 2370, 2441):
+    if through in (2304, 2370, 2441, 2616):
         runs.update((2303, 2304))
-    if through in (2370, 2441):
+    if through in (2370, 2441, 2616):
         runs.update((2369, 2370))
-    if through == 2441:
+    if through in (2441, 2616):
         runs.update((2440, 2441))
+    if through == 2616:
+        runs.update((2615, 2616))
     require(through == max(runs), "unknown time series")
     reference = {int(r["length"]): float(r["p95_ms"]) for r in read(folder, "combined-1880.csv")}
     fields = ("run length seed intervals prior_p95_ms above_prior_p95 longest_run "
@@ -42,7 +44,7 @@ def streaks(folder, through=1973):
 def cold_batches(folder, through=1973):
     streaks(folder, through)
     batches = []
-    for last in (1808, 1827, 1880, 1973, 2006, 2304, 2370, 2441):
+    for last in (1808, 1827, 1880, 1973, 2006, 2304, 2370, 2441, 2616):
         if last > through:
             break
         rows = read(folder, f"engine-queue-{last}.csv")
