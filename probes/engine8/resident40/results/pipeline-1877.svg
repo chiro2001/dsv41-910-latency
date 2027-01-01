@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 690" role="img" aria-labelledby="title desc">
+<title id="title">搜索、快测和完整引擎的时间分配</title>
+<desc id="desc">两条实测时间线分别从零开始。CPU 可并行处理编译，设备任务互斥，快测可能因慢验等待。</desc>
+<rect width="1080" height="690" fill="#fff"/>
+<g font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif">
+<text x="36.00" y="44" text-anchor="start" font-size="27" font-weight="700" fill="#183546">CPU 可以提前准备，八路设备按组交接</text>
+<text x="36.00" y="76" text-anchor="start" font-size="16" font-weight="400" fill="#4a6573">两段实测各从第一个设备任务开始计时。设备任务包含启动、运行、释放和现场复核。</text>
+<text x="36.00" y="123" text-anchor="start" font-size="20" font-weight="700" fill="#183546">01    引擎校验和候选准备并行</text>
+<text x="1040.00" y="123" text-anchor="end" font-size="16" font-weight="400" fill="#4a6573">设备任务跨度 601.69 秒</text>
+<rect x="146.00" y="164" width="0.900" height="148" fill="#dae5ea"/>
+<text x="146.00" y="157" text-anchor="middle" font-size="13" font-weight="400" fill="#4a6573">0 s</text>
+<rect x="284.00" y="164" width="0.900" height="148" fill="#dae5ea"/>
+<text x="284.00" y="157" text-anchor="middle" font-size="13" font-weight="400" fill="#4a6573">100 s</text>
+<rect x="422.00" y="164" width="0.900" height="148" fill="#dae5ea"/>
+<text x="422.00" y="157" text-anchor="middle" font-size="13" font-weight="400" fill="#4a6573">200 s</text>
+<rect x="560.00" y="164" width="0.900" height="148" fill="#dae5ea"/>
+<text x="560.00" y="157" text-anchor="middle" font-size="13" font-weight="400" fill="#4a6573">300 s</text>
+<rect x="698.00" y="164" width="0.900" height="148" fill="#dae5ea"/>
+<text x="698.00" y="157" text-anchor="middle" font-size="13" font-weight="400" fill="#4a6573">400 s</text>
+<rect x="836.00" y="164" width="0.900" height="148" fill="#dae5ea"/>
+<text x="836.00" y="157" text-anchor="middle" font-size="13" font-weight="400" fill="#4a6573">500 s</text>
+<rect x="974.00" y="164" width="0.900" height="148" fill="#dae5ea"/>
+<text x="974.00" y="157" text-anchor="middle" font-size="13" font-weight="400" fill="#4a6573">600 s</text>
+<text x="36.00" y="189" text-anchor="start" font-size="16" font-weight="400" fill="#4a6573">设备任务</text>
+<rect x="146.00" y="164" width="529.787" height="39" fill="#294e79"/>
+<text x="410.89" y="189" text-anchor="middle" font-size="16" font-weight="700" fill="white">校验 R1825</text>
+<rect x="675.79" y="164" width="158.597" height="39" fill="#235f62"/>
+<text x="755.09" y="189" text-anchor="middle" font-size="16" font-weight="700" fill="white">快测 R1840</text>
+<rect x="838.00" y="164" width="138.330" height="39" fill="#006e67"/>
+<text x="907.16" y="189" text-anchor="middle" font-size="16" font-weight="700" fill="white">快测 R1842</text>
+<text x="36.00" y="236" text-anchor="start" font-size="16" font-weight="400" fill="#4a6573">CPU</text>
+<text x="36.00" y="283" text-anchor="start" font-size="16" font-weight="400" fill="#4a6573">就绪等待</text>
+<rect x="255.40" y="216" width="85.254" height="26" fill="#ae5910"/>
+<text x="350.65" y="236" text-anchor="start" font-size="15" font-weight="400" fill="#ae5910">编译与复核 61.78 秒</text>
+<rect x="361.91" y="259" width="313.884" height="32" fill="#e7edf2"/>
+<text x="518.85" y="281" text-anchor="middle" font-size="15" font-weight="400" fill="#4a6573">R1840 已就绪，等待 227.45 秒</text>
+<rect x="834.60" y="216" width="3.103" height="26" fill="#ae5910"/>
+<text x="824.60" y="236" text-anchor="end" font-size="15" font-weight="400" fill="#ae5910">回放与选配 2.25 秒</text>
+<text x="36.00" y="354" text-anchor="start" font-size="20" font-weight="700" fill="#183546">02    常驻调度器依次处理五组快测</text>
+<text x="1040.00" y="354" text-anchor="end" font-size="16" font-weight="400" fill="#4a6573">设备任务跨度 644.22 秒</text>
+<rect x="146.00" y="395" width="0.900" height="96" fill="#dae5ea"/>
+<text x="146.00" y="388" text-anchor="middle" font-size="13" font-weight="400" fill="#4a6573">0 s</text>
+<rect x="284.00" y="395" width="0.900" height="96" fill="#dae5ea"/>
+<text x="284.00" y="388" text-anchor="middle" font-size="13" font-weight="400" fill="#4a6573">100 s</text>
+<rect x="422.00" y="395" width="0.900" height="96" fill="#dae5ea"/>
+<text x="422.00" y="388" text-anchor="middle" font-size="13" font-weight="400" fill="#4a6573">200 s</text>
+<rect x="560.00" y="395" width="0.900" height="96" fill="#dae5ea"/>
+<text x="560.00" y="388" text-anchor="middle" font-size="13" font-weight="400" fill="#4a6573">300 s</text>
+<rect x="698.00" y="395" width="0.900" height="96" fill="#dae5ea"/>
+<text x="698.00" y="388" text-anchor="middle" font-size="13" font-weight="400" fill="#4a6573">400 s</text>
+<rect x="836.00" y="395" width="0.900" height="96" fill="#dae5ea"/>
+<text x="836.00" y="388" text-anchor="middle" font-size="13" font-weight="400" fill="#4a6573">500 s</text>
+<rect x="974.00" y="395" width="0.900" height="96" fill="#dae5ea"/>
+<text x="974.00" y="388" text-anchor="middle" font-size="13" font-weight="400" fill="#4a6573">600 s</text>
+<text x="36.00" y="420" text-anchor="start" font-size="16" font-weight="400" fill="#4a6573">设备任务</text>
+<rect x="146.00" y="395" width="236.516" height="39" fill="#006e67"/>
+<text x="264.26" y="420" text-anchor="middle" font-size="16" font-weight="700" fill="white">快测 R1844</text>
+<rect x="382.52" y="395" width="162.491" height="39" fill="#235f62"/>
+<text x="463.77" y="420" text-anchor="middle" font-size="16" font-weight="700" fill="white">快测 R1866</text>
+<rect x="549.31" y="395" width="136.700" height="39" fill="#006e67"/>
+<text x="617.66" y="420" text-anchor="middle" font-size="16" font-weight="700" fill="white">快测 R1868</text>
+<rect x="686.01" y="395" width="166.397" height="39" fill="#235f62"/>
+<text x="769.21" y="420" text-anchor="middle" font-size="16" font-weight="700" fill="white">快测 R1870</text>
+<rect x="852.41" y="395" width="182.614" height="39" fill="#006e67"/>
+<text x="943.72" y="420" text-anchor="middle" font-size="16" font-weight="700" fill="white">快测 R1874</text>
+<text x="36.00" y="472" text-anchor="start" font-size="16" font-weight="400" fill="#4a6573">CPU</text>
+<rect x="545.08" y="450" width="4.010" height="29" fill="#ae5910"/>
+<text x="559.09" y="472" text-anchor="start" font-size="15" font-weight="400" fill="#ae5910">回放与选配 2.91 秒</text>
+<text x="146.00" y="520" text-anchor="start" font-size="15" font-weight="400" fill="#4a6573">五组设备任务共 641.10 秒，组间空档合计 3.12 秒。两条时间线只画出已记录的主要 CPU 工作。</text>
+<rect x="36.00" y="543" width="1005.000" height="1" fill="#dae5ea"/>
+<text x="36.00" y="582" text-anchor="start" font-size="20" font-weight="700" fill="#183546">03    完整引擎冷启动的时间分配</text>
+<text x="1040.00" y="582" text-anchor="end" font-size="16" font-weight="400" fill="#4a6573">只看 6 次独立计时，加载占 77.00%</text>
+<text x="36.00" y="622" text-anchor="start" font-size="16" font-weight="400" fill="#4a6573">9 次冷启动</text>
+<rect x="146.00" y="598" width="673.719" height="38" fill="#294e79"/>
+<text x="482.86" y="623" text-anchor="middle" font-size="16" font-weight="700" fill="white">模型加载与初始化 75.36%</text>
+<rect x="819.72" y="598" width="220.281" height="38" fill="#006e67"/>
+<text x="929.86" y="623" text-anchor="middle" font-size="16" font-weight="700" fill="white">其余 24.64%</text>
+<text x="146.00" y="669" text-anchor="start" font-size="15" font-weight="400" fill="#4a6573">冷启动统计取 R1753～R1827 的独立校验和计时。初始化在加载期间发生，只计一次。</text>
+</g>
+</svg>
