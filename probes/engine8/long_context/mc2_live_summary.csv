@@ -1,0 +1,3 @@
+cache,requests,native_decode_ms,on_decode_ms,native_tps,on_tps,speedup,native_tpot_max_ms,on_tpot_max_ms
+cold,1,1922.30358,1788.91394,132.653345,142.544588,1.074565,7.538445,7.015349
+warm,2,1510.18166,1442.20749,168.853858,176.812284,1.047132,5.981571,5.828604
