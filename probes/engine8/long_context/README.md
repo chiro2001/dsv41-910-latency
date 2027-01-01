@@ -408,6 +408,7 @@ python3 -B qli_engine.py | cmp - qli_engine.csv
 python3 -B qli_concurrent.py | cmp - qli_concurrent.csv
 python3 -B tp_gather.py | cmp - tp_gather.csv
 python3 -B prefill_breakdown.py | cmp - prefill_breakdown.csv
+python3 -B ffn_windows.py | cmp - ffn_windows.csv
 python3 -B route_frames.py | cmp - route_frames.csv
 python3 -B expert_replay.py
 python3 -B ep_pairs.py | cmp - ep_pairs.csv
@@ -469,3 +470,17 @@ OMP_NUM_THREADS=1 HCCL_BUFFSIZE=256 python3 -B -m torch.distributed.run --standa
 python3 -B tp_gather.py --reduce . > batch_max.csv
 python3 -B tp_gather.py --data batch_max.csv
 ~~~
+
+## 预填充专家路径的主流时间
+
+R3100 保持原生冷引擎的请求、缓存命中和投机轨迹，在每个输入长度的四个块采集事件。与 R3093 采用相同的外层计时，对所有路检查层次序和区间嵌套。下面按整块最慢路累计前 20 层的 FFN 时间。八路在这 20 层均使用 AllToAllV。单位为 ms。
+
+| 输入和块号 | 整块 | FFN | 派发 | 其中激活与尺度传输窗口 | W1 激活和 W2 | 合并 | 其中回程窗口 | 末端 TP 聚合 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 128K 第 32 块 | 169.84 | 88.55 | 23.19 | 10.92 | 14.56 | 11.43 | 9.45 | 10.13 |
+| 512K 第 128 块 | 219.63 | 104.42 | 29.05 | 15.57 | 15.17 | 12.26 | 8.87 | 13.33 |
+| 512K 第 254 块 | 230.98 | 83.02 | 21.04 | 10.62 | 15.62 | 9.80 | 8.08 | 9.66 |
+
+[采样区间](ffn_timings.csv)中的传输窗口从派发或合并的预处理结束算到后处理开始，可能包括量化、通信发起和等待。两列已计入各自的派发或合并时间。FFN 还包括路由、共享专家等待等其他操作。对每层的分桶计数时间和从计数结束到派发后处理开始的时间取小值并求和，可以给出两段完全重叠时的乐观上限。128K 第 32 块上限为 2.13 ms，优先测量更长的激活传输和输出聚合路径。
+
+[复算表](ffn_windows.csv)同时报告相邻未细分块的对照。六个普通采样块比所选同一路的前后块均值高 7.4% 至 23.5%，混有事件插桩和自然波动，不能把各窗口相加推算端到端加速。末块另有后 20 层 128 行，未参与该邻块比较。
