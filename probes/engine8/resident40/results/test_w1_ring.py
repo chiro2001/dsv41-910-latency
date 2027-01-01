@@ -37,3 +37,9 @@ class Lookahead(unittest.TestCase):
             if policy == 1:
                 with self.assertRaises(ValueError):
                     activation(b, 0, omit_drain=True)
+
+    def test_release_with_gate(self):
+        self.assertEqual(parent(2661), 2525)
+        for start in (2649, 2655):
+            for j in range(6):
+                self.assertEqual(control_for(2661, start+j), start+(3 if j >= 3 else 0))
