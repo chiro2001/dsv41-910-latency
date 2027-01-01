@@ -23,7 +23,7 @@
 
 [CPU 搜索和设备验证并行](probes/engine8/resident40/results/pipeline-1843.csv)。完整引擎校验期间，CPU 用 61.78 秒完成下一组编译与布局复核。快测和完整引擎轮流独占八路。我们给未排进前列的候选保留探索名额。这次[前缀调度实验](probes/engine8/resident40/results/prefix_pairs.py)中，探索组在新种子上反超了首轮第一名，随后在两次独立的完整引擎计时中都超过了原基准。
 
-[24 组作业的回测](probes/engine8/resident40/results/first_rank.py)显示，从开始执行到首次排名，14 组少于一分钟。从提交开始算，只有 5 组少于一分钟。共享设备的等待时间会改变反馈速度，因此我们把排队、预检和执行分开记录。
+[本阶段回顾](probes/engine8/resident40/results/review-2003.md)覆盖 29 组常驻快测。27 组有完整的排队记录，从设备开始执行到首次排名，中位数为 57.96 秒，17 组少于一分钟。从提交开始算，中位数为 68.11 秒，8 组少于一分钟。
 
 在 [15 次独立引擎任务](probes/engine8/resident40/results/audit_wob.py)中，加载和初始化占任务总时间的 73.63%。同一构建、同一模式下，[复用引擎](probes/engine8/resident40/results/warm-cost-1754.csv)追加一轮请求只需 44.21 秒。我们用它筛查候选，最终验收仍分别冷启动。
 
