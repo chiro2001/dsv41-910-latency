@@ -7,7 +7,7 @@ from crossover import BUILDS, SEEDS, validate_frame
 from verify import table, require
 
 
-STARTS = (2347, 2363, 2383, 2399, 2409, 2454, 2464, 2482, 2494, 2510, 2526, 2542, 2558, 2584, 2629, 2645, 2661, 2677, 2693, 2709, 2729, 2745, 2761, 2788, 2814, 2830, 2846, 2872, 2901)
+STARTS = (2347, 2363, 2383, 2399, 2409, 2454, 2464, 2482, 2494, 2510, 2526, 2542, 2558, 2584, 2629, 2645, 2661, 2677, 2693, 2709, 2729, 2745, 2761, 2788, 2814, 2830, 2846, 2872, 2901, 2929)
 
 
 def first(start):
@@ -17,7 +17,7 @@ def first(start):
 
 def parent(start):
     require(start in STARTS, "快测起点")
-    if start in (2629, 2645, 2661, 2677, 2693, 2709, 2729, 2745, 2761, 2788, 2814, 2830, 2846, 2872, 2901):
+    if start in (2629, 2645, 2661, 2677, 2693, 2709, 2729, 2745, 2761, 2788, 2814, 2830, 2846, 2872, 2901, 2929):
         return 2525
     return 2397 if start in (2454, 2464, 2482, 2494, 2510, 2526, 2542, 2558, 2584) else 2316
 
@@ -25,7 +25,7 @@ def parent(start):
 def indexed(folder, start):
     controls = {2316: (2265, 2316), 2397: (2316, 2397), 2525: (2397, 2525)}[parent(start)]
     order = [*BUILDS[:12], *controls, *range(first(start), start)]
-    if start in (2729, 2745, 2761, 2788, 2814, 2830, 2846, 2872, 2901):
+    if start in (2729, 2745, 2761, 2788, 2814, 2830, 2846, 2872, 2901, 2929):
         order = [600, 813, 1030, 1503, 1642, 2525, *range(first(start), start)]
     out = {}
     for k, seed in enumerate(SEEDS):
@@ -43,6 +43,8 @@ def frames(folder, start):
 
 def control_for(start, build):
     require(first(start) <= build < start, "构建超出本轮")
+    if start == 2929:
+        return 2920 if build < 2923 else 2926
     if start == 2788:
         return 2779 if build < 2782 else 2785
     if start == 2761:
