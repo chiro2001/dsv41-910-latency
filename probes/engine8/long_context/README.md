@@ -405,6 +405,7 @@ python3 -B scatter_report.py --draft | cmp - draft_scatter.csv
 python3 -B qli_plan.py | cmp - qli_plan.csv
 python3 -B qli_exact.py | cmp - qli_slices.csv
 python3 -B qli_engine.py | cmp - qli_engine.csv
+python3 -B qli_concurrent.py | cmp - qli_concurrent.csv
 python3 -B prefill_breakdown.py | cmp - prefill_breakdown.csv
 python3 -B route_frames.py | cmp - route_frames.csv
 python3 -B expert_replay.py
@@ -443,3 +444,13 @@ R3102 的[合成探针](qli_mixed_probe.py)在单设备为每个请求分配独�
 python3 -B qli_mixed_probe.py
 python3 -B qli_mixed_review.py mixed_checks.jsonl
 ~~~
+
+### 双会话的完整块与短尾
+
+R3103 在真实八路引擎内同时入队两条 128K 冷请求，每条输出 256 个 token。验证方法和单会话相同，按实际键长、压缩余数、请求边界与原生调度表查找已经过双算验证的分片。计时包括每个源层读取调度描述的同步。每路 387 次调用中，192 次单请求整块、192 次混合整块使用分片，3 次短尾走原生。八路双算的原始与后处理索引、长度和位置均一致。[完整请求](qli_pairs.csv)与原生输出和四个投机计数逐条核对后仅保留标量。
+
+[配对结果](qli_concurrent.csv)按每种模式两轮共 1024 个实发 token 计，吞吐由 17.55 提升到 18.03 token/s。正反比为 1.0171 和 1.0374。两条请求的平均 TTFT 分别由 10.409、27.657 秒降至 10.001、26.886 秒。首条请求与第二条预填充交错，首 token 后的平均每 token 用时由 68.28 降至 66.85 ms。第二条为 5.91 ms。两条共同解码只有约 0.155 秒，不能外推为稳定双路速度。仍需验证多样本的尾时延。
+
+### 主机单路调度
+
+[单路调度](qli_fast.py)验证整批分段描述，只为本路生成局部执行计划。静态缓存只含行边界和去补齐映射。与完整转换器在 385 份实测调度的 3080 个分片上逐字一致。本机 CPU 上 15360 次完整块转换的 P50、P95、P99 分别为 209、254、324 µs。该数不含从设备读回、张量构造与跨路通信。R3103 的计时路径仍使用预先验证并缓存的分片。可运行 `python3 -B qli_cpu_bench.py` 测试独立构造的合成调度。

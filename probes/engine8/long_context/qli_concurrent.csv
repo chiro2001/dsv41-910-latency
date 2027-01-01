@@ -1,0 +1,2 @@
+run,control_tps,on_tps,ratio,forward,reverse,base_ttft1_ms,base_ttft2_ms,on_ttft1_ms,on_ttft2_ms,base_tpot1_ms,base_tpot2_ms,on_tpot1_ms,on_tpot2_ms
+3103,17.55048,18.02871,1.02725,1.01708,1.03744,10408.7725,27657.211,10001.122,26885.5795,68.27962,5.91383,66.84939,5.90578
