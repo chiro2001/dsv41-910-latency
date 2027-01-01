@@ -32,8 +32,8 @@ class Frame:
                 self.interval, self.host_interval, self.emit, self.control]
 
 
-def load():
-    with (ROOT / 'decode_frames.csv').open(newline='') as f:
+def load(name='decode_frames.csv'):
+    with (ROOT / name).open(newline='') as f:
         reader = csv.reader(f)
         if next(reader, []) != HEADER:
             raise ValueError('解码时标列不符')
