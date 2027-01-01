@@ -1,0 +1,3 @@
+run,input,sessions,candidate,elapsed_s,tokens_s,ratio,forward,reverse,target_gap_s,ttft_median_ms,ttft_p95_ms,tpot_p95_ms,overlap_ms,nonempty_gap_p95_ms
+3151,524288,2,baseline,104.039692,4.921199,1.0,1.0,1.0,24.00916,75552.330017,103677.575111,47.63115,0.0,262.98579
+3151,524288,2,joint,84.147374,6.084563,1.236399,1.242865,1.229851,4.116841,61496.977091,83117.162228,32.289607,0.0,178.01845
