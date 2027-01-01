@@ -58,7 +58,11 @@ def compare(rows,native):
 
 
 if __name__=='__main__':
-    data=list(compare(load('row_pairs.csv'),load('native_calls.csv')))
+    src={3111:'row_pairs.csv',3114:'quant_pairs.csv'}
+    run=int(sys.argv[1]) if len(sys.argv)==2 else 3111
+    rows=load(src[run])
+    require(all(int(r['run'])==run for r in rows),'实验编号不同')
+    data=list(compare(rows,load('native_calls.csv')))
     writer=csv.writer(sys.stdout,lineterminator='\n')
     writer.writerow('arm elapsed_s tps ratio forward reverse ttft_ms ttft_ratio mean_tpot_ms'.split())
     writer.writerows(data)

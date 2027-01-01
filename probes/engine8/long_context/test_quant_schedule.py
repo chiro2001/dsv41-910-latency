@@ -99,3 +99,15 @@ class TestSchedule(unittest.TestCase):
         with patch.object(r,'D',32),self.assertRaisesRegex(ValueError,'量化失败'):
             exercise('overlap',events,True)
         self.assertEqual(events,['submit',2048,'wait'])
+
+    def test_same_session(self):
+        from row_time import load,compare
+        rows=load('quant_pairs.csv')
+        native=load('native_calls.csv')
+        arms=list(compare(rows,native))
+        self.assertEqual([r[0]for r in arms],['baseline','full','wait','picked'])
+        self.assertTrue(all(row[4]<1<row[5] for row in arms[1:]))
+        with self.assertRaises(ValueError):
+            list(compare(rows[:-1],native))
+        with self.assertRaises(ValueError):
+            list(compare([*rows[:-3],rows[-2],rows[-3],rows[-1]],native))
