@@ -6,6 +6,7 @@
 
 | 问题 | 对应实现或报告 |
 |---|---|
+| 单会话 1M 上限与 128K 解码性能 | [原生边界与缓存复测](../probes/engine8/long_context/README.md#1m-总位置的原生边界) · [每流速度](../probes/engine8/long_context/README.md#1m-配置下的-128k-性能) · [完整步时](../probes/engine8/long_context/README.md#128k-原生解码步分解) · [图内投影](../probes/engine8/long_context/README.md#整批回放与图内接管的差异) |
 | 40 层开发版的整步和中间结果 | [八路正式成绩、逐请求统计、交错快测和草稿回放](../probes/engine8/resident40/results/README.md) |
 | 40 层常驻版可以离线核对哪些步骤 | [回放、主干、草稿和调度](../probes/engine8/resident40/README.md)提供合成用例。仓库内[早期完整引擎报告](../probes/engine8/ep_pipeline/PAIR.md#三层草稿注意力入口)的 8.69333 / 9.24477 ms 属于另一版实现 |
 | 分摊路由热点后，整步能快多少 | [W1 分组、输出投影与三层草稿](../probes/engine8/ep_pipeline/PAIR.md) 按版本记录整步、P95 与接受计数。[1 / 2 / 4 / 8 路对照](../probes/engine8/ep_scale/README.md)单独分析规模影响 |
