@@ -9,7 +9,7 @@ from verify import table, require
 
 LONG_2525 = (2629, 2645, 2661, 2677, 2693, 2709)
 SHORT_2525 = (2729, 2745, 2761, 2788, 2814, 2830, 2846, 2872, 2901, 2929)
-SHORT_2717 = (2945, 2961, 2977)
+SHORT_2717 = (2945, 2961, 2977, 2993)
 STARTS = (2347, 2363, 2383, 2399, 2409, 2454, 2464, 2482, 2494, 2510, 2526, 2542, 2558, 2584) + LONG_2525 + SHORT_2525 + SHORT_2717
 
 
@@ -72,7 +72,7 @@ def control_for(start, build):
     if start == 2454:
         pos = (build-first(start)) % 6
         return (parent(start), parent(start), parent(start), build-3, build-2, build-2)[pos]
-    width = 3 if start in (2383, 2526, 2542, 2629, 2661, 2709, 2830, 2846, 2901, 2945, 2977) else 6
+    width = 3 if start in (2383, 2526, 2542, 2629, 2661, 2709, 2830, 2846, 2901, 2945, 2977, 2993) else 6
     return start-12 + width*((build-start+12)//width)
 
 
