@@ -17,6 +17,10 @@ def p95(xs):
 
 def aggregate(runs,requests):
     require(list(compare(runs)),'缺少配对')
+    yield from request_metrics(runs,requests)
+
+
+def request_metrics(runs,requests):
     samples=defaultdict(list)
     for r in requests:
         key=int(r['run']),int(r['case'])

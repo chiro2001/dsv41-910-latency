@@ -31,6 +31,25 @@ def normalize(r):
     return out
 
 
+def validate(records,b,labels,first):
+    order=['baseline',*labels,*reversed(labels),'baseline']
+    require(all(r['sessions']==b for r in records),'并发档不符')
+    require([r['candidate'] for r in records]==order,'缺少成对计时')
+
+    common=('sessions','intervals','drafts','proposed','verified','accepted','peak_ratio','free_mib')
+    require(len({tuple(r[k]for k in common)for r in records})==1,'配对统计发生变化')
+    for j,r in enumerate(records,first):
+        active=r['candidate']!='baseline'
+        require(r['case']==j and r['mode']==('on' if active else 'control'),'校验或预热混入')
+        require(r['intervals']>0 and 0<r['drafts']*5==r['proposed']==r['verified']
+                and 0<=r['accepted']<=r['verified'],'投机计数')
+        require(0<r['peak_ratio']<=1.02 and r['free_mib']>=1024,'显存超限')
+        require(0<r['ttft_min_ms']<=r['ttft_max_ms']<1000*r['elapsed_s'] and
+                0<r['tpot_min_ms']<=r['tpot_max_ms'] and
+                0<=r['gap_median_ms']<=r['gap_p95_ms']<=r['gap_max_ms'] and
+                0<=r['common_ms']<=r['tpot_min_ms']*255+.01,'请求时间错误')
+
+
 def compare(rows):
     trials=defaultdict(list)
     for raw in rows:
@@ -41,25 +60,13 @@ def compare(rows):
         b=records[0]['sessions']
         require(b in (2,4),'未知并发')
         labels=['graph','joint'] if b==2 else ['joint']
-        order=['baseline',*labels,*reversed(labels),'baseline']
-        require([r['candidate'] for r in records]==order,'缺少成对计时')
-        first=11 if b==2 else 7
-        common=('sessions','intervals','drafts','proposed','verified','accepted','peak_ratio','free_mib')
-        require(len({tuple(r[k]for k in common)for r in records})==1,'配对统计发生变化')
-        for j,r in enumerate(records,first):
+        validate(records,b,labels,11 if b==2 else 7)
+        for r in records:
             active=r['candidate']!='baseline'
             joint=r['candidate']=='joint'
-            require(r['case']==j and r['mode']==('on' if active else 'control'),'校验或预热混入')
             require(r['replays']==(64 if b==2 else 147)*active,'七行覆盖')
             require(r['shards']==3*64*b*joint and 0<=r['mixed']<=r['shards'] and
                     (not joint or r['mixed']>=3*r['replays']),'查询分片未覆盖')
-            require(r['intervals']>0 and 0<r['drafts']*5==r['proposed']==r['verified']
-                    and 0<=r['accepted']<=r['verified'],'投机计数')
-            require(0<r['peak_ratio']<=1.02 and r['free_mib']>=1024,'显存超限')
-            require(0<r['ttft_min_ms']<=r['ttft_max_ms']<1000*r['elapsed_s'] and
-                    0<r['tpot_min_ms']<=r['tpot_max_ms'] and
-                    0<=r['gap_median_ms']<=r['gap_p95_ms']<=r['gap_max_ms'] and
-                    0<=r['common_ms']<=r['tpot_min_ms']*255+.01,'请求时间错误')
         a,z=records[0]['elapsed_s'],records[-1]['elapsed_s']
         native=(a+z)/2
         for label in labels:
