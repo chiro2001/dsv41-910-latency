@@ -1,0 +1,2 @@
+run,input,big,full_small,seven,native_s,candidate_s,native_tps,tps,ratio,forward,reverse,gap_ms,native_ttft50_ms,ttft50_ms,native_ttft95_ms,ttft95_ms,native_tpot95_ms,tpot95_ms,common_ms,peak_ratio,free_mib,latency_ok,memory_ok
+3186,131072,32,64,64,28.6176587,20.8713737,17.8910513,24.5312075,1.371144,1.3795578,1.3627569,-1142.2098885,18720.4055786,13881.2265396,27228.0023098,19417.0641899,66.3407952,43.8216741,152.4528201,1.0109816166,1642,1,1
