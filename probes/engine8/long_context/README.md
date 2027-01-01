@@ -507,6 +507,7 @@ python3 -B chunk_diff.py
 python3 -B chunk_same_input.py | cmp - chunk_same_summary.csv
 python3 -B seven_checks.py | cmp - seven_summary.csv
 python3 -B seven_checks.py --roles | cmp - seven_roles.csv
+python3 -B seven_history.py | cmp - seven_history_summary.csv
 python3 -B chunk_time.py | cmp - chunk_time_summary.csv
 python3 -B chunk_cache.py | cmp - chunk_cache_summary.csv
 python3 -B chunk_history.py | cmp - chunk_history_summary.csv
@@ -734,6 +735,14 @@ R3165 将动态七行图和提前读取索引、连续收集路由结果、缓�
 差异不可能只发生在最后一行。第 33 至 147 帧的 115 个预填充位置至多容纳 115 × 35,844 个差异。即使这些元素全变，每路仍至少有 16,332,930 个差异出现在前六行。第二个出口每行 4 个元素，单独计算也至少有 (2324 − 115 × 4) / 4 = 466 个解码行发生变化。行按帧累计，其中含投机位置。这个下界只能定位受影响的行类别，无法确定首次产生误差的算子或被接受的位置。双会话现有总数只能确认首差处的预填充行，解码行的下界为零。
 
 [五个出口的汇总](seven_checks.csv) · [覆盖及坐标复核](seven_checks.py) · [复算结果](seven_summary.csv) · [按行类别计算的下界](seven_roles.csv)
+
+### 变化是否发生在七行回放之前
+
+R3177 沿用 R3167 到联合检查为止的批次顺序。在 128K 双会话的 64 个混排帧里，分别观察原生、带检查的原生、联合候选。两次原生彼此一致。候选的五个出口在每路复现 1,127,482 个位型差异。第 33 至 64 帧的预填充部分，进入七行回放前就有 65,344 行混合系数不同，覆盖每帧全部 2042 个预填充位置。其中前 192 个位置尚未越过 65536。压紧后的预填充隐藏状态和混合系数也都已变。暂存与该帧输入相同。六个解码行在已检查的字段没有差异。
+
+第 20 层每帧跟踪一个预填充末行。初次写对初次写、压紧后重写对重写，两轮比较均有 32 个末行的索引和长 KV 变化。下帧与最终回读都与本轮保存内容一致。最终短尾的 128 个查询中，原生与候选分别有 19 和 18 个查询命中过这些末行。候选选中的 6 个受监测位置中，有 3 个长 KV 与原生不同。128 个查询的有效 TopK 序列均发生变化。查询本身也可能变化，无法单凭命中次数推断结果由哪一行引起。
+
+该诊断只跟踪第 20 层指定位置的写入和有效索引，读回会引入额外同步。请求输出和投机计数仍与原生配对，内部校验拒绝，不报告性能。[按阶段计数](seven_history.csv) · [复算程序](seven_history.py) · [交叉检查](seven_history_summary.csv)
 
 ## 后 20 层整图检查
 
