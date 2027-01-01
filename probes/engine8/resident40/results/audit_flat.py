@@ -9,21 +9,23 @@ FIELDS = ("run build check ranks layers slots_per_rank verified_layers restores_
 
 
 def verify_owner(rows, drafts, through):
-    require(2368 <= through <= 2370, "未知批次")
-    runs = list(range(2368, through+1))
+    groups = ((2368, 2316), (2439, 2397))
+    series = {start+i: (build, int(i == 0)) for start, build in groups for i in range(3)}
+    require(through in series, "未知批次")
+    runs = [n for n in series if n <= through]
     require([r["run"] for r in rows] == runs, "冷转换轮次")
     for r in rows:
         n = r["run"]
-        flag = int(n == 2368)
+        build, flag = series[n]
         dims = tuple(r[k] for k in FIELDS.split()[1:8])
-        require(dims == (2316, flag, 8, 40, 120, 320, 1920), "覆盖或模式")
+        require(dims == (build, flag, 8, 40, 120, 320, 1920), "覆盖或模式")
         require(r["conversion_peak_bytes"] == 566231552 and 0 < r["conversion_max_s"] < 900,
                 "冷转换的空间和时长")
         paired = [d for d in drafts if int(d["run"]) == n]
         require(len(paired) == 1, "草稿输出记录缺失或重复")
         keys = "reference resident ranks records matched_outputs full prefill kv_only t5 fused_per_rank lanes"
         metrics = tuple(int(paired[0][k]) for k in keys.split())
-        require(metrics == (flag, 2316, 8, 13, 37, 2320, 48, 12, 2368, 11840, 30), "草稿配对")
+        require(metrics == (flag, build, 8, 13, 37, 2320, 48, 12, 2368, 11840, 30), "草稿配对")
         require(r["restores_per_rank"] == r["layers"]*int(paired[0]["prefill"]), "预填充")
     return runs
 
