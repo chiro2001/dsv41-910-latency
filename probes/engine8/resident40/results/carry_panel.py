@@ -62,5 +62,28 @@ def review(rows):
     return {key: round(mean(v), 3) for key, v in result.items()}
 
 
+
+def compare_predictions(folder):
+    from flat_pairs import indexed, paired
+
+    forecast = review(table(folder, "pressure-2382.csv", FIELDS))
+    measured = indexed(folder, 2383)
+    for base in (2371, 2374, 2377, 2380):
+        width = 96 if base in (2371, 2377) else 120
+        for length in LENGTHS:
+            for seed_group in ((77, 79), (78, 80)):
+                sample = [v for (s, _, n), v in measured.items() if s in seed_group and n == length]
+                require(len(sample) == 4, '配对缺失')
+                for shift in (1, 2):
+                    yield (base, base+shift, width, length, *seed_group, forecast[width, length],
+                           *paired(sample, base, base+shift), *paired(sample, 2316, base+shift))
+
+
 if __name__ == "__main__":
-    print(review(table(Path(__file__).resolve().parent, "pressure-2382.csv", FIELDS)))
+    import csv
+    import sys
+    writer = csv.writer(sys.stdout, lineterminator="\n")
+    writer.writerow(("control early width_kib length seed1 seed2 prediction_us "
+                     "mean_us p95_us mean_wins p95_wins "
+                     "parent_mean_us parent_p95_us parent_mean_wins parent_p95_wins").split())
+    writer.writerows(compare_predictions(Path(__file__).resolve().parent))
