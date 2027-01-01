@@ -168,6 +168,10 @@ INT32 容器打包了 4 位元素。量化辅助数据包括缩放、偏移和�
 
 ### 自研专家算子适配进度
 
+实际专家计算的入口按 token 分到八路。主模型单会话有六个位置，每路只接到一行，其中两路只有填充。八会话时每路才收到六行。按本地行数选择回放图时要核对[分片与填充](route_frames.csv)，并用调度器的实际请求数和有效行掩码验证。只根据本地六行推断这是单请求，会读到另一张图的缓存。
+
+[采集检查](capture_checks.csv)保留失败记录。R3072 和 R3077 各六次生成，输出与投机计数均匹配原生 R3066 对应请求。但单会话读取了本地六行的存储，前者读到未刷新标记，后者在不同解码步中读到完全相同的张量。这两轮没有获得有效的专家算子对照。[还原工具](route_frames.py)按设备编号拼接连续切片并排除填充。八组形状及错误掩码已在 CPU 上检查。
+
 [分段回放](expert_tiles.py)把主模型每 6 行或草稿每 5 行交给已有的本地专家计算，按原顺序合并。权重由调用端持有，回放器不改动它。6 行、每行 6 个 32 位专家 ID 的步幅为 144 字节，连续分段时奇数段起点会偏离内核要求的 32 字节对齐。为此单独对齐专家编号和路由概率，隐藏状态沿行切分。
 
 [CPU 检查](test_expert_tiles.py)使用 PyTorch 覆盖 1、2、4、8 个主模型和草稿分段，核对行顺序、输入值、未对齐起点和非连续视图。运行 `python3 -B test_expert_tiles.py` 复现。此处只验证分段行为。还需在真实路由、设备内核和跨路归约下验证等价性。表中的服务基线未使用此路径。
@@ -266,6 +270,7 @@ python3 -B geometry.py | cmp - geometry.csv
 python3 -B helper_budget.py | cmp - helper_budget.csv
 python3 -B index_checks.py | cmp - index_checks.csv
 python3 -B scatter_report.py | cmp - scatter.csv
+python3 -B route_frames.py | cmp - route_frames.csv
 python3 -B suffix.py
 python3 -B iteration_cost.py
 python3 -B -m unittest discover -q
