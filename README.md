@@ -4,9 +4,11 @@
 
 ## 随迭代变化的归一吞吐
 
-![单卡和八路共 59 个实测版本的吞吐曲线。八路 L128 从 337.09 提升至 656.45 token/s，L2048 从 307.65 提升至 621.55 token/s。](results/iteration-throughput.svg)
+![单卡和八路共 60 个实测版本的吞吐曲线。八路最新测试的 L128 和 L2048 分别为 654.56 和 622.34 token/s。](results/iteration-throughput.svg)
 
-横轴按阶段依次列出 **59 个有整步实测的代表性版本**。橙色为单卡裁剪引擎，只运行一个 DIE。绿色为八路完整引擎。第 25 到 26 点的灰色虚线表示切换测量范围。单卡省略了跨路规约和等待，两段的分片规模、生成长度与种子集也有差异，跨段落差不能直接解读为通信开销。图中第 47 点为旧 POST 同步方案，存在竞态风险，仅作历史记录。
+横轴按阶段依次列出 **60 个有整步实测的代表性版本**。橙色为单卡裁剪引擎，只运行一个 DIE。绿色为八路完整引擎。第 25 到 26 点的灰色虚线表示切换测量范围。单卡省略了跨路规约和等待，两段的分片规模、生成长度与种子集也有差异，跨段落差不能直接解读为通信开销。图中第 47 点为旧 POST 同步方案，存在竞态风险，仅作历史记录。
+
+第 59 点是当前基准。第 60 点的[写回重叠实验](probes/engine8/resident40/results/combined-1973.csv)在快测的 16 种条件下都领先，但两轮完整计时合并后，短档慢了 20.50 µs，长档快了 9.49 µs。我们保留第 59 点作为双档基准。
 
 [逐点数据与来源](results/iteration-throughput.csv) · [单卡记录](docs/a3-single-die.md) · [八路记录](probes/engine8/resident40/results/README.md) · [图表复算](bench/iteration_throughput.py)
 
@@ -21,7 +23,9 @@
 
 [CPU 搜索和设备验证并行](probes/engine8/resident40/results/pipeline-1843.csv)。完整引擎校验期间，CPU 用 61.78 秒完成下一组编译与布局复核。快测和完整引擎轮流独占八路。我们给未排进前列的候选保留探索名额。这次[前缀调度实验](probes/engine8/resident40/results/prefix_pairs.py)中，探索组在新种子上反超了首轮第一名，随后在两次独立的完整引擎计时中都超过了原基准。
 
-在 [12 次独立引擎任务](probes/engine8/resident40/results/audit_prefix.py)中，加载和初始化占任务总时间的 74.15%。同一构建、同一模式下，[复用引擎](probes/engine8/resident40/results/warm-cost-1754.csv)追加一轮请求只需 44.21 秒。我们用它筛查候选，最终验收仍分别冷启动。
+[24 组作业的回测](probes/engine8/resident40/results/first_rank.py)显示，从开始执行到首次排名，14 组少于一分钟。从提交开始算，只有 5 组少于一分钟。共享设备的等待时间会改变反馈速度，因此我们把排队、预检和执行分开记录。
+
+在 [15 次独立引擎任务](probes/engine8/resident40/results/audit_wob.py)中，加载和初始化占任务总时间的 73.63%。同一构建、同一模式下，[复用引擎](probes/engine8/resident40/results/warm-cost-1754.csv)追加一轮请求只需 44.21 秒。我们用它筛查候选，最终验收仍分别冷启动。
 
 [上一轮跨阶段搜索](probes/engine8/resident40/results/review-1692.md)中，单独调整 W1 权重布局时，长输入快测慢了 14.53 µs。把它与 W2 布局组合后，完整引擎反而快了 108.18 / 101.47 µs。
 
