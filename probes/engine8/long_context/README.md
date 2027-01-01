@@ -391,6 +391,8 @@ R3141 单独计量单请求 2048 行的环形缓存控制、完成掩码和源�
 
 在同一单设备环境运行 `python3 -B -m prefill_slots.ring_measure` 可重新生成配对明细。
 
+R3144 的[双请求内核](prefill_slots/pair.py)处理 6 行解码和 2042 行预填充。控制矩阵按五个字段、两列请求写回。掩码同时受每个请求自己的首块号、行边界和位置奇偶约束。用两种页表行距、两种历史偏移、四个末端和四种有效块组合，检查 64 组共 262,784 个元素，全部一致。[交错计时](prefill_slots/pair_times.csv)仍取单设备六对样本，每个样本 64 次调用。展开与融合的[中位时间](prefill_slots/pair_summary.csv)分别为 605.02、30.16 µs。该测量只用合成数据，不含两次查表。用 `python3 -B -m prefill_slots.pair_measure` 可在单设备环境复测。
+
 ## 真实冷预填充的块内诊断
 
 R3093 采用 R3073 同一配置，单请求、每块 2048 行。两个长档和两个预热请求的输入、完整输出、命中、投机及缓存计数全部一致。时间区间从首层入口到原生有界回放返回。八路在所有 320 块各记一次外层事件对，每个长度另选四块加细粒度事件。每个块取外层历时最长的同一路，嵌套区间按父区间扣除直接子区间，分层列只用来拆解对应的原列。记录仅覆盖主流，无法把等待与通信、其他流的工作逐项分开。
@@ -462,6 +464,7 @@ python3 -B prefill_edges.py | cmp - prefill_edge_summary.csv
 python3 -B prefill_windows.py
 python3 -B -m prefill_slots.summary | cmp - prefill_slots/summary.csv
 python3 -B -m prefill_slots.ring_summary | cmp - prefill_slots/ring_summary.csv
+python3 -B -m prefill_slots.ring_summary --mixed | cmp - prefill_slots/pair_summary.csv
 python3 -B ffn_windows.py | cmp - ffn_windows.csv
 python3 -B prefill_arms.py | cmp - prefill_arms.csv
 python3 -B row_traffic.py | cmp - row_traffic.csv
