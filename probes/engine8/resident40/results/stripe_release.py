@@ -11,8 +11,9 @@ FIELDS = ("samples post_last sender_us post_lag_us spare_lag_us next_entry_us le
 LAYERS = 37
 
 
-def split(last):
+def split(last, quota=1):
     """一项检查由接收块、来源、行内标记编号共同确定。"""
+    require(type(quota) is int and 1 <= quota <= 5, "每个交集需读 1～5 个标记")
     data, auxiliary = [], []
     for block in range(18):
         row, part = divmod(block, 3)
@@ -21,13 +22,12 @@ def split(last):
             # 一个来源单次发布整行的 640 列，五个标记均在数据之后发布。
             items = [(block, peer, 5 * row + j) for j in range(5)
                      if offset - 128 < 640 * peer + 128 * j < offset + 1728]
-            if items:
-                data.append(items.pop(-1 if last else 0))
-                auxiliary.extend(items)
+            data.extend(items[-quota:] if last else items[:quota])
+            auxiliary.extend(items[:-quota] if last else items[quota:])
     return data, auxiliary
 
 
-def check_assignment(data, auxiliary):
+def check_assignment(data, auxiliary, quota=1):
     # 从每个块实际读到的列反求其标记集合，跨块的重复检查必须保留。
     expected = set()
     for block in range(18):
@@ -37,10 +37,12 @@ def check_assignment(data, auxiliary):
             peer, inside = divmod(column, 640)
             expected.add((block, peer, 5 * row + inside // 128))
     require(Counter(data + auxiliary) == Counter(expected), "检查项有缺失或重复")
-    require(Counter((b, p) for b, p, _ in data) == Counter({(b, p) for b, p, _ in expected}),
-            "搬运前缺少对应的发布标记，或检查了多个标记")
-    require(len(data) == 60 and len(auxiliary) == 192, "分工数量")
-    return max(Counter(block for block, _, _ in auxiliary).values())
+    counts = Counter((b, p) for b, p, _ in expected)
+    require(type(quota) is int and 1 <= quota <= 5, "分工参数越界")
+    require(Counter((b, p) for b, p, _ in data) == {k: min(v, quota) for k, v in counts.items()},
+            "搬运前的标记数不符合分工")
+    require(len(data) == (60, 120, 168, 216, 252)[quota - 1], "分工数量")
+    return max(Counter(block for block, _, _ in auxiliary).values(), default=0)
 
 
 def check_timing(rows):

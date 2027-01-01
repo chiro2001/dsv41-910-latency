@@ -27,3 +27,15 @@ class TestStripe(unittest.TestCase):
             rows[0][k] = bad
             with self.assertRaises(ValueError):
                 check_timing(rows)
+
+    def test_assignment_quota(self):
+        for q, size in enumerate((60, 120, 168, 216, 252), 1):
+            main, aux = split(False, q)
+            self.assertEqual(len(main), size)
+            self.assertEqual(len(aux), 252 - size)
+            self.assertEqual(check_assignment(main, aux, q) == 0, q == 5)
+            with self.assertRaises(ValueError):
+                check_assignment(main, aux, q % 5 + 1)
+        for bad in (0, 6, -1, 1.5, True):
+            with self.assertRaises(ValueError):
+                split(False, bad)
