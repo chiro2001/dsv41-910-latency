@@ -29,8 +29,8 @@ def validate(rows, start, offset):
     return validate_frame(rows, start + offset, SEEDS[offset], order(start))
 
 
-def validate_frame(rows, run, seed, sequence):
-    frames = {key: {} for key in CASES}
+def validate_frame(rows, run, seed, sequence, cases=CASES):
+    frames = {key: {} for key in cases}
     for r in rows:
         k = r["predecessor"], r["length"]
         b = r["build"]
@@ -39,7 +39,7 @@ def validate_frame(rows, run, seed, sequence):
         v = r["mean_us"], r["p95_us"]
         require(all(isfinite(x) and x > 0 for x in v), "非法时间")
         frames[k][b] = v
-    require(all(list(group) == sequence for group in frames.values()), ("加载次序不符", run))
+    require(all(tuple(group) == tuple(sequence) for group in frames.values()), ("加载次序不符", run))
     return frames
 
 
