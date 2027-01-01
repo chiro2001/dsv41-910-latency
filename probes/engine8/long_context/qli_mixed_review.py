@@ -7,10 +7,10 @@ from qli_mixed import gather_map, need, views
 from qli_mixed_probe import CASES, SEED, STYLES, full_view
 
 
-def summarize(rows):
-    need(len(rows)==len(CASES)*len(STYLES), '样本数量不符')
-    for i,(name, ends) in enumerate(CASES):
-        source = full_view(ends)
+def summarize(rows,cases=CASES,view=full_view,width=2):
+    need(len(rows)==len(cases)*len(STYLES), '样本数量不符')
+    for i,(name, ends) in enumerate(cases):
+        source = view(ends)
         parts = views(source.cu, ends)
         pitch, order = gather_map(parts)
         need(len(order)==2048 and len(set(order))==2048, '补齐索引')
@@ -28,7 +28,7 @@ def summarize(rows):
                  and 0<=rec['ld_tail_tiles']<=rec['ld_tiles']<=23, '跨核归并数量异常')
         for field in ('meta_sha256','ld_tiles','ld_tail_tiles'):
             need(pair[0][field]==pair[1][field], '调度不一致')
-        yield (name, *ends, *([''] if len(ends)==1 else []), pitch, pitch*8-2048,
+        yield (name, *ends, *(['']*(width-len(ends))), pitch, pitch*8-2048,
                pair[0]['ld_tiles'],pair[0]['ld_tail_tiles'],len(pair))
 
 

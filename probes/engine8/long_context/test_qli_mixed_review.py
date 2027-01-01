@@ -45,3 +45,33 @@ class MixedReviewTest(unittest.TestCase):
                              ('meta_sha256','changed'),('causal',[True,False])]:
             with self.subTest(field=field), self.assertRaises(ValueError):
                 list(summarize([dict(rows[0],**{field:value}),*rows[1:]]))
+
+    def test_many(self):
+        import qli_many as may
+        from pathlib import Path
+        import csv
+        with Path(may.__file__).with_suffix('.csv').open() as f:
+            records=list(csv.DictReader(f))
+        self.assertEqual(len(records),len(may.CASES))
+        rows=[]
+        for record,(name,ends) in zip(records,may.CASES,strict=True):
+            source=may.view(ends)
+            parts=views(source.cu,ends)
+            pitch,_=gather_map(parts)
+            self.assertEqual(sum(p.rows for p in parts),2048)
+            self.assertEqual(int(record['pitch']),pitch)
+            for style in STYLES:
+                rows.append(dict(name=name,style=style,seed=SEED,cu=source.cu,ends=ends,keys=source.keys,
+                                 residual=source.residual,pitch=pitch,padding=pitch*8-2048,
+                                 rows=[p.rows for p in parts],match=True,stable=True,unpad=True,
+                                 causal=[True,True],differences=[[0,0]]*3,
+                                 ld_tiles=int(record['ld_tiles']),ld_tail_tiles=int(record['ld_tail_tiles']),
+                                 meta_sha256='fixture'))
+        verified=may.check(rows)
+        self.assertEqual([list(map(str,r)) for r in verified],[list(r.values()) for r in records])
+        self.assertEqual(sum(r[-1] for r in verified),46)
+        for i in (0,17,45):
+            changed=[dict(row)for row in rows]
+            changed[i]['cu']=[0,2048]
+            with self.assertRaises(ValueError):
+                may.check(changed)

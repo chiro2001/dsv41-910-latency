@@ -63,7 +63,7 @@ def params(t,v):
                 max_seqlen_q=v.max_query_len,layout_q='TND',layout_k='PA_BBND',mask_mode=3,cmp_ratio=2)
 
 
-def plan(t,full):
+def plan(t,full,*,cross_check=False):
     native_args = params(t,full)
     def source():
         x = t.ops._C_ascend.npu_quant_lightning_indexer_v2_metadata(
@@ -83,7 +83,14 @@ def plan(t,full):
         submeta = t.tensor(p.meta,dtype=t.int32,device='npu').view_as(original)
         jobs.append((p,submeta,params(t,p)))
     pitch,mapping = gather_map(pieces)
-    need(pitch==(258 if len(full.ends)==2 else 256),'补齐步长异常')
+    if cross_check:
+        from qli_fast import fast_plan
+        for rank,part in enumerate(pieces):
+            fast,p,m=fast_plan((full.cu,full.ends,tuple(words[:864])),rank)
+            need((p,m)==(pitch,mapping) and all(getattr(part,k)==getattr(fast,k) for k in fast._fields),
+                 '单路计划和全量分片不一致')
+    else:
+        need(pitch==(258 if len(full.ends)==2 else 256),'补齐步长异常')
     need(len(set(mapping))==N and all(0<=j<8*pitch for j in mapping),'去补齐索引越界')
     stats = dict(meta_sha256=sha256(struct.pack('<1024i',*words)).hexdigest(),
                  ld_tiles=sum(bool(x.groups) for x in origin),
@@ -190,7 +197,7 @@ def run_case(t,prepare,config,name,style):
                 differences=diffs,match=match,**stats)
 
 
-def main():
+def main(cases=CASES,view=full_view,path='mixed_checks.jsonl',*,cross_check=False):
     import torch as t
     import torch_npu
     from vllm_ascend.utils import enable_custom_op
@@ -203,9 +210,9 @@ def main():
     enable_custom_op()
     init_device_properties_triton()
     good = True
-    with t.inference_mode(),Path('mixed_checks.jsonl').open('x') as out:
-        for name,ends in CASES:
-            config = plan(t,full_view(ends))
+    with t.inference_mode(),Path(path).open('x') as out:
+        for name,ends in cases:
+            config = plan(t,view(ends),cross_check=cross_check)
             for style in STYLES:
                 result = run_case(t,prepare_indexer_indices,config,name,style)
                 print(json.dumps(result,separators=(',',':'),allow_nan=False),file=out,flush=True)
