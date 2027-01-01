@@ -25,3 +25,20 @@ def slots(start, swap=False):
 if __name__ == "__main__":
     for start in STARTS:
         print(start, *slots(start))
+
+
+def send_map(build, rank):
+    """把每个 token 的目的路集合分给换位后的物理核。"""
+    from post_fan import senders
+    require(2889 <= build <= 2900, "分工编号")
+    offset = (build-2889) % 6
+    start, count = ((24, 6), (18, 6), (18, 12))[offset % 3]
+    physical = tuple(range(1, 36, 2)) + tuple(range(36, 48))
+    seen = {}
+    for t in range(6):
+        for j, chunks, peers in senders(2633 + offset // 3, rank, t):
+            index = j + start if j < count else j
+            core = physical[index]
+            require(chunks == tuple(range(5)) and core not in seen, "分片或发件核重叠")
+            seen[core] = t, peers
+    return seen

@@ -31,6 +31,8 @@ PLANS = {
     2661: (LAYOUT, GATE, ("w2", "default", "pre", "pre_ready")),
     2677: (("return", "whole", "halves"), ("pad", "0", "1", "2", "4", "8", "16")),
     2693: (LAYOUT, ("grant", "all", "fix", "pair", "defer", "drain", "drain_defer")),
+    2901: (("permission", "12", "8"), ("post_fan", "single", "two"),
+           ("swap", "last6", "first6", "last12")),
     2872: (("mapping", "argument", "constant"), ("start", "0", "6", "12", "18", "21", "24")),
     2846: (("invalidate", "poll", "ahead"), ("fence", "each", "group"), ("width", "2", "4", "7")),
     2830: (("permission", "12", "8"), ("grant", "all", "fix"), ("post_fan", "single", "two", "even_odd")),
