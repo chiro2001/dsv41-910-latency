@@ -31,6 +31,7 @@ PLANS = {
     2661: (LAYOUT, GATE, ("w2", "default", "pre", "pre_ready")),
     2677: (("return", "whole", "halves"), ("pad", "0", "1", "2", "4", "8", "16")),
     2693: (LAYOUT, ("grant", "all", "fix", "pair", "defer", "drain", "drain_defer")),
+    3042: (LAYOUT, ("w1_tail", "original", "nine", "paired", "thirds", "skip11", "twenty")),
     3026: (LAYOUT, ("sparse_ids", "two", "packed"), ("page_lookup", "each", "equal", "xor")),
     3009: (LAYOUT, ("w2_start", "lighter", "fixed"), ("w2_anchor", "compact", "first", "last")),
     2993: (LAYOUT, ("residual", "late", "early"), ("lead", "none", "index", "bias")),
