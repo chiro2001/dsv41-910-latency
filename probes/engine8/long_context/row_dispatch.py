@@ -1,4 +1,4 @@
-"""单请求预填充 A2AV 行号派发。check 和 on 共享同一候选路径。"""
+"""全量激活量化与行号 A2AV。多实现共享单一挂钩，独立校验，动态逐层选行。"""
 from collections import Counter
 from contextvars import ContextVar
 from copy import copy
@@ -8,6 +8,7 @@ TP, LOCAL, K, EXPERTS, D, LAYERS, C = 8, 256, 6, 48, 5120, 20, 16
 N = TP * LOCAL
 S = LOCAL * K
 MODES = ('control', 'check', 'on')
+VARIANTS = ('overlap', 'serial', 'selected')
 FIELDS = ('full_hidden', 'local_hidden', 'topk_ids', 'topk_weights', 'input_splits',
           'output_splits', 'sender_permutation', 'sender_bf16', 'group_list', 'labels',
           'raw_int8', 'raw_scale', 'post_int8', 'post_scale', 'receiver_permutation')
@@ -144,6 +145,14 @@ def fresh(d):
     return q
 
 
+def full_quant(t, mod, full, dst, mxfp):
+    x, scale = mod.DeviceOperator.npu_dynamic_quant(full,act_quant_type=dst,use_mxfp_quant=mxfp)
+    require(x.dtype == t.int8 and x.shape == (N,D) and scale.dtype == t.float32
+            and scale.shape[0] == N and scale.numel() == N and x.device == scale.device == full.device,
+            '整块量化形状、类型或设备不同')
+    return x,scale
+
+
 def candidate(ctl, frame, d, data, audit=None):
     """只用当前层真实路由。每个源路发送全部 1536 个槽，保留重复行。"""
     t, mod = ctl.t, ctl.mod
@@ -159,8 +168,17 @@ def candidate(ctl, frame, d, data, audit=None):
     if audit is not None:
         ctl.check_splits(ins,outs,audit)
     # 保持连续发送区和 handle 有效，直到原生通信完成。不能 resize 图区或复用原始激活。
+    dst, mxfp = data.quant.get_dst_type, data.quant.is_mxfp
+    variant = ctl.variant
     send, incoming, handle = mod.async_all_to_all(payload,outs,ins,d.ep_group)
-    handle.wait()
+    # 量化仅依赖已完成的完整激活。沿用当前计算流，不在等候前读取任何收包字段。
+    try:
+        if variant == 'overlap':
+            full_x, full_scale = full_quant(t,mod,full,dst,mxfp)
+    finally:
+        handle.wait()
+    if variant == 'serial':
+        full_x, full_scale = full_quant(t,mod,full,dst,mxfp)
     m = incoming.shape[0]
     require(m > 0 and incoming.shape == (m,C) and incoming.dtype == t.bfloat16
             and tags.numel() == m and tags.dtype == t.int32, '接收行号或标签布局不同')
@@ -170,9 +188,14 @@ def candidate(ctl, frame, d, data, audit=None):
         src = marker_rows(payload.detach().cpu().float().numpy(),sent) - ctl.rank*LOCAL
         marker_rows(incoming.detach().cpu().float().numpy(),outs)
         audit.update(payload=payload,src=src,tags=tags)
-    selected = full.index_select(0,rows(t,incoming))
-    dst = data.quant.get_dst_type
-    x, scale = mod.DeviceOperator.npu_dynamic_quant(selected,act_quant_type=dst,use_mxfp_quant=data.quant.is_mxfp)
+    # 同一组整数行号选激活和尺度。保留重复槽、源路次序及尺度的原始尾维。
+    indices = rows(t,incoming)
+    if variant == 'selected':
+        selected = full.index_select(0,indices)
+        x, scale = mod.DeviceOperator.npu_dynamic_quant(selected,act_quant_type=dst,use_mxfp_quant=mxfp)
+    else:
+        x = full_x.index_select(0,indices)
+        scale = full_scale.index_select(0,indices)
     require(x.dtype == t.int8 and x.shape == (m,D) and scale.dtype == t.float32 and scale.numel() == m,
             '接收端量化契约变化')
     if audit is not None:
@@ -247,14 +270,15 @@ class Controller:
         self.generation = 0
         self.shadows = {}
         self.ready = {}
-        self.scope = ContextVar('route_on_frame',default=None)
+        self.users = set()
+        self.scope = ContextVar('balanced_route_frame',default=None)
         require(all(g.world_size == TP and g.rank_in_group == rank for g in (tp,ep)), '需要同序 TP8、EP8')
         for group in (tp.cpu_group,tp.device_group,ep.device_group):
             require(t.distributed.get_world_size(group)==TP and t.distributed.get_rank(group)==rank, '进程组顺序错误')
         cls = mod.TokenDispatcherWithAll2AllV
         ffn, prepare, dispatch = layer_cls._forward_ffn, pf_cls.prepare, cls.token_dispatch
         self.pre, self.post = cls._dispatch_preprocess, cls._dispatch_postprocess
-        require(not any(hasattr(fn,'_route_ctl') or hasattr(fn,'_route_on_ctl') for fn in (ffn,prepare,dispatch,self.pre,self.post)),'重复挂载')
+        require(not any(hasattr(fn,'_route_ctl') or hasattr(fn,'_route_on_ctl') or hasattr(fn,'_balanced_route_ctl') for fn in (ffn,prepare,dispatch,self.pre,self.post)),'重复挂载')
         self.marker = t.tensor(codes(rank),dtype=t.bfloat16,device='npu')
 
         @wraps(ffn)
@@ -345,7 +369,7 @@ class Controller:
         for owner,key,fn in ((layer_cls,'_forward_ffn',track),(pf_cls,'prepare',prepare_hook),
                              (cls,'_dispatch_preprocess',pre_hook),(cls,'_dispatch_postprocess',post_hook),
                              (cls,'token_dispatch',invoke)):
-            fn._route_on_ctl = True
+            fn._balanced_route_ctl = True
             setattr(owner,key,fn)
 
     def vote(self,message):
@@ -365,17 +389,25 @@ class Controller:
         validate_matrix(self.vote((ins.tolist(),outs.tolist(),any(diffs.values()))))
         audit['diffs'] = diffs
 
-    def arm(self,spec):
-        require(self.active is None,'上一请求未结束')
+    def arm(self,spec,variant='overlap'):
         case,mode,length,batch = spec
+        require(variant in VARIANTS,'未知量化调度')
+        # portfolio 在原生对照中依次启用全部组件，并以相反顺序回收。只执行一次实测。
+        if mode=='control' and self.active==spec:
+            require(variant not in self.users,'原生臂重复启用同一实现')
+            self.users.add(variant)
+            return self.report()
+        require(self.active is None and not self.users,'上一请求未结束或同一臂混用了多个派发')
+        self.variant = 'control' if mode=='control' else variant
+        authorization = (variant,length)
         self.expected = ()
         self.proof = None
         if mode == 'on':
-            require(length in self.ready,'尚无同一实例、同一长度的全组逐位核验')
-            self.proof,self.expected = self.ready[length]
+            require(authorization in self.ready,'尚无同一实例、同一实现、同一长度的全组逐位核验')
+            self.proof,self.expected = self.ready[authorization]
             require(self.proof[0]<case and len(self.expected)==length//N*LAYERS,'前置核验代次或长度不符')
         elif mode == 'check':
-            self.ready.pop(length,None)
+            self.ready.pop(authorization,None)
             self.sequence = []
             self.widths = []
             self.local = 0
@@ -384,11 +416,12 @@ class Controller:
         self.t.npu.synchronize()
         self.generation += 1
         self.active = spec
+        self.users.add(variant)
         self.frames = self.prepares = self.calls = self.native = 0
         self.checked = [0]*LAYERS
         self.replaced = [0]*LAYERS
         if mode == 'check':
-            label = (self.generation,self.active)
+            label = (self.generation,self.active,self.variant)
             require(all(x==label for x in self.vote(label)),'全组代次或请求不同')
         return self.report()
 
@@ -411,7 +444,7 @@ class Controller:
     def report(self):
         case,mode,length,batch = self.active
         report = dict(rank=self.rank,case=case,mode=mode,length=length,batch=batch,
-                      generation=self.generation,frames=self.frames,prepares=self.prepares,
+                      generation=self.generation,variant=self.variant,frames=self.frames,prepares=self.prepares,
                       calls=self.calls,checked=list(self.checked),native=self.native,
                       replaced=list(self.replaced),proof=self.proof)
         if mode=='check':
@@ -419,29 +452,35 @@ class Controller:
                           widths=list(self.widths),sender=sorted(self.sender or ()),receiver=sorted(self.receiver or ()))
         return report
 
-    def seal(self,case):
-        require(self.active is not None and self.active[0]==case and self.scope.get() is None,'请求收尾错误')
+    def seal(self,case,variant='overlap'):
+        require(self.active is not None and self.active[0]==case and self.scope.get() is None
+                and variant in self.users,'请求、实现或收尾次序错误')
+        self.users.remove(variant)
+        if self.users:
+            require(self.active[1]=='control','候选臂不允许多个派发')
+            return self.report()
         self.t.npu.synchronize()
         result = self.report()
         if self.active[1]=='check':
             # 只有独立的全组逐位核验成功，才允许这个实例以后执行该长度的 on。
             reports = self.vote(result)
             try:
-                validate(reports,*self.active)
+                validate(reports,*self.active,variant=self.variant)
             except RuntimeError:
                 # 保留差异供驱动记录。驱动在下一次 arm 前再次强制验证。
-                self.ready.pop(self.active[2],None)
+                self.ready.pop((self.variant,self.active[2]),None)
             else:
-                self.ready[self.active[2]] = ([case,self.generation],tuple(self.sequence))
+                self.ready[self.variant,self.active[2]] = ([case,self.generation,self.variant,self.active[2]],tuple(self.sequence))
             del self.sequence
         self.active = None
         self.expected = ()
         return result
 
 
-def arm(worker,case,mode,length,batch=1):
+def arm(worker,case,mode,length,batch=1,*,variant='overlap'):
     spec = trial(case,mode,length,batch)
-    if not hasattr(worker,'_route_on_ctl'):
+    require(not hasattr(worker,'_route_on_ctl'),'请使用同一插件下的 selected 对照，不允许叠加旧派发')
+    if not hasattr(worker,'_balanced_route_ctl'):
         import torch
         from vllm.distributed import get_tp_group
         from vllm.distributed.parallel_state import get_ep_group
@@ -455,29 +494,31 @@ def arm(worker,case,mode,length,batch=1):
                 and p.prefill_context_parallel_size==p.decode_context_parallel_size==1
                 and cfg.load_config.load_format=='safetensors' and cfg.scheduler_config.max_num_batched_tokens==N,
                 '仅支持 TP8 原权重、无上下文并行、2048 行调度')
-        worker._route_on_ctl = Controller(torch,get_tp_group(),get_ep_group(),int(worker.rank),DeepseekV41DecoderLayer,
+        worker._balanced_route_ctl = Controller(torch,get_tp_group(),get_ep_group(),int(worker.rank),DeepseekV41DecoderLayer,
                                       PrepareAndFinalizeWithAll2All,token_dispatcher,get_forward_context,CUDAGraphMode.NONE)
-    return worker._route_on_ctl.arm(spec)
+    return worker._balanced_route_ctl.arm(spec,variant)
 
 
-def seal(worker,case):
-    return worker._route_on_ctl.seal(case)
+def seal(worker,case,*,variant='overlap'):
+    return worker._balanced_route_ctl.seal(case,variant)
 
 
-def validate(reports,case,mode,length,batch=1):
+def validate(reports,case,mode,length,batch=1,*,variant='overlap'):
     spec = trial(case,mode,length,batch)
     require(sorted(r['rank'] for r in reports)==list(range(TP)), '缺路或重路')
     require(len({r['generation'] for r in reports})==1 and reports[0]['generation']>0, '代次不同')
+    require(variant in VARIANTS,'未知派发实现')
     steps = length//N
     for r in reports:
         require(tuple(r[k] for k in ('case','mode','length','batch'))==spec,'请求信息不同')
+        require(r['variant']==('control' if mode=='control' else variant),'派发实施模式不同')
         require(r['frames']==r['calls']==r['prepares']==steps*LAYERS, f"派发覆盖不足 {r['rank']}")
         require(r['checked']==[steps if mode=='check' else 0]*LAYERS,'双算覆盖不符')
         require(r['replaced']==[steps if mode=='on' else 0]*LAYERS
                 and r['native']==(0 if mode=='on' else steps*LAYERS),'原生或替换执行次数不足')
         proof = r['proof']
         if mode == 'on':
-            require(isinstance(proof,list) and len(proof)==2 and 0<proof[0]<case
+            require(isinstance(proof,list) and len(proof)==4 and proof[2:]==[variant,length] and 0<proof[0]<case
                     and 0<proof[1]<r['generation'] and proof==reports[0]['proof'],'无有效前置核验记录')
         else:
             require(proof is None,'非替换模式意外引用核验记录')
