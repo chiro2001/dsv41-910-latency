@@ -42,6 +42,23 @@ R3139 仍只处理首块第 0 层，延续 WO_B 两次规约，再将注意力�
 
 [检查点统计](chunk_hc.csv)按 chain 与 shadow 分别表示跨预算和同输入对照。[汇总](chunk_hc_summary.csv)中的元素数为所有检查点之和，包含在不同位置重复检查的张量。moe_miss16 只对跨预算 MoE 输出检验行区间。
 
+## 首层共享专家的规约出口
+
+R3146 保留上轮首块的 WO_B 和 mHC 分段。八路各自将两个 2048 行结果与单个 4096 行结果对齐，记录 MoE 内部 23 个位置，另有 MoE 输入、MoE 输出和整层出口。[每处统计](moe_stages.csv)只有在八路的首末行、差异数、最大绝对差和相对 L2 相符后才合并。位置序号从 0 开始。
+
+| 位置 | 每路 BF16 元素数 | 位型不同的元素数 | 最大绝对差 |
+|---|---:|---:|---:|
+| 路由专家收集后 | 20,971,520 | 0 | 0 |
+| 共享专家本路计算后 | 20,971,520 | 0 | 0 |
+| 共享专家 AllReduce 输入 | 20,971,520 | 0 | 0 |
+| 共享专家 AllReduce 输出 | 20,971,520 | 11,132,123 | 0.015625 |
+| 共享和路由相加后 | 20,971,520 | 8,809,144 | 0.015625 |
+| 层出口 | 83,886,080 | 15,052,281 | 0.0078125 |
+
+首差位于共享专家的原地求和。变化覆盖第 128 至 3967 行，与之前 WO_B 的位置规律一致。路由张量直到相加前仍相同。参考请求与诊断请求在第 3 个输出开始不同，接受数分别为 200 和 171。本实验没有测量性能。[复算结果](moe_pre_summary.csv)中的每路检查元素合计包含同一张量在不同位置的重复观察。
+
+[合成规约试验](README.md#共享专家规约与路由分片合并)也复现了相同的差异行。要验证规约分段能否修复整层，应在原有计算路径中只拆共享求和，再做相同的逐位检查。对跨层的初筛，[检查点工具](head_ledger.py)按原逻辑行拆成 128 行区间，第一轮保留区间摘要，第二轮返回不一致的起始行。它支持不同分块大小和交错的层序，仍需在定位到的边界逐位复核。
+
 ## 复算
 
 在本目录运行，只需 Python 标准库。
@@ -50,7 +67,8 @@ R3139 仍只处理首块第 0 层，延续 WO_B 两次规约，再将注意力�
 python3 -B chunk_diff.py
 python3 -B chunk_projection.py | cmp - chunk_projection_summary.csv
 python3 -B chunk_hc.py | cmp - chunk_hc_summary.csv
-python3 -B -m unittest -v test_chunk_diff test_chunk_projection test_chunk_hc
+python3 -B moe_pre.py | cmp - moe_pre_summary.csv
+python3 -B -m unittest -v test_chunk_diff test_chunk_projection test_chunk_hc test_moe_pre test_head_ledger
 ```
 
 - `chunk_checks.csv` 每路 113 项。八路各自比较两个预算，在首差位置和差异行数全部一致时合并。行数及元素数均按单路计，差异元素数保留八路最小与最大值。八路共同服务同一请求。层号 −1 表示采样边界。
