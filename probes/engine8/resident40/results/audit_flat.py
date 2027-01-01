@@ -1,0 +1,37 @@
+"""交叉核对八路 W1 统一表的冷转换、预填充还原和引擎输出计数。"""
+from pathlib import Path
+
+from pipeline_cost import read
+from verify import require, table
+
+FIELDS = ("run build check ranks layers slots_per_rank verified_layers restores_per_rank "
+          "conversion_peak_bytes conversion_max_s")
+
+
+def verify_owner(rows, drafts, through):
+    require(2368 <= through <= 2370, "未知批次")
+    runs = list(range(2368, through+1))
+    require([r["run"] for r in rows] == runs, "冷转换轮次")
+    for r in rows:
+        n = r["run"]
+        flag = int(n == 2368)
+        dims = tuple(r[k] for k in FIELDS.split()[1:8])
+        require(dims == (2316, flag, 8, 40, 120, 320, 1920), "覆盖或模式")
+        require(r["conversion_peak_bytes"] == 566231552 and 0 < r["conversion_max_s"] < 900,
+                "冷转换的空间和时长")
+        paired = [d for d in drafts if int(d["run"]) == n]
+        require(len(paired) == 1, "草稿输出记录缺失或重复")
+        keys = "reference resident ranks records matched_outputs full prefill kv_only t5 fused_per_rank lanes"
+        metrics = tuple(int(paired[0][k]) for k in keys.split())
+        require(metrics == (flag, 2316, 8, 13, 37, 2320, 48, 12, 2368, 11840, 30), "草稿配对")
+        require(r["restores_per_rank"] == r["layers"]*int(paired[0]["prefill"]), "预填充")
+    return runs
+
+
+def coverage(folder):
+    rows = table(folder, "flat-owner.csv", FIELDS)
+    return verify_owner(rows, read(folder, "draft-checks.csv"), rows[-1]["run"])
+
+
+if __name__ == "__main__":
+    print(coverage(Path(__file__).resolve().parent))
