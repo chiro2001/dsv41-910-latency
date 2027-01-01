@@ -1,0 +1,5 @@
+input,temperature,total_positions,first_cold_hot_difference,cold_accepted,hot_accepted,same_cold_hot_spec,hot_repeat_matches
+131072,0,131328,0,214,215,0,1
+131072,1,131328,1,200,212,0,1
+1048320,0,1048576,0,212,212,1,1
+1048320,1,1048576,2,139,199,0,1
