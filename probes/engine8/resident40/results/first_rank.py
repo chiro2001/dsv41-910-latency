@@ -13,9 +13,10 @@ COLUMNS = ("run last builds to_ready_s wait_s start_to_launch_s launch_first_s "
 TRAIN_END = 1841
 
 
-def verify_rows(folder):
-    rows = table(folder, "first-rank-1970.csv", COLUMNS)
-    previous = 0
+def verify_rows(folder, through=1970):
+    require(type(through) is int and through >= 1970, "截止批次")
+    rows = table(folder, f"first-rank-{through}.csv", COLUMNS)
+    previous = 0 if through == 1970 else 1970
     for r in rows:
         start, end = r["run"], int(r["last"])
         require(r["last"] == end and previous < start <= end, "重复或乱序")
@@ -35,7 +36,7 @@ def verify_rows(folder):
         require(abs(r["start_final_s"] - r["start_first_s"] - elapsed) < 0.05, "反馈时钟不符")
         r["batch_s"] = first["batch_s"]
         previous = end
-    require(len(rows) == 24 and previous == 1970, "任务集变化")
+    require(previous == through and (through != 1970 or len(rows) == 24), "任务集变化")
     return rows
 
 
@@ -58,6 +59,21 @@ def estimate(m, width, busy=0.0):
                 submit_first_s=start + first, next_hot_s=row["hot_s"])
 
 
+def validate_later(folder, through, busy=0.0):
+    """Score a later measurement without refitting to it. Busy is a submission-time forecast."""
+    require(through > 1970, "只能留出原始样本之后的任务")
+    m = model(folder, verify_rows(folder))
+    results = []
+    for row in verify_rows(folder, through):
+        forecast = estimate(m, int(row["builds"]), busy)
+        results.append(dict(run=row["run"], wait_s=row["wait_s"],
+                            start_first_s=row["start_first_s"],
+                            submit_first_s=row["submit_first_s"],
+                            start_error_s=forecast["start_first_s"] - row["start_first_s"],
+                            submit_error_s=forecast["submit_first_s"] - row["submit_first_s"]))
+    return results
+
+
 def report(folder, busy):
     rows = verify_rows(folder)
     m = model(folder, rows)
@@ -71,4 +87,9 @@ def report(folder, busy):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--busy", type=float, default=0.0, help="提交时前序作业距释放设备的预计秒数")
-    print(json.dumps(report(Path(__file__).resolve().parent, p.parse_args().busy), indent=2))
+    p.add_argument("--validate", type=int, help="用固定模型核对后续任务，给出表名末尾的批次编号")
+    args = p.parse_args()
+    folder = Path(__file__).resolve().parent
+    result = (report(folder, args.busy) if args.validate is None
+              else validate_later(folder, args.validate, args.busy))
+    print(json.dumps(result, indent=2))

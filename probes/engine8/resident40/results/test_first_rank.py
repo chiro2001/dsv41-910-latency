@@ -1,6 +1,6 @@
 import unittest
 from pathlib import Path
-from first_rank import TRAIN_END, model, estimate, report, verify_rows
+from first_rank import TRAIN_END, model, estimate, report, validate_later, verify_rows
 
 HERE = Path(__file__).resolve().parent
 
@@ -36,3 +36,14 @@ class TestFirstRank(unittest.TestCase):
         for s in (float("inf"), float("nan"), -1):
             with self.assertRaises(ValueError):
                 estimate(self.m, 16, s)
+
+    def test_later_queue(self):
+        result, = validate_later(HERE, 1983)
+        self.assertEqual(result["run"], 1980)
+        self.assertAlmostEqual(result["start_error_s"], 0.778181, places=5)
+        self.assertAlmostEqual(result["submit_error_s"], 1.031130, places=5)
+        busy, = validate_later(HERE, 1983, 30)
+        self.assertEqual(busy["start_error_s"], result["start_error_s"])
+        self.assertAlmostEqual(busy["submit_error_s"] - result["submit_error_s"], 30 - self.m["ready"])
+        with self.assertRaises(ValueError):
+            validate_later(HERE, 1970)
