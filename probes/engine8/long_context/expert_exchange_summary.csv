@@ -1,0 +1,4 @@
+scope,pairs,routes,outputs,reordered,ties,unresolved,rows,quant_ratio,quant_div,quant_mul,quant_rd,quant_rm,quant_normalized,quant_device,scale_div,scale_mul,scale_inv,scale_device,diff_seq,diff_fma,diff_reverse,diff_by_rank,diff_by_expert,diff_tree,diff_bf_weight,diff_bf_product,diff_local,diff_bf_local
+all,16,44550,39168000,0,0,0,0,0,54900,50886,46842,38568,44745,30774,14067,13101,0,13101,0,1568,1693,1496,1541,1110,14810819,14967973,1566,14645909
+matched,14,38610,33945600,0,0,0,0,0,46971,43527,39639,32277,38325,26043,12276,11421,0,11421,0,1350,1427,1268,1311,939,12829062,12963394,1354,12684001
+different,2,5940,5222400,0,0,0,0,0,7929,7359,7203,6291,6420,4731,1791,1680,0,1680,0,218,266,228,230,171,1981757,2004579,212,1961908
