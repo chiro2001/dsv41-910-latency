@@ -1,4 +1,4 @@
-"""按输出长度复核多流、mHC 接管的 1M 边界和 128K 逐流速度。"""
+"""按输出长度复核多流、mHC 和索引投影接管的 1M 边界和 128K 逐流速度。"""
 import argparse
 import csv
 import sys
@@ -12,6 +12,7 @@ PAIRS = {256: (3201, 3249), 1024: (3218, 3250)}
 
 
 MHC = {256: (3201, 3258)}
+INDEX = {256: (3201, 3268)}
 
 
 def windows(prefix='side', pairs=PAIRS):
@@ -42,9 +43,13 @@ def evaluate(edges, data, pairs=PAIRS):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--streams', action='store_true', help='列出候选的每条流')
-    parser.add_argument('--mhc', action='store_true', help='核对单会话图的 mHC 接管结果')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--mhc', action='store_true', help='核对单会话图的 mHC 接管结果')
+    group.add_argument('--index', action='store_true', help='核对四档索引投影接管结果')
     args = parser.parse_args()
     prefix, pairs = ('mhc', MHC) if args.mhc else ('side', PAIRS)
+    if args.index:
+        prefix, pairs = 'ix', INDEX
     summary, streams = evaluate(read(prefix+'_limits.csv'), windows(prefix, pairs), pairs)
     writer = csv.writer(sys.stdout, lineterminator='\n')
     writer.writerow(RESULT if args.streams else [s.replace('mixed', prefix) for s in COLUMNS])

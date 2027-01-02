@@ -1,7 +1,7 @@
 import unittest
 from dataclasses import replace
 
-from side_limits import MHC, evaluate, read, windows
+from side_limits import INDEX, MHC, evaluate, read, windows
 
 
 class SideTest(unittest.TestCase):
@@ -32,6 +32,18 @@ class SideTest(unittest.TestCase):
             evaluate(edges, self.points, MHC)
         with self.assertRaises(ValueError):
             evaluate(self.edges, points, MHC)
+
+    def test_index(self):
+        data = list(windows('ix', INDEX))
+        scores, streams = evaluate(list(read('ix_limits.csv')), data, INDEX)
+        self.assertEqual(len(streams), 15)
+        self.assertEqual([r[5] for r in scores], [1, 2, 4, 8])
+        for row in scores:
+            self.assertEqual(row[3:5], [1048576, 2])
+            self.assertEqual(row[8], min(s[5] for s in streams if s[2] == row[5]))
+            self.assertEqual(row[10], min(s[6] for s in streams if s[2] == row[5]))
+        with self.assertRaises(ValueError):
+            evaluate(list(read('mhc_limits.csv')), data, INDEX)
 
     def test_bad_links(self):
         for field in ({'run': 3220}, {'limit': 131328}, {'batch_accepted': 0}):
