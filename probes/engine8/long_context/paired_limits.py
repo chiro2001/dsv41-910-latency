@@ -15,8 +15,8 @@ COLUMNS = ('output native mixed edge_total paired_edges sessions target_tps '
            'min_free_mib peak_growth_ppm both_rates_met').split()
 
 
-def read():
-    with (ROOT/'paired_limits.csv').open(newline='') as f:
+def read(name='paired_limits.csv'):
+    with (ROOT/name).open(newline='') as f:
         records = csv.DictReader(f)
         if records.fieldnames != FIELDS:
             raise ValueError('容量字段不一致')
@@ -24,15 +24,15 @@ def read():
             yield {k: int(v) for k, v in row.items()}
 
 
-def boundary(rows):
+def boundary(rows, pairs=PAIRS):
     found = {}
     for r in rows:
         run, k = r['run'], r['requested']
         key = run, r['case']
-        if (set(r) != set(FIELDS) or key in found or run not in PAIRS.get(k, ()) or
+        if (set(r) != set(FIELDS) or key in found or run not in pairs.get(k, ()) or
                 any(type(v) is not int for v in r.values())):
             raise ValueError('未知或重复的实验')
-        native, _ = PAIRS[k]
+        native, _ = pairs[k]
         cold = {256: 14, 1024: 13}[k]
         if r['case'] not in (cold, cold+1) or r['cached'] != (0 if r['case'] == cold else LIMIT-k-128):
             raise ValueError('缺少对应的冷热请求')
@@ -47,7 +47,7 @@ def boundary(rows):
                 0 <= r['returns']+r['accepted']-k <= 5):
             raise ValueError('末端投机与实发数量不符')
         found[key] = r
-    for k, (native, mixed) in PAIRS.items():
+    for k, (native, mixed) in pairs.items():
         cases = {256: (14, 15), 1024: (13, 14)}[k]
         for run in (native, mixed):
             if any((run, i) not in found for i in cases):
@@ -60,9 +60,9 @@ def boundary(rows):
     return found
 
 
-def report(rows, streams):
-    bounds = boundary(rows)
-    for k, (native, mixed) in PAIRS.items():
+def report(rows, streams, pairs=PAIRS):
+    bounds = boundary(rows, pairs)
+    for k, (native, mixed) in pairs.items():
         data = [s for s in streams(k) if s.run in (native, mixed)]
         if any(s.limit != LIMIT or s.output != k for s in data):
             raise ValueError('性能测量更改了上下文上限或输出长度')
