@@ -1,6 +1,6 @@
 # A3 解码 mHC 的逐位对照
 
-目录内的构建和测试独立于上一版 `mhc.adapter`。只针对 DeepSeek V4.1 Flash 的 BF16 解码，T 为 5 或 6，H 为 5120，mHC 为 4 路，20 轮 Sinkhorn。其他形状仍由原生 vLLM-Ascend 路径处理。
+单会话静态版针对 DeepSeek V4.1 Flash 的 BF16 解码，T 为 5 或 6，H 为 5120，mHC 为 4 路，20 轮 Sinkhorn。这里的适配器对其他形状仍走原生路径。双会话的 10 行和 12 行实现见[独立构建和逐位复核](dual/README.md)。
 
 ## 已验证用法和实测
 
