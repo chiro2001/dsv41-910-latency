@@ -97,11 +97,14 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['--mixed']:
         sizes = mixed_counts(list(streams()))
         candidate = 'projection_mixed_frames.csv'
+    elif sys.argv[1:] == ['--tuned']:
+        sizes = mixed_counts(list(streams()))
+        candidate = 'projection_tuned_frames.csv'
     elif not sys.argv[1:]:
         sizes = coverage(read(), list(streams()))
         candidate = 'projection_frames.csv'
     else:
-        raise SystemExit('仅支持 --mixed 或不带参数')
+        raise SystemExit('仅支持 --mixed、--tuned 或不带参数')
     result = list(compare(sizes, load(), load(candidate)))
     writer = csv.writer(sys.stdout, lineterminator='\n')
     writer.writerow(RESULT)
