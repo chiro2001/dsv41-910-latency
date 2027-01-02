@@ -1,5 +1,6 @@
 import unittest
 
+from index_path.entry import LAYERS, ROWS, verify_capture, verify_counts
 from index_path.report import compare, load, report
 
 
@@ -29,6 +30,29 @@ class IndexTest(unittest.TestCase):
             self.assertEqual(delta > 0, b == 1)
             self.assertEqual(delta, round((new / old - 1) * 100, 3))
             self.assertEqual(cost, round((new / short - 1) * 100, 3))
+
+    def test_engine_sites(self):
+        sites = [[r, l] for r in ROWS for l in LAYERS]
+        verify_capture([sites] * 8)
+        for bad in (sites[1:], sites[::-1], sites[:-1] + sites[:1]):
+            with self.assertRaises(ValueError):
+                verify_capture([sites] * 7 + [bad])
+        with self.assertRaises(ValueError):
+            verify_capture([sites] * 7)
+
+    def test_engine_counts(self):
+        sites = [[r, l] for r in ROWS for l in LAYERS]
+        rows = [[r, *([0] * 6), r] for r, _ in sites]
+        self.assertEqual(verify_counts(sites, rows), {r: r for r in ROWS})
+        for j in range(8):
+            bad = rows[0].copy()
+            bad[j] += 1
+            with self.assertRaises(ValueError):
+                verify_counts(sites, [bad, *rows[1:]])
+        with self.assertRaises(ValueError):
+            verify_counts(sites, rows[:-1])
+        with self.assertRaises(ValueError):
+            verify_counts(sites, rows[:1] + rows[8:9] + rows[2:])
 
     def test_matrix(self):
         for op in ('gather', 'project'):
