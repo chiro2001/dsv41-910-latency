@@ -1,0 +1,17 @@
+rows,variant,output_diffs,sum_diffs,nonfinite,base_us,trial_us,base_p95_us,trial_p95_us,paired_gain_us,wins,state
+6,tensor,0,0,0,120.265,124.3535,131.712,126.342,-1.2885,2,omit
+6,scatter,330448,68374,0,,,,,,,different
+5,tensor,0,0,0,121.2665,120.329,362.587,125.673,1.3653,4,omit
+5,scatter,275632,56964,0,,,,,,,different
+12,tensor,0,0,0,119.531,122.909,150.435,127.677,-1.6723,2,omit
+12,scatter,659312,136702,0,,,,,,,different
+10,tensor,0,0,0,120.894,122.4535,130.475,127.755,-0.156,3,omit
+10,scatter,549552,113912,0,,,,,,,different
+24,tensor,0,0,0,123.957,125.4595,135.303,186.648,-1.561,3,omit
+24,scatter,1319696,273206,0,,,,,,,different
+20,tensor,0,0,0,125.499,121.6975,193.475,131.552,1.8922,6,local
+20,scatter,1100912,227822,0,,,,,,,different
+48,tensor,0,0,0,125.577,123.1055,150.297,128.535,1.8507,5,local
+48,scatter,2638944,546228,0,,,,,,,different
+40,tensor,0,0,0,123.1585,122.059,173.36,133.342,-0.5675,3,omit
+40,scatter,2198048,455202,0,,,,,,,different
