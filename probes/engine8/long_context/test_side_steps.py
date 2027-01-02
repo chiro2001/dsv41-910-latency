@@ -34,6 +34,15 @@ class MultiStreamTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             report(mhc=True, dual=True)
 
+    def test_index(self):
+        rows = list(report(index=True))
+        self.assertEqual([(r[0], r[2], r[-2], r[-1]) for r in rows if r[1] == 'span'],
+                         [(1, 45, 0.293617, 0.204041), (2, 44, 0.30846, 0.343384),
+                          (4, 44, 0.455358, 0.243744), (8, 44, 0.427657, 0.465881)])
+        for other in ('mhc', 'dual'):
+            with self.assertRaises(ValueError):
+                report(index=True, **{other: True})
+
     def test_missing_frame(self):
         sizes = mixed_counts(list(streams()))
         trial = list(load('side_step_frames.csv'))
