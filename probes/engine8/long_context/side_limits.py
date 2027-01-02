@@ -8,7 +8,7 @@ from paired_limits import read, report, COLUMNS
 from stream_rates import COLUMNS as FIELDS, RESULT, Stream, load, rates
 
 
-PAIRS = {256: (3201, 3249)}
+PAIRS = {256: (3201, 3249), 1024: (3218, 3250)}
 
 
 def windows():

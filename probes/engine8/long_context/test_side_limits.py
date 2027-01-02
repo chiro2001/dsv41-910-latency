@@ -11,8 +11,10 @@ class SideTest(unittest.TestCase):
 
     def test_valid(self):
         scores, streams = evaluate(self.edges, self.points)
-        self.assertEqual(len(streams), 15*len({s.output for s in self.points}))
-        self.assertEqual(len(scores), 4*len({s.output for s in self.points}))
+        self.assertEqual(len(streams), 30)
+        self.assertEqual(len(scores), 8)
+        self.assertEqual([(r[0], r[8], r[10]) for r in scores if r[5] == 8],
+                         [(256, 75.301737, 57.209029), (1024, 91.031173, 73.86706)])
         self.assertTrue(all(r[3:5] == [1048576, 2] for r in scores))
         for row in scores:
             entries = [x for x in streams if x[0] == row[2] and x[2] == row[5]]
