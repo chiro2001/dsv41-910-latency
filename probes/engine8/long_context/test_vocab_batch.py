@@ -24,6 +24,18 @@ class TestVocabBatch(unittest.TestCase):
         for key in ((5,1),(6,1),(5,2),(6,2)):
             self.assertEqual(got[key], 'full')
 
+    def test_ordered(self):
+        path = Path(__file__).with_name('vocab_batch').joinpath('ordered.csv')
+        with path.open(newline='') as src:
+            rows = list(csv.DictReader(src))
+        result = {(t,b):p for t,b,p,*_ in summarize(rows)}
+        for row in rows:
+            if row['plan'] != 'split':
+                self.assertEqual(int(row['bit_diffs']), 0)
+        self.assertEqual(result[5,8], 'native')
+        self.assertEqual(result[6,8], 'halfk')
+        self.assertEqual(sum(plan=='full' for plan in result.values()), 6)
+
     def test_reject(self):
         for rows in (self.data[:-1], self.data+self.data[:1]):
             with self.assertRaises(ValueError):

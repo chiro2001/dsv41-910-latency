@@ -1,4 +1,5 @@
 """按真实的权重分片和四组输入汇总投影结果。只为全部通过的分支给出时延。"""
+import argparse
 import csv
 from pathlib import Path
 import statistics
@@ -76,7 +77,10 @@ def summarize(rows):
 
 
 if __name__ == '__main__':
-    with Path(__file__).with_name('samples.csv').open(newline='', encoding='utf-8') as f:
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--ordered', action='store_true', help='核对按形状匹配累加顺序后的数据')
+    data = 'ordered.csv' if parser.parse_args().ordered else 'samples.csv'
+    with Path(__file__).with_name(data).open(newline='', encoding='utf-8') as f:
         print('rows,batch,selected,native_us,selected_us,speedup')
         for result in summarize(csv.DictReader(f)):
             print(*result,sep=',')
