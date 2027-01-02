@@ -19,6 +19,13 @@ class MultiStreamTest(unittest.TestCase):
         self.assertEqual([r[2] for r in rows], [44, 43, 43, 43])
         self.assertEqual([r[-2] for r in rows], [1.403053, 1.370565, 1.806339, 1.855771])
 
+    def test_single_mhc(self):
+        rows = list(report(mhc=True))
+        self.assertEqual(len(rows), 20)
+        self.assertEqual([(r[0], r[2], r[-2], r[-1]) for r in rows if r[1] == 'span'],
+                         [(1, 45, 2.394279, 2.361232), (2, 44, 0.128036, 0.061584),
+                          (4, 44, -0.036853, 0.123047), (8, 44, 0.041588, -0.027099)])
+
     def test_missing_frame(self):
         sizes = mixed_counts(list(streams()))
         trial = list(load('side_step_frames.csv'))
